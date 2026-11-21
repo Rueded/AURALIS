@@ -169,7 +169,9 @@ fun PremiumMiniPlayerBar(
     onPreviousClick: () -> Unit,
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
-    onBarClick: () -> Unit
+    onBarClick: () -> Unit,
+    // 封面共享元素（迷你 ↔ 全屏），由 MusicAppScreen 传入
+    coverModifier: Modifier = Modifier
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val animatedProgress by animateFloatAsState(
@@ -205,7 +207,7 @@ fun PremiumMiniPlayerBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    modifier = Modifier
+                    modifier = coverModifier
                         .size(52.dp)
                         .clip(RoundedCornerShape(14.dp))
                 ) {

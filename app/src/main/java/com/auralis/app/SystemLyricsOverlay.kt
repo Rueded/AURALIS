@@ -190,7 +190,8 @@ class SystemLyricsOverlay(
             return
         }
 
-        val pos = player.currentPosition
+        val lyricOffset = try { context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE).getLong("lyric_offset_${path.hashCode()}", 0L) } catch (_: Exception) { 0L }
+        val pos = player.currentPosition + lyricOffset
         val idx = lines.indexOfLast { it.timeMs <= pos }
         // 还没唱到第一句：显示 ♪，下一行预告第一句
         val cur = if (idx >= 0) lines[idx].text else "♪"
@@ -223,15 +224,16 @@ class SystemLyricsOverlay(
             var title = meta?.title?.toString().orEmpty()
             var artist = meta?.artist?.toString().orEmpty()
             val onlineEnabled = prefs.getBoolean("enable_online_lyrics", true)
+            var durationMs = 0L
             val lines = withContext(Dispatchers.IO) {
                 try {
                     // 跟全屏播放器一样，标题/歌手以数据库为准，不信可能过期的元数据
                     AppDatabase.getDatabase(context).songDao().getSongByPath(path)?.let {
-                        title = it.title; artist = it.artist
+                        title = it.title; artist = it.artist; durationMs = it.duration
                     }
                 } catch (_: Exception) {}
                 if (onlineEnabled) {
-                    OnlineLyricsRepository.getLyrics(path, title, artist, context).lines
+                    OnlineLyricsRepository.getLyrics(path, title, artist, context, durationMs = durationMs).lines
                 } else {
                     LrcParser.parse(path)
                 }

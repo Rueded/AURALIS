@@ -30,7 +30,8 @@ enum class BackgroundMode(val label: String) {
     FLUID("流体漫游"),
     HORIZON("深邃地平线"),
     CLASSIC_EQ("极细 EQ (Pro)"),
-    STARDUST("星云耀斑 (Flare)")
+    STARDUST("星云耀斑 (Flare)"),
+    AURORA("封面光晕 (Aurora)")
 }
 
 @Composable
@@ -51,6 +52,7 @@ fun ReactiveBackground(
         BackgroundMode.HORIZON    -> PremiumHorizonBackground(palette, dominantColor, surface, isPlaying, modifier, content)
         BackgroundMode.CLASSIC_EQ -> ClassicLineEqBackground(palette, dominantColor, surface, isPlaying, modifier, content)
         BackgroundMode.STARDUST   -> StardustBackground(palette, dominantColor, surface, isPlaying, modifier, content)
+        BackgroundMode.AURORA     -> AuroraWashBackground(palette, dominantColor, surface, isPlaying, modifier, content)
     }
 }
 
@@ -87,7 +89,9 @@ private fun rememberAudioLevels(isPlaying: Boolean): AudioLevels {
                 val raw = combinedAmp
                 val sens = prefs.getFloat("reactive_sensitivity", 1.5f)
 
-                smoothLevel += (if (raw > smoothLevel) 0.22f else 0.05f) * (raw - smoothLevel)
+                // 灵敏度同时作用于"连续量"（流体漫游等）——以前只作用于瞬态闪光，所以怎么拖滑块都没感觉
+                val scaled = (raw * (sens / 1.5f)).coerceIn(0f, 1f)
+                smoothLevel += (if (scaled > smoothLevel) 0.22f else 0.05f) * (scaled - smoothLevel)
 
                 movingAverage += 0.05f * (raw - movingAverage)
                 val threshold = movingAverage * 1.10f
@@ -102,6 +106,76 @@ private fun rememberAudioLevels(isPlaying: Boolean): AudioLevels {
         } else { smoothLevel = 0f; burstLevel = 0f; movingAverage = 0f }
     }
     return AudioLevels(smooth = smoothLevel, burst = burstLevel)
+}
+
+// ==========================================
+// 封面光晕 (Aurora)：整屏被封面主色"染透"的高饱和渐变，随低频轻轻起伏
+// ==========================================
+private fun vividOf(c: Color, value: Float = 0.78f): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(c.toArgb(), hsv)
+    hsv[1] = (hsv[1] * 1.25f).coerceIn(0.55f, 1f)
+    hsv[2] = value.coerceIn(0.45f, 0.95f)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+@Composable
+private fun AuroraWashBackground(palette: AlbumPalette?, dominantColor: Color, surface: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+    val levels = rememberAudioLevels(isPlaying)
+    // 每帧自增一次，仅用来让 drawBehind 订阅重绘；位置本身由"全局时钟"算出，不依赖本组件的动画状态。
+    var frame by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) { while (isActive) { withFrameNanos { frame = it } } }
+
+    val base = remember(dominantColor) { vividOf(dominantColor, 0.80f) }
+    val blobA = remember(palette, dominantColor) { vividOf(palette?.primary ?: dominantColor, 0.85f) }
+    val blobB = remember(palette, dominantColor) { vividOf(palette?.secondary ?: dominantColor, 0.70f) }
+    val light = remember(base) { lerp(base, Color.White, 0.28f) }
+    val deep = remember(base) { lerp(base, Color.Black, 0.55f) }
+    val blobs = remember(blobA, blobB, light, base) { listOf(blobA, blobB, light, base, blobA) }
+
+    Box(modifier = modifier.drawBehind {
+        @Suppress("UNUSED_VARIABLE") val subscribe = frame
+        // 全局时钟：关掉全屏再打开，色块接着上次的位置继续走，不会跳回起点
+        val t = android.os.SystemClock.elapsedRealtime() / 1000.0
+        fun wave(period: Double, phase: Double) = kotlin.math.sin(2.0 * Math.PI * t / period + phase).toFloat()
+
+        drawRect(Brush.verticalGradient(listOf(base, deep)))
+
+        // 5 个大色块：每个的 x / y 周期都不同，轨迹会扫过整块屏幕（含四角），而不是只在中间晃
+        val tx = doubleArrayOf(23.0, 29.0, 37.0, 31.0, 43.0)
+        val ty = doubleArrayOf(17.0, 19.0, 27.0, 23.0, 33.0)
+        val ph = doubleArrayOf(0.0, 1.7, 3.1, 4.4, 5.6)
+        for (k in blobs.indices) {
+            val cx = size.width * (0.5f + 0.62f * wave(tx[k], ph[k]))
+            val cy = size.height * (0.5f + 0.62f * wave(ty[k], ph[k] + 0.9))
+            drawRect(Brush.radialGradient(
+                listOf(blobs[k].copy(alpha = if (k % 2 == 0) 0.70f else 0.55f), Color.Transparent),
+                center = Offset(cx, cy),
+                radius = size.maxDimension * (0.55f + 0.08f * k)
+            ))
+        }
+
+        // 3 团柔光：同样在整屏漫游（不再固定在右下角），亮度随低频起伏，鼓点来时再闪一下
+        val pulse = (0.10f + levels.smooth * 0.55f + levels.burst * 0.25f).coerceAtMost(0.75f)
+        val bx = doubleArrayOf(19.0, 27.0, 35.0)
+        val by = doubleArrayOf(23.0, 31.0, 29.0)
+        for (k in 0 until 3) {
+            val cx = size.width * (0.5f + 0.55f * wave(bx[k], 0.6 + k * 2.1))
+            val cy = size.height * (0.5f + 0.55f * wave(by[k], 1.4 + k * 1.7))
+            drawRect(Brush.radialGradient(
+                listOf(Color.White.copy(alpha = pulse * (0.50f - 0.08f * k)), Color.Transparent),
+                center = Offset(cx, cy),
+                radius = size.maxDimension * (0.30f + 0.04f * k)
+            ))
+        }
+
+        // 四周压暗，让白色文字始终清晰
+        drawRect(Brush.radialGradient(
+            listOf(Color.Transparent, Color.Black.copy(alpha = 0.36f)),
+            center = Offset(size.width / 2f, size.height / 2f),
+            radius = size.maxDimension * 0.78f
+        ))
+    }) { content() }
 }
 
 // ==========================================
@@ -250,43 +324,30 @@ private fun ClassicLineEqBackground(palette: AlbumPalette?, dominantColor: Color
     val levels = rememberAudioLevels(isPlaying)
     val accent = palette?.secondary ?: dominantColor
 
-    // 【重新设计】：以前每根柱子的高度是拿同一个整体响度值配上正弦波"伪造"出看起来随机的
-    // 高低变化——柱子之间的差异跟音乐真实的频率内容毫无关系，这是它显得不高级的主要原因。
-    // 现在直接采样 VisualizerData.fftBands 里真实的 128 段频谱（这个数组本身已经按人耳感知
-    // 的对数频率分好段了，见 PlaybackService.updateFftBands），柱子高低就是这首歌此刻真实的样子。
-    val barCount = 56
-    val barHeights = remember { FloatArray(barCount) }
-
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
-            while (isActive) {
-                for (i in 0 until barCount) {
-                    // 对数映射：低频占更多柱子，高频压缩——更接近专业频谱仪
-                    val ratio = i.toFloat() / barCount
-                    val logRatio = kotlin.math.ln(1f + ratio * 9f) / kotlin.math.ln(10f)
-                    val bandIndex = (logRatio * (VisualizerData.fftBands.size - 1)).toInt()
-                        .coerceIn(0, VisualizerData.fftBands.size - 1)
-                    // 高频补偿：ratio 越大（越靠右），增益越高，让后面的柱子也能明显跳动
-                    val freqBoost = 1f + ratio * 4f
-                    val target = (VisualizerData.fftBands[bandIndex] * 5f * freqBoost).coerceIn(0f, 1f)
-                    barHeights[i] += (if (target > barHeights[i]) 0.5f else 0.12f) * (target - barHeights[i])
-                }
-                delay(16L)
-            }
-        } else {
-            for (i in 0 until barCount) barHeights[i] = 0f
-        }
-    }
+    // 【修复 + 重做】：
+    // 1) 以前只有左边三分之一会跳：采样点用的是被 1.1kHz 低通过的频谱（见 PlaybackService），
+    //    现在 FFT 吃原始信号，并改用 dB 映射 + 高频倾斜补偿后的 fftBandsDb，整条都会动。
+    // 2) 两层：后层灰色峰值保持（慢速下落，像影子），前层主题色实时跳动。
+    val bars = rememberRhythmBars(isPlaying, 56)
+    val backColor = MaterialTheme.colorScheme.onSurface
 
     Box(modifier = modifier.drawBehind {
+        @Suppress("UNUSED_VARIABLE") val subscribe = bars.tick
         drawRect(dominantColor.copy(alpha = 0.05f))
+        val barCount = bars.barCount
         val spacing = size.width / barCount
         val maxBarHeight = size.height * 0.24f
 
         for (i in 0 until barCount) {
             val x = spacing * i + spacing / 2f
-            val h = barHeights[i]
+            val h = bars.live[i]
             val barHeight = 3f + maxBarHeight * h
+            // 灰色层：同一条山形整体右移 RHYTHM_GRAY_SHIFT_BARS 根（峰值保持），和前层错开
+            val gi = i - RHYTHM_GRAY_SHIFT_BARS
+            if (gi >= 0) {
+                val peakHeight = 3f + maxBarHeight * bars.peak[gi]
+                drawLine(color = backColor.copy(alpha = 0.14f), start = Offset(x, size.height), end = Offset(x, size.height - peakHeight), strokeWidth = 2f, cap = StrokeCap.Round)
+            }
 
             val sweep = sin((i / barCount.toFloat()) * PI).toFloat()
             val barColor = lerp(dominantColor, accent, sweep)

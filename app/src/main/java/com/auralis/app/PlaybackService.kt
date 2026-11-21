@@ -74,6 +74,8 @@ class PlaybackService : MediaLibraryService() {
 
         @Volatile var isCrossfading = false
         @Volatile var targetVolume = 1.0f
+        /** 睡眠定时"听完当前这首再停"：置为 true 后，当前歌曲播完就暂停，不再进入下一首（也不再淡入淡出 / 智能切歌）。 */
+        @Volatile var pauseAfterCurrentRequested = false
 
         // Android Auto 浏览树节点 ID
         const val ROOT_ID          = "root"
@@ -117,11 +119,13 @@ class PlaybackService : MediaLibraryService() {
     private val crossfadeCheckRunnable = object : Runnable {
         override fun run() {
             try {
+                checkSmartCut()
                 checkCrossfadeTransition()
             } catch (e: Exception) {
                 Log.e("Auralis-Fade", "🔥 轮询引擎崩溃: ${e.message}", e)
             } finally {
-                crossfadeHandler.postDelayed(this, 500)
+                // 智能切歌开着、且已经接近歌尾时，轮询加快到 100ms，切得更准
+                crossfadeHandler.postDelayed(this, if (smartCutNearEnd) 100L else 500L)
             }
         }
     }
@@ -699,7 +703,99 @@ class PlaybackService : MediaLibraryService() {
         setFadePhase(FadePhase.IDLE, "cancel")
     }
 
+    // ── 智能切歌：歌尾静音就直接切下一首 ─────────────────────────────────────
+    @Volatile private var smartCutNearEnd = false
+
+    /**
+     * 返回"这首歌实际结束的位置（毫秒）"，即尾部静音开始处；
+     * 开关没开 / 还没分析完 / 没有足够长的尾部静音 → 返回 -1。
+     * 顺手把下一首也排进后台分析队列，切到下一首时结果已经好了。
+     */
+    private fun smartCutEndMs(mainPlayer: ExoPlayer, prefs: android.content.SharedPreferences): Long {
+        if (!prefs.getBoolean("smart_cut_enabled", false)) return -1L
+        val path = mainPlayer.currentMediaItem?.mediaId ?: return -1L
+        val duration = mainPlayer.duration
+        if (duration <= 0L) return -1L
+        val thresholdDb = prefs.getFloat("smart_cut_threshold_db", -60f)
+        val minSilenceMs = prefs.getInt("smart_cut_min_silence_ms", 1500).toLong()
+
+        if (mainPlayer.hasNextMediaItem()) {
+            val nextIdx = mainPlayer.nextMediaItemIndex
+            if (nextIdx != C.INDEX_UNSET) {
+                mainPlayer.getMediaItemAt(nextIdx).mediaId.let { TailSilence.lookup(this, it, thresholdDb) }
+            }
+        }
+
+        val lastAudible = TailSilence.lookup(this, path, thresholdDb) ?: return -1L
+        if (lastAudible < 0L) return -1L
+        if (duration - lastAudible < minSilenceMs) return -1L
+        // 留 250ms 余量，别把最后一个音的尾巴削掉
+        return (lastAudible + 250L).coerceAtMost(duration)
+    }
+
+    /** 没开淡入淡出（或高保真直通）时，由这里负责在静音开始处切到下一首。开了淡入淡出则由 checkCrossfadeTransition 用同一个终点处理。 */
+    private var pauseAtEndApplied = false
+    private var headHandledPath: String? = null
+    private fun syncPauseAfterCurrent() {
+        val want = pauseAfterCurrentRequested
+        if (want == pauseAtEndApplied) return
+        pauseAtEndApplied = want
+        player?.setPauseAtEndOfMediaItems(want)
+        player2?.setPauseAtEndOfMediaItems(want)
+    }
+
+    private fun checkSmartCut() {
+        smartCutNearEnd = false
+        syncPauseAfterCurrent()
+        val mainPlayer = if (isUsingPlayer2) player2 else player
+        if (mainPlayer == null) return
+        // 已经预约了"播完这首就停"：保持原样让它自然播完。播完后 ExoPlayer 会自己暂停，这里把预约清掉。
+        if (pauseAfterCurrentRequested) {
+            val dur = mainPlayer.duration
+            if (!mainPlayer.playWhenReady && dur > 0 && dur - mainPlayer.currentPosition < 1500L) pauseAfterCurrentRequested = false
+            return
+        }
+        if (fadePhase != FadePhase.IDLE) return
+        if (!mainPlayer.isPlaying) return
+        val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("smart_cut_enabled", false)) return
+        // 跳过开头静音：每首歌只处理一次（分析结果出来之前先等，别误判）
+        val curPath = mainPlayer.currentMediaItem?.mediaId
+        if (curPath != null && curPath != headHandledPath) {
+            val thr = prefs.getFloat("smart_cut_threshold_db", -60f)
+            val an = TailSilence.lookupAnalysis(this, curPath, thr)
+            if (an != null) {
+                headHandledPath = curPath
+                if (an.firstAudibleMs >= 700L && mainPlayer.currentPosition < an.firstAudibleMs - 200L) {
+                    Log.i("Auralis-SmartCut", "跳过开头静音 → ${an.firstAudibleMs}ms")
+                    mainPlayer.seekTo((an.firstAudibleMs - 120L).coerceAtLeast(0L))
+                }
+            }
+        }
+        // 单曲循环：尊重用户意图，不切
+        if (mainPlayer.repeatMode == Player.REPEAT_MODE_ONE) return
+
+        val end = smartCutEndMs(mainPlayer, prefs)
+        if (end <= 0L) return
+
+        val crossfadeOn = prefs.getFloat("crossfade_duration", 0f) > 0f && !isCurrentlyBitPerfect
+        val position = mainPlayer.currentPosition
+        smartCutNearEnd = end - position <= 15_000L
+        if (crossfadeOn) {
+            // 正常情况下淡入淡出会在静音前接管；万一错过（比如用户直接拖进了静音段），这里兜底
+            if (position >= end + 500L && mainPlayer.hasNextMediaItem()) mainPlayer.seekToNextMediaItem()
+            return
+        }
+        // 最后一首且没有开列表循环：没有"下一首"可切，让它自然播完
+        if (!mainPlayer.hasNextMediaItem()) return
+        if (position >= end - 80L) {
+            Log.i("Auralis-SmartCut", "尾部静音，切歌 pos=$position end=$end")
+            mainPlayer.seekToNextMediaItem()
+        }
+    }
+
     private fun checkCrossfadeTransition() {
+        if (pauseAfterCurrentRequested) return
         if (isCurrentlyBitPerfect) return
         val mainPlayer   = if (isUsingPlayer2) player2 else player
         val shadowPlayer = if (isUsingPlayer2) player  else player2
@@ -736,9 +832,11 @@ class PlaybackService : MediaLibraryService() {
         }
 
         val crossfadeMs   = (crossfadeSecs * 1000).toLong()
-        val duration      = mainPlayer.duration
+        val realDuration  = mainPlayer.duration
+        // 智能切歌开着且这首歌有尾部静音时，"歌曲结束"的位置提前到静音开始处，淡入淡出也跟着提前
+        val duration      = smartCutEndMs(mainPlayer, prefs).takeIf { it > 0L } ?: realDuration
         val position      = mainPlayer.currentPosition
-        if (duration <= 0) {
+        if (realDuration <= 0) {
             if (fadePhase == FadePhase.PENDING) cancelPendingCrossfade(shadowPlayer, "duration 未知")
             return
         }
@@ -793,7 +891,7 @@ class PlaybackService : MediaLibraryService() {
 
             // 真正"换播放器"之前再校验一遍：缓冲期间用户可能暂停了/拖走了/切歌了
             val commit = Runnable {
-                val remainNow = mainPlayer.duration - mainPlayer.currentPosition
+                val remainNow = duration - mainPlayer.currentPosition
                 val stillOk = fadePhase == FadePhase.PENDING && gen == fadeGeneration &&
                         mediaSession?.player === mainPlayer && mainPlayer.isPlaying &&
                         mainPlayer.duration > 0 && remainNow <= crossfadeMs + 1500L
@@ -1159,6 +1257,8 @@ data class AudioQualityAnalysis(
 object VisualizerData {
     @Volatile var amplitude: Float = 0f
     val fftBands = FloatArray(128)
+    /** 0..1，已做 dB 映射 + 高频倾斜补偿，专门给律动条 / 极细 EQ 用（高频也能明显跳动）。 */
+    val fftBandsDb = FloatArray(128)
     @Volatile var qualityAnalysis: AudioQualityAnalysis? = null
 }
 
@@ -1221,7 +1321,9 @@ class VisualizerInterceptingAudioSink(
                             filterStateL += alphaLpf * (l - filterStateL)
                             filterStateR += alphaLpf * (r - filterStateR)
                             val mono = (filterStateL + filterStateR) * 0.5f
-                            sumSq += mono * mono; count++; accumulateMono(mono)
+                            sumSq += mono * mono; count++
+                            // FFT 必须吃未滤波的原始信号：之前把 1.1kHz 低通后的信号送进 FFT，高频段永远是平的
+                            accumulateMono((l + r) * 0.5f)
                         }
                     }
                     C.ENCODING_PCM_16BIT -> {
@@ -1233,7 +1335,9 @@ class VisualizerInterceptingAudioSink(
                             filterStateL += alphaLpf * (l - filterStateL)
                             filterStateR += alphaLpf * (r - filterStateR)
                             val mono = (filterStateL + filterStateR) * 0.5f
-                            sumSq += mono * mono; count++; accumulateMono(mono)
+                            sumSq += mono * mono; count++
+                            // FFT 必须吃未滤波的原始信号：之前把 1.1kHz 低通后的信号送进 FFT，高频段永远是平的
+                            accumulateMono((l + r) * 0.5f)
                         }
                     }
                     C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT -> {
@@ -1263,7 +1367,9 @@ class VisualizerInterceptingAudioSink(
                             filterStateL += alphaLpf * (sL - filterStateL)
                             filterStateR += alphaLpf * (sR - filterStateR)
                             val mono = (filterStateL + filterStateR) * 0.5f
-                            sumSq += mono * mono; count++; accumulateMono(mono)
+                            sumSq += mono * mono; count++
+                            // FFT 必须吃未滤波的原始信号：之前把 1.1kHz 低通后的信号送进 FFT，高频段永远是平的
+                            accumulateMono((sL + sR) * 0.5f)
                         }
                     }
                 }
@@ -1337,8 +1443,22 @@ class VisualizerInterceptingAudioSink(
             val bHigh = ((fHigh / nyquist) * maxBin).toInt().coerceIn(bLow + 1, maxBin)
             val avg = spectrum.slice(bLow until bHigh).average().toFloat()
             VisualizerData.fftBands[band] = VisualizerData.fftBands[band] * 0.6f + avg * 0.4f
+
+            // —— dB 版本：取频段最大值（宽的高频段用平均值会把峰值稀释掉），再做倾斜补偿 ——
+            var peak = 0f
+            for (b in bLow until bHigh) if (spectrum[b] > peak) peak = spectrum[b]
+            val db = 20f * kotlin.math.log10(peak + 1e-9f)
+            val fCenter = kotlin.math.sqrt(fLow * fHigh)
+            // 音乐频谱天然约 -3dB/oct 下降，100Hz 以上每倍频程补 3dB
+            val tiltDb = if (fCenter > 100.0) 3f * (kotlin.math.ln(fCenter / 100.0) / kotlin.math.ln(2.0)).toFloat() else 0f
+            val norm = ((db + tiltDb - DB_FLOOR) / (DB_CEIL - DB_FLOOR)).coerceIn(0f, 1f)
+            val prev = VisualizerData.fftBandsDb[band]
+            VisualizerData.fftBandsDb[band] = if (norm > prev) prev * 0.3f + norm * 0.7f else prev * 0.6f + norm * 0.4f
         }
     }
+
+    private val DB_FLOOR = -85f
+    private val DB_CEIL = -14f
 
     private fun Double.pow(exp: Double) = Math.pow(this, exp)
 

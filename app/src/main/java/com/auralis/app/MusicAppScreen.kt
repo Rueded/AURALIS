@@ -133,7 +133,7 @@ private fun sortMissingSongs(list: List<SyncItem>, byDate: Boolean, ascending: B
 
 // ==========================================
 @androidx.media3.common.util.UnstableApi
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalAnimationApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalAnimationApi::class, ExperimentalFoundationApi::class, androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
 fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     val context = LocalContext.current
@@ -193,6 +193,8 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     var showSleepTimerDialog by remember { mutableStateOf(false) }
 
     val mainListState = rememberLazyListState()
+    // "全部歌曲"页当前实际显示的列表（已按搜索 / 排序处理），供标签栏单击时定位当前播放歌曲
+    var allSongsDisplayed by remember { mutableStateOf<List<Song>>(emptyList()) }
     var hasInitialScrolledToCurrent by rememberSaveable { mutableStateOf(false) }
     var lastSortKey by rememberSaveable { mutableStateOf("${sortType}_${isAscending}") }
     var allowMarquee by remember { mutableStateOf(true) }
@@ -220,8 +222,14 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
             delay(1000)
             sleepTimerSeconds--
             if (sleepTimerSeconds == 0L) {
-                mediaController?.pause()
-                Toast.makeText(context, context.getString(R.string.sleep_timer_paused_toast), Toast.LENGTH_LONG).show()
+                if (prefs.getBoolean("sleep_finish_song", false) && mediaController?.isPlaying == true) {
+                    // 时间到了但这首还没唱完：预约"播完当前这首就暂停"，不会把歌截断在半途
+                    PlaybackService.pauseAfterCurrentRequested = true
+                    Toast.makeText(context, context.getString(R.string.sleep_timer_finish_song_toast), Toast.LENGTH_LONG).show()
+                } else {
+                    mediaController?.pause()
+                    Toast.makeText(context, context.getString(R.string.sleep_timer_paused_toast), Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -686,7 +694,9 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                         if (path.isNotEmpty() && enableReplayGain) {
                             val allSongsList = dao.getAllSongs().first()
                             val currentSongDb = allSongsList.find { it.data == path }
-                            val gainDb = currentSongDb?.replayGain ?: 0f
+                            var gainDb = currentSongDb?.replayGain ?: 0f
+                            // 没有 ReplayGain 标签的歌：用后台分析估算一个衰减量（分析还没完成时先保持原音量，下次播放生效）
+                            if (gainDb == 0f) TailSilence.estimatedGainDb(context, path)?.let { gainDb = it }
                             val linearVolume = (10.0).pow(gainDb / 20.0).toFloat().coerceIn(0.1f, 1.0f)
 
                             withContext(Dispatchers.Main) {
@@ -785,6 +795,8 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     val albumPalette by PlayerStateHolder.albumPalette.collectAsState()
     val miniCover by PlayerStateHolder.coverBitmap.collectAsState()
 
+    // 封面共享元素：迷你播放器的封面 ↔ 全屏播放器的封面，打开 / 关闭 / 下滑关闭时封面会平滑地飞过去
+    SharedTransitionLayout {
     // ── Scaffold 移到最外层，永远不销毁 ──
     Scaffold(
         containerColor = Color.Transparent,
@@ -879,7 +891,11 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                             },
                             onPlayPauseClick = { haptics.tap(); if (isPlaying) mediaController?.pause() else mediaController?.play() },
                             onNextClick = { haptics.tap(); mediaController?.seekToNext() },
-                            onBarClick = { haptics.tap(); showFullScreenPlayer = true }
+                            onBarClick = { haptics.tap(); showFullScreenPlayer = true },
+                            coverModifier = Modifier.sharedElement(
+                                rememberSharedContentState(key = "playerCover"),
+                                animatedVisibilityScope = this@AnimatedVisibility
+                            )
                         )
                     }
                 }
@@ -919,7 +935,17 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 PremiumTabBar(
                     tabs = tabs,
                     selectedIndex = pagerState.currentPage,
-                    onTabSelected = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
+                    onTabSelected = { index ->
+                        if (index == 0 && pagerState.currentPage == 0) {
+                            // 已经在"全部歌曲"页再点一次：回到当前播放的那首歌
+                            val target = allSongsDisplayed.indexOfFirst { it.data == currentAudioPath }
+                            if (target >= 0) scope.launch { mainListState.animateScrollToItem(maxOf(0, target - 2)) }
+                            else scope.launch { mainListState.animateScrollToItem(0) }
+                        } else {
+                            scope.launch { pagerState.animateScrollToPage(index) }
+                        }
+                    },
+                    // 双击：回到最上面
                     onTabDoubleTap = { index ->
                         if (index == 0) {
                             scope.launch { mainListState.animateScrollToItem(0) }
@@ -976,6 +1002,8 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                     val sorted = when (sortType) { "Date" -> filtered.sortedBy { it.dateModified }; "Size" -> filtered.sortedBy { it.size }; else -> filtered.sortedBy { it.title } }
                                     if (isAscending) sorted else sorted.reversed()
                                 }
+
+                                if (pageIndex == 0) LaunchedEffect(currentProcessedSongs) { allSongsDisplayed = currentProcessedSongs }
 
                                 // 1. 定义刷新状态
                                 var isRefreshing by remember { mutableStateOf(false) }
@@ -1343,12 +1371,17 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     onFavoriteClick = { scope.launch { dao.updateFavoriteStatus(currentAudioPath, !isFavorite) } },
                     onSleepTimerClick = { showSleepTimerDialog = true },
                     onBackClick = { showFullScreenPlayer = false },
-                    onArtistClick = { clickedArtist -> searchQuery = clickedArtist; showFullScreenPlayer = false }
+                    onArtistClick = { clickedArtist -> searchQuery = clickedArtist; showFullScreenPlayer = false },
+                    coverSharedModifier = Modifier.sharedElement(
+                        rememberSharedContentState(key = "playerCover"),
+                        animatedVisibilityScope = this@AnimatedContent
+                    )
                 )
                 BackHandler { showFullScreenPlayer = false }
             }
         }
     }
+    } // SharedTransitionLayout
 
     BackHandler(enabled = searchQuery.isNotEmpty() && !showFullScreenPlayer) { searchQuery = "" }
 
@@ -1365,6 +1398,16 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                         OutlinedButton(onClick = { sleepTimerSeconds = 0L; showSleepTimerDialog = false }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_cancel_timer)) }
                         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     }
+                    var finishSong by remember { mutableStateOf(prefs.getBoolean("sleep_finish_song", false)) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(stringResource(R.string.sleep_finish_song), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Switch(checked = finishSong, onCheckedChange = { finishSong = it; prefs.edit().putBoolean("sleep_finish_song", it).apply() })
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     listOf(15 to stringResource(R.string.sleep_15min), 30 to stringResource(R.string.sleep_30min), 45 to stringResource(R.string.sleep_45min), 60 to stringResource(R.string.sleep_1hr), 90 to stringResource(R.string.sleep_90min)).forEach { (minutes, label) ->
                         TextButton(onClick = { sleepTimerSeconds = minutes * 60L; showSleepTimerDialog = false }, modifier = Modifier.fillMaxWidth()) {
                             Text(label, style = MaterialTheme.typography.bodyLarge)

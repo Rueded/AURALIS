@@ -24,7 +24,9 @@ enum class LyricsSource(val label: String) {
 data class LyricsResult(
     val lines: List<LrcLine>,
     val source: LyricsSource,
-    val rawLrc: String = ""
+    val rawLrc: String = "",
+    /** 逐字歌词的获取情况（仅供界面提示 / 排查）："HIT" 已拿到逐字，"NO_YRC" 平台没有逐字数据，"NO_CANDIDATE" 没匹配到网易云候选，"ERROR" 请求失败，"OFF" 已关闭，空 = 未知（缓存读取）。 */
+    val wordInfo: String = ""
 )
 
 data class LyricCandidate(
@@ -57,8 +59,16 @@ object OnlineLyricsRepository {
 
     // 💡 修复2：用 context.cacheDir（internal），卸载 app 时自动清除
     private fun diskCacheFile(audioPath: String, context: Context): File {
-        val dir = File(context.cacheDir, "lyrics_cache").also { it.mkdirs() }
+        purgeLegacyCacheOnce(context)
+        val dir = File(context.cacheDir, "lyrics_cache_v3").also { it.mkdirs() }
         return File(dir, "${audioPath.hashCode()}.lrc")
+    }
+
+    // 旧版本没有做严格匹配，缓存里可能躺着别的歌的歌词；换一个目录名，旧缓存自然作废并清掉。
+    private val legacyPurged = java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun purgeLegacyCacheOnce(context: Context) {
+        if (!legacyPurged.compareAndSet(false, true)) return
+        try { File(context.cacheDir, "lyrics_cache").deleteRecursively(); File(context.cacheDir, "lyrics_cache_v2").deleteRecursively() } catch (_: Exception) {}
     }
 
     private fun readDiskCache(audioPath: String, context: Context): LyricsResult? {
@@ -123,7 +133,8 @@ object OnlineLyricsRepository {
         title: String,
         artist: String,
         context: Context,
-        forceOnline: Boolean = false
+        forceOnline: Boolean = false,
+        durationMs: Long = 0L
     ): LyricsResult = withContext(Dispatchers.IO) {
 
         if (!forceOnline) {
@@ -150,7 +161,10 @@ object OnlineLyricsRepository {
         }
 
         val keyword = buildKeyword(title, artist, context)
-        Log.d(TAG, "联网搜索歌词：\"$keyword\"（audioPath=$audioPath）")
+        val unknownLabel = context.getString(R.string.unknown_artist)
+        val hasArtist = artist.isNotBlank() && artist.trim() != unknownLabel
+        val query = LyricsQuery(title.trim(), artist.trim(), (durationMs / 1000L).toInt())
+        Log.d(TAG, "联网搜索歌词：\"$keyword\"（audioPath=$audioPath，时长=${query.durationSec}s）")
 
         val prefs = context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
         val sourcePref = prefs.getString("online_lyrics_source", "auto") ?: "auto"
@@ -163,21 +177,40 @@ object OnlineLyricsRepository {
             else -> listOf(LyricsSource.NETEASE, LyricsSource.QQ, LyricsSource.KUGOU, LyricsSource.LRCLIB)
         }
 
+        // 先用"歌手 标题"搜；没有合格结果再退回"只搜标题"（歌手名写法不一致时很常见）
+        val keywords = if (hasArtist) listOf(keyword, title.trim()).distinct() else listOf(keyword)
+
         var result: LyricsResult? = null
-        for (src in searchOrder) {
-            result = when (src) {
-                LyricsSource.NETEASE -> fetchNeteaseLyrics(keyword, context)
-                LyricsSource.QQ -> fetchQQLyrics(keyword, context)
-                LyricsSource.KUGOU -> fetchKugouLyrics(keyword, context)
-                LyricsSource.LRCLIB -> fetchLrcLibLyrics(keyword, context)
-                else -> null
-            }
-            if (result != null && result.lines.isNotEmpty()) {
-                break
+        outer@ for (src in searchOrder) {
+            for (kw in keywords) {
+                result = when (src) {
+                    LyricsSource.NETEASE -> fetchNeteaseLyrics(kw, query, durationMs, context)
+                    LyricsSource.QQ -> fetchQQLyrics(kw, query, durationMs, context)
+                    LyricsSource.KUGOU -> fetchKugouLyrics(kw, query, durationMs, context)
+                    LyricsSource.LRCLIB -> fetchLrcLibLyrics(kw, query, durationMs, context)
+                    else -> null
+                }
+                if (result != null && result.lines.isNotEmpty()) break@outer
             }
         }
 
-        val finalResult = result ?: LyricsResult(emptyList(), LyricsSource.NONE)
+        var finalResult = result ?: LyricsResult(emptyList(), LyricsSource.NONE)
+
+        // 逐字歌词：不论用户选的是哪个平台，只要当前歌词是逐行的，就再去网易云试着补一份逐字版本。
+        // （以前只有"网易云排第一"的时候才会尝试逐字，换了平台就全部失效了。）
+        if (finalResult.lines.isNotEmpty()) {
+            val wordLevel = prefs.getBoolean("word_lyrics_enabled", true)
+            finalResult = when {
+                !wordLevel -> finalResult.copy(wordInfo = "OFF")
+                finalResult.lines.any { it.words != null } -> finalResult.copy(wordInfo = "HIT")
+                finalResult.source == LyricsSource.NETEASE -> finalResult.copy(wordInfo = "NO_YRC")
+                else -> {
+                    val (upgraded, status) = tryNeteaseWordLevel(keywords, query, durationMs, context)
+                    upgraded ?: finalResult.copy(wordInfo = status)
+                }
+            }
+            Log.d(TAG, "歌词来源=${finalResult.source} 逐字状态=${finalResult.wordInfo}")
+        }
 
         memoryCache[audioPath] = finalResult
         writeDiskCache(audioPath, finalResult, context)
@@ -199,10 +232,11 @@ object OnlineLyricsRepository {
         audioPath: String,
         title: String,
         artist: String,
-        context: Context
+        context: Context,
+        durationMs: Long = 0L
     ): LyricsResult {
         clearCache(audioPath, context)
-        return getLyrics(audioPath, title, artist, context, forceOnline = true)
+        return getLyrics(audioPath, title, artist, context, forceOnline = true, durationMs = durationMs)
     }
 
     fun updateCacheMemoryAndDisk(audioPath: String, result: LyricsResult, context: Context) {
@@ -210,84 +244,110 @@ object OnlineLyricsRepository {
         writeDiskCache(audioPath, result, context)
     }
 
-    // ── 网易云音乐 API ────────────────────────────────────────────────────────
+    // ── 各平台：按分数取前 3 个达标候选，依次尝试，不再盲取第一条 ─────────────────────
 
-    private fun fetchNeteaseLyrics(keyword: String, context: Context): LyricsResult? {
-        return try {
-            // 🚨 修改 1：加上 context 参数
-            val candidates = NeteaseLyricsFetcher.searchCandidates(context, keyword, 0)
-            if (candidates.isEmpty()) return null
-            val best = candidates.first()
+    private const val MAX_TRIES = 3
 
-            // 🚨 修改 2：加上 context 参数
-            val raw = NeteaseLyricsFetcher.fetchLyric(context, best.id) ?: return null
-
-            if (isBanned(LyricsSource.NETEASE, raw, context)) return null
+    private fun tryRanked(
+        platformName: String,
+        source: LyricsSource,
+        ranked: List<LyricCandidate>,
+        durationMs: Long,
+        context: Context,
+        fetchEnhanced: ((LyricCandidate) -> String?)? = null,
+        fetchRaw: (LyricCandidate) -> String?
+    ): LyricsResult? {
+        val wordLevel = context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+            .getBoolean("word_lyrics_enabled", true)
+        for (cand in ranked.take(MAX_TRIES)) {
+            // 先试逐字版本（拿不到就静默回退到普通逐行歌词）
+            if (wordLevel && fetchEnhanced != null) {
+                val enhanced = try { fetchEnhanced(cand) } catch (e: Exception) { null }
+                if (!enhanced.isNullOrBlank()) {
+                    val eLines = LrcParser.parseRaw(enhanced)
+                    if (eLines.isNotEmpty() && eLines.any { it.words != null } &&
+                        LyricsMatcher.lrcFitsDuration(eLines, durationMs) && !isBanned(source, enhanced, context)) {
+                        Log.d(TAG, "$platformName 逐字歌词获取成功：「${cand.title}」${eLines.size} 行")
+                        return LyricsResult(eLines, source, enhanced)
+                    }
+                }
+            }
+            val raw = (try { fetchRaw(cand) } catch (e: Exception) { null }) ?: continue
+            if (isBanned(source, raw, context)) continue
             val lines = LrcParser.parseRaw(raw)
-            if (lines.isEmpty()) return null
-            Log.d(TAG, "网易云歌词获取成功：${lines.size} 行")
-            LyricsResult(lines, LyricsSource.NETEASE, raw)
+            if (lines.isEmpty()) continue
+            if (!LyricsMatcher.lrcFitsDuration(lines, durationMs)) {
+                Log.d(TAG, "$platformName 候选「${cand.title}」时间轴与歌曲时长对不上，丢弃")
+                continue
+            }
+            Log.d(TAG, "$platformName 歌词获取成功：「${cand.title} - ${cand.artist}」${lines.size} 行（得分 ${"%.2f".format(cand.score)}）")
+            return LyricsResult(lines, source, raw)
+        }
+        return null
+    }
+
+    private fun fetchNeteaseLyrics(keyword: String, q: LyricsQuery, durationMs: Long, context: Context): LyricsResult? {
+        return try {
+            val ranked = LyricsMatcher.rank(q, NeteaseLyricsFetcher.searchCandidates(context, keyword, 0), context.getString(R.string.unknown_artist))
+            tryRanked("网易云", LyricsSource.NETEASE, ranked, durationMs, context,
+                fetchEnhanced = { NeteaseLyricsFetcher.fetchEnhancedLyric(context, it.id) }) { NeteaseLyricsFetcher.fetchLyric(context, it.id) }
         } catch (e: Exception) {
-            Log.w(TAG, "网易云歌词失败：${e.message}")
-            null
+            Log.w(TAG, "网易云歌词失败：${e.message}"); null
         }
     }
 
-    // ── QQ音乐 API ──────────────────────────────────────────────────────────
-
-    private fun fetchQQLyrics(keyword: String, context: Context): LyricsResult? {
+    private fun fetchQQLyrics(keyword: String, q: LyricsQuery, durationMs: Long, context: Context): LyricsResult? {
         return try {
-            val candidates = QQMusicLyricsFetcher.searchCandidates(keyword, 0)
-            if (candidates.isEmpty()) return null
-            val best = candidates.first()
-            val raw = QQMusicLyricsFetcher.fetchLyric(best.id) ?: return null
-            if (isBanned(LyricsSource.QQ, raw, context)) return null
-            val lines = LrcParser.parseRaw(raw)
-            if (lines.isEmpty()) return null
-            Log.d(TAG, "QQ音乐歌词获取成功：${lines.size} 行")
-            LyricsResult(lines, LyricsSource.QQ, raw)
+            val ranked = LyricsMatcher.rank(q, QQMusicLyricsFetcher.searchCandidates(keyword, 0), context.getString(R.string.unknown_artist))
+            tryRanked("QQ音乐", LyricsSource.QQ, ranked, durationMs, context) { QQMusicLyricsFetcher.fetchLyric(it.id) }
         } catch (e: Exception) {
-            Log.w(TAG, "QQ音乐歌词失败：${e.message}")
-            null
+            Log.w(TAG, "QQ音乐歌词失败：${e.message}"); null
         }
     }
 
-    // ── 酷狗音乐 API ──────────────────────────────────────────────────────────
-
-    private fun fetchKugouLyrics(keyword: String, context: Context): LyricsResult? {
+    private fun fetchKugouLyrics(keyword: String, q: LyricsQuery, durationMs: Long, context: Context): LyricsResult? {
         return try {
-            val candidates = KuGouLyricsFetcher.searchCandidates(keyword, 0)
-            if (candidates.isEmpty()) return null
-            val best = candidates.first()
-            val raw = KuGouLyricsFetcher.fetchLyric(best.id) ?: return null
-            if (isBanned(LyricsSource.KUGOU, raw, context)) return null
-            val lines = LrcParser.parseRaw(raw)
-            if (lines.isEmpty()) return null
-            Log.d(TAG, "酷狗歌词获取成功：${lines.size} 行")
-            LyricsResult(lines, LyricsSource.KUGOU, raw)
+            val ranked = LyricsMatcher.rank(q, KuGouLyricsFetcher.searchCandidates(keyword, 0), context.getString(R.string.unknown_artist))
+            tryRanked("酷狗", LyricsSource.KUGOU, ranked, durationMs, context) { KuGouLyricsFetcher.fetchLyric(it.id) }
         } catch (e: Exception) {
-            Log.w(TAG, "酷狗歌词失败：${e.message}")
-            null
+            Log.w(TAG, "酷狗歌词失败：${e.message}"); null
         }
     }
 
-    // ── LrcLib API ────────────────────────────────────────────────────────────
-
-    private fun fetchLrcLibLyrics(keyword: String, context: Context): LyricsResult? {
+    private fun fetchLrcLibLyrics(keyword: String, q: LyricsQuery, durationMs: Long, context: Context): LyricsResult? {
         return try {
-            val candidates = LrcLibLyricsFetcher.searchCandidates(keyword, 0)
-            if (candidates.isEmpty()) return null
-            val best = candidates.first()
-            val raw = if (best.previewLrc.isNotEmpty()) best.previewLrc else LrcLibLyricsFetcher.fetchLyric(best.id) ?: return null
-            if (isBanned(LyricsSource.LRCLIB, raw, context)) return null
-            val lines = LrcParser.parseRaw(raw)
-            if (lines.isEmpty()) return null
-            Log.d(TAG, "LrcLib歌词获取成功：${lines.size} 行")
-            LyricsResult(lines, LyricsSource.LRCLIB, raw)
+            val ranked = LyricsMatcher.rank(q, LrcLibLyricsFetcher.searchCandidates(keyword, 0), context.getString(R.string.unknown_artist))
+            tryRanked("LrcLib", LyricsSource.LRCLIB, ranked, durationMs, context) {
+                if (it.previewLrc.isNotEmpty()) it.previewLrc else LrcLibLyricsFetcher.fetchLyric(it.id)
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "LrcLib歌词失败：${e.message}")
-            null
+            Log.w(TAG, "LrcLib歌词失败：${e.message}"); null
         }
+    }
+
+    /** 去网易云找这首歌的逐字版本。返回 (结果, 状态)：状态见 [LyricsResult.wordInfo]。 */
+    private fun tryNeteaseWordLevel(
+        keywords: List<String>, q: LyricsQuery, durationMs: Long, context: Context
+    ): Pair<LyricsResult?, String> {
+        var sawCandidate = false
+        var error = false
+        val unknown = context.getString(R.string.unknown_artist)
+        for (kw in keywords) {
+            val ranked = try {
+                LyricsMatcher.rank(q, NeteaseLyricsFetcher.searchCandidates(context, kw, 0), unknown)
+            } catch (e: Exception) { error = true; emptyList() }
+            for (cand in ranked.take(2)) {
+                sawCandidate = true
+                val enhanced = (try { NeteaseLyricsFetcher.fetchEnhancedLyric(context, cand.id) } catch (e: Exception) { error = true; null }) ?: continue
+                val lines = LrcParser.parseRaw(enhanced)
+                if (lines.isNotEmpty() && lines.any { it.words != null } &&
+                    LyricsMatcher.lrcFitsDuration(lines, durationMs) && !isBanned(LyricsSource.NETEASE, enhanced, context)) {
+                    Log.d(TAG, "逐字歌词（网易云）获取成功：「${cand.title}」${lines.size} 行")
+                    return LyricsResult(lines, LyricsSource.NETEASE, enhanced, "HIT") to "HIT"
+                }
+            }
+        }
+        return null to (if (!sawCandidate) (if (error) "ERROR" else "NO_CANDIDATE") else "NO_YRC")
     }
 
     // ── 工具 ──────────────────────────────────────────────────────────────────

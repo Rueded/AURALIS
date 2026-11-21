@@ -196,7 +196,9 @@ object NeteaseLyricsFetcher {
             val json = JSONObject(body)
             val lrc = json.optJSONObject("lrc")?.optString("lyric")
             if (!lrc.isNullOrEmpty()) {
-                lrc
+                // 同一个响应里就带着译文（tlyric），顺手并进来，歌词页可以显示"原文 + 译文"
+                val tl = json.optJSONObject("tlyric")?.optString("lyric")
+                if (!tl.isNullOrBlank()) LrcParser.mergeTranslationRaw(lrc, tl) else lrc
             } else {
                 // HTTP 200 但 lrc 字段为空——留个记录方便排查，常见于登录态无效或者
                 // 加密参数被网易云那边的风控识别拦截
@@ -205,6 +207,31 @@ object NeteaseLyricsFetcher {
             }
         } catch (e: Exception) {
             android.util.Log.w(TAG, "weapi 歌词解析异常: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * 逐字歌词：同一个 weapi 歌词接口加上 yv=-1，就会多返回一个 yrc 字段（逐字时间轴）。
+     * 返回已经转换好的"增强型 LRC"文本（缓存、手动选择、解析全都沿用同一种格式）；
+     * 这首歌没有逐字版本（很常见）或请求失败时返回 null，调用方回退到普通逐行歌词。
+     */
+    fun fetchEnhancedLyric(context: Context, id: String): String? {
+        return try {
+            val body = makeNeteaseWeapiRequest(
+                context,
+                "/song/lyric",
+                mapOf("id" to id, "lv" to "-1", "kv" to "-1", "tv" to "-1", "yv" to "-1", "csrf_token" to "")
+            ) ?: return null
+            val json = JSONObject(body)
+            val yrc = json.optJSONObject("yrc")?.optString("lyric")
+            if (yrc.isNullOrBlank()) return null
+            val enhanced = LrcParser.yrcToEnhancedLrc(yrc)
+            if (enhanced.isBlank()) return null
+            val tl = json.optJSONObject("tlyric")?.optString("lyric")
+            if (!tl.isNullOrBlank()) LrcParser.mergeTranslationRaw(enhanced, tl) else enhanced
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "逐字歌词获取失败: ${e.message}")
             null
         }
     }
