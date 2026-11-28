@@ -131,6 +131,7 @@ flowchart LR
 
 ### 同步与传输
 
+- **PC 音乐同步与 ReplayGain 中枢 ([`pc-hub/`](pc-hub/README.md))**：配套开源 Windows 服务（GitHub Releases 提供免 Python 单文件 `AuralisHub-win64.exe` 与一键配置 FFmpeg 的 `Setup.bat`），支持自动计算多格式 ReplayGain 并通过多线程 Waitress + 256KB 流式块高速传歌到手机（亦支持 `adb reverse` 有线高速传输；首页右上角同步按钮默认隐藏，在 **设置 → 连接与同步** 配妥路径与 IP 后按需打开）
 - **局域网互传**：mDNS 发现设备，连通性经 ping 确认后才算在线，支持整批推送
 - **Nearby 直连**：不依赖路由器，蓝牙发现，自动升级到 Wi-Fi 直连或热点
 - **Google Drive 备份**：增量合并，多设备互不覆盖；除收藏、播放记录、歌单、EQ 预设外，还同步外观、音效、歌词、排序、语言等应用偏好及歌词屏蔽清单；敏感设置（如网易云 Cookie）用 AES-256-GCM 加密，可设备份口令（PBKDF2，60 万次迭代），口令由 Android Keystore 保护，不上传
@@ -138,7 +139,7 @@ flowchart LR
 ### 界面
 
 - **纯暗黑美学 + Material 3**：专辑封面实时取色（含 `Cover Glow` 封面光晕）、方形/黑胶搓盘封面、统一 **2dp 细线进度条**（支持叠加实时律动条）、星尘等动态背景（外观/播放设置即时热生效）
-- **高颜值分享卡片工作室**：全屏点击分享可生成 1080×1440 PNG 卡片（「封面海报」与「歌词金句」双模式、歌词字号调节、流光/黑曜石底、音质规格徽章、双语译文、`AURALIS` 水印，以及可选网易云 / QQ 音乐 / Spotify / Apple Music / YouTube Music 搜歌二维码），也可一键复制曲目信息与链接
+- **高颜值分享卡片工作室**：全屏点击分享可生成 1080×1440 PNG 卡片（「封面海报」与「歌词金句」双模式、歌词字号调节、流光/黑曜石底、音质规格徽章、双语译文、`AURALIS` 水印，以及支持全平台聚合 `song.link` / 网易云 / QQ 音乐 / Spotify / Apple Music / YouTube Music 的**免登录单曲直链二维码**，适配唤起 App），也可一键复制曲目信息与链接
 - **主界面引导与关于页**：首次打开从主界面启动两页式新手引导（支持随时跳过，可在设置中重新显示）；全新暗黑玻璃风 `关于` 页自动联动 Gradle 版本，连击 `AURALIS` Logo 5 次可解锁「个人声学档案」致敬卡；统一的实时 `RenderEffect` 毛玻璃浮层、设置 Hub + 5 个二级子页面、真实专辑/歌手详情页、字母索引与 MiniPlayer 手势
 - 桌面小组件（Glance）
 - Android Auto 车机模式

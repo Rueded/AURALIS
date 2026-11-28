@@ -81,24 +81,59 @@ class ArtistSplitterAndBackupTest {
     @Test
     fun shareCardQrSearchUrlMatchesEachPlatform() {
         assertEquals(
-            "https://music.163.com/#/search/m/?s=Aimer+Brave+Shine",
-            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.NETEASE, "Aimer", "Brave Shine")
+            "https://music.163.com/#/search/m/?s=Brave%20Shine%20Aimer",
+            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.NETEASE, "Brave Shine [FLAC]", "Aimer, EGOIST")
         )
         assertEquals(
-            "https://y.qq.com/n/ryqq/search?w=Jay+Chou",
+            "https://y.qq.com/n/ryqq/search?w=Jay%20Chou",
             ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.QQ, "Jay", "Chou")
         )
         assertEquals(
-            "https://open.spotify.com/search/Mili%20World",
-            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.SPOTIFY, "Mili", "World")
+            "https://open.spotify.com/search/World%20Mili",
+            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.SPOTIFY, "World", "Mili (feat. KIHOW)")
         )
         assertEquals(
-            "https://music.apple.com/search?term=Mili+World",
-            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.APPLE, "Mili", "World")
+            "https://music.apple.com/search?term=World%20Mili",
+            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.APPLE, "World", "Mili")
         )
         assertEquals(
             "https://music.youtube.com/search?q=EGOIST",
             ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.YOUTUBE, "EGOIST", "")
         )
+    }
+
+    @Test
+    fun odesliLinksJsonParsesUniversalAndPlatformDirectUrls() {
+        val sampleJson = """
+            {
+              "pageUrl": "https://song.link/i/1440857781",
+              "linksByPlatform": {
+                "spotify": { "url": "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC" },
+                "youtubeMusic": { "url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ" },
+                "appleMusic": { "url": "https://music.apple.com/us/album/id1440857781" }
+              }
+            }
+        """.trimIndent()
+        val parsed = CoverFetcher.parseOdesliLinksJson(sampleJson)
+        assertEquals("https://song.link/i/1440857781", parsed[ShareQrPlatform.SONG_LINK])
+        assertEquals("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC", parsed[ShareQrPlatform.SPOTIFY])
+        assertEquals("https://music.youtube.com/watch?v=dQw4w9WgXcQ", parsed[ShareQrPlatform.YOUTUBE])
+        assertEquals("https://music.apple.com/us/album/id1440857781", parsed[ShareQrPlatform.APPLE])
+    }
+
+    @Test
+    fun pcSyncIpValidationAndMimeMappingWork() {
+        assertTrue(SyncManager.isValidPcSyncTarget("192.168.1.25"))
+        assertTrue(SyncManager.isValidPcSyncTarget("127.0.0.1"))
+        assertTrue(SyncManager.isValidPcSyncTarget("my-pc.local"))
+        assertTrue(!SyncManager.isValidPcSyncTarget(""))
+        assertTrue(!SyncManager.isValidPcSyncTarget("192.168."))
+        assertTrue(!SyncManager.isValidPcSyncTarget("999.168.1.1"))
+
+        assertEquals("audio/flac", SyncManager.syncMimeTypeForFilename("track.flac"))
+        assertEquals("audio/mpeg", SyncManager.syncMimeTypeForFilename("track.MP3"))
+        assertEquals("audio/opus", SyncManager.syncMimeTypeForFilename("track.opus"))
+        assertEquals("application/octet-stream", SyncManager.syncMimeTypeForFilename("track.lrc"))
+        assertEquals("application/octet-stream", SyncManager.syncMimeTypeForFilename("track.dsf"))
     }
 }

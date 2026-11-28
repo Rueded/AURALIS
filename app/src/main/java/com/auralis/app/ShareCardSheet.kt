@@ -52,8 +52,9 @@ private enum class ShareCardMode { COVER, LYRICS }
 /** 分享卡片底色风格：专辑流光渐变 vs 黑曜石极简暗底。 */
 private enum class ShareCardBgStyle { COVER_GLOW, OBSIDIAN }
 
-/** 分享卡片二维码可选搜歌平台。 */
+/** 分享卡片二维码可选平台（优先直达单曲页，未命中时优雅回退精确搜歌）。 */
 enum class ShareQrPlatform(val labelRes: Int) {
+    SONG_LINK(R.string.share_qr_songlink),
     NETEASE(R.string.share_qr_netease),
     QQ(R.string.share_qr_qq),
     SPOTIFY(R.string.share_qr_spotify),
@@ -62,13 +63,41 @@ enum class ShareQrPlatform(val labelRes: Int) {
 }
 
 internal object ShareCardQrHelper {
+    private val noiseTagRegex = Regex(
+        """\s*[\[\(（](flac|mp3|wav|dsd|dsf|dff|alac|ape|hi-?res|lossless|24-?bit|16-?bit|mq[a]?|master)[^\]\)）]*[\]\)）]""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** 清洗本地歌名/多歌手标签噪音，返回 (干净歌名, 主歌手)。 */
+    fun cleanQueryParts(title: String, artist: String): Pair<String, String> {
+        val cleanTitle = title.replace(noiseTagRegex, "").trim().ifEmpty { title.trim() }
+        val primaryArtist = ArtistSplitter.split(artist)
+            .firstOrNull { a ->
+                a.isNotBlank() &&
+                    !a.equals("未知歌手", ignoreCase = true) &&
+                    !a.equals("Unknown Artist", ignoreCase = true) &&
+                    !a.equals("<unknown>", ignoreCase = true)
+            }
+            ?: ""
+        return cleanTitle to primaryArtist.trim()
+    }
+
+    fun buildCleanQuery(title: String, artist: String): String {
+        val (t, a) = cleanQueryParts(title, artist)
+        return listOf(t, a).filter { it.isNotBlank() }.joinToString(" ").ifEmpty { "AURALIS" }
+    }
+
+    /** 严格使用 %20 替代 +，避免网易云 Hash 路由与 Spotify Path 路由把 + 当成字面量导致搜不到。 */
+    fun encodePercentQuery(raw: String): String =
+        URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+
     fun buildSearchUrl(platform: ShareQrPlatform, title: String, artist: String): String {
-        val rawQuery = "$title $artist".trim().ifEmpty { "AURALIS" }
-        val encoded = URLEncoder.encode(rawQuery, "UTF-8")
+        val encoded = encodePercentQuery(buildCleanQuery(title, artist))
         return when (platform) {
+            ShareQrPlatform.SONG_LINK -> "https://music.apple.com/search?term=$encoded"
             ShareQrPlatform.NETEASE -> "https://music.163.com/#/search/m/?s=$encoded"
             ShareQrPlatform.QQ -> "https://y.qq.com/n/ryqq/search?w=$encoded"
-            ShareQrPlatform.SPOTIFY -> "https://open.spotify.com/search/${encoded.replace("+", "%20")}"
+            ShareQrPlatform.SPOTIFY -> "https://open.spotify.com/search/${encoded.replace("/", "%2F")}"
             ShareQrPlatform.APPLE -> "https://music.apple.com/search?term=$encoded"
             ShareQrPlatform.YOUTUBE -> "https://music.youtube.com/search?q=$encoded"
         }
@@ -140,8 +169,21 @@ fun ShareCardSheetContent(
 
     var showQrCode by remember { mutableStateOf(prefs.getBoolean("share_qr_enabled", true)) }
     var qrPlatform by remember {
-        val saved = prefs.getString("share_qr_platform", ShareQrPlatform.NETEASE.name)
-        mutableStateOf(ShareQrPlatform.entries.firstOrNull { it.name == saved } ?: ShareQrPlatform.NETEASE)
+        val saved = prefs.getString("share_qr_platform", ShareQrPlatform.SONG_LINK.name)
+        mutableStateOf(ShareQrPlatform.entries.firstOrNull { it.name == saved } ?: ShareQrPlatform.SONG_LINK)
+    }
+    var resolvedDirectUrl by remember(audioPath, qrPlatform) { mutableStateOf<String?>(null) }
+    var isResolvingQrLink by remember(audioPath, qrPlatform) { mutableStateOf(false) }
+
+    LaunchedEffect(showQrCode, qrPlatform, title, artist, audioPath) {
+        if (!showQrCode) {
+            resolvedDirectUrl = null
+            isResolvingQrLink = false
+            return@LaunchedEffect
+        }
+        isResolvingQrLink = true
+        resolvedDirectUrl = CoverFetcher.resolveShareLinkForPlatform(context, qrPlatform, title, artist)
+        isResolvingQrLink = false
     }
 
     // 默认选中当前播放行（及紧随其后的一句非空歌词），方便用户点一下即可直接出图
@@ -165,11 +207,16 @@ fun ShareCardSheetContent(
     }
 
     val specLabel = remember(spec, audioPath) { buildShareSpecLabel(spec, audioPath) }
-    val qrSearchUrl = remember(showQrCode, qrPlatform, title, artist) {
-        if (showQrCode) ShareCardQrHelper.buildSearchUrl(qrPlatform, title, artist) else null
+    val fallbackSearchUrl = remember(qrPlatform, title, artist) {
+        ShareCardQrHelper.buildSearchUrl(qrPlatform, title, artist)
     }
+    val qrSearchUrl = if (showQrCode) (resolvedDirectUrl ?: fallbackSearchUrl) else null
+    val isDirectMatched = resolvedDirectUrl != null
     val qrPlatformName = stringResource(qrPlatform.labelRes)
-    val qrCaptionText = stringResource(R.string.share_qr_scan_caption, qrPlatformName)
+    val qrCaptionText = stringResource(
+        if (isDirectMatched) R.string.share_qr_direct_caption else R.string.share_qr_scan_caption,
+        qrPlatformName
+    )
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isExporting by remember { mutableStateOf(false) }
@@ -318,14 +365,32 @@ fun ShareCardSheetContent(
             }
         }
 
-        // 二维码目标搜索平台选择条
+        // 二维码目标平台选择条与直链解析状态
         if (showQrCode) {
             Spacer(Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.share_qr_platform_hint),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.share_qr_platform_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    stringResource(
+                        when {
+                            isResolvingQrLink -> R.string.share_qr_status_resolving
+                            isDirectMatched -> R.string.share_qr_status_direct
+                            else -> R.string.share_qr_status_fallback
+                        }
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isDirectMatched) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier

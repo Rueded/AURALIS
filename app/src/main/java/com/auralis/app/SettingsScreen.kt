@@ -1029,6 +1029,32 @@ fun SettingsScreen(
                                     shape = RoundedCornerShape(12.dp)
                                 )
                             }
+                            SettingsDivider()
+                            val pcSyncReady = SyncManager.isValidPcSyncTarget(pcServerIp) && !savedFolderUriStr.isNullOrBlank()
+                            var showHomeSyncBtn by remember { mutableStateOf(prefs.getBoolean("show_home_pc_sync_button", false)) }
+                            LaunchedEffect(pcSyncReady) {
+                                if (!pcSyncReady && showHomeSyncBtn) {
+                                    showHomeSyncBtn = false
+                                    prefs.edit().putBoolean("show_home_pc_sync_button", false).apply()
+                                }
+                            }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.Sync,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.show_home_pc_sync_title),
+                                    subtitle = stringResource(
+                                        if (pcSyncReady) R.string.show_home_pc_sync_ready
+                                        else R.string.show_home_pc_sync_need_setup
+                                    ),
+                                    checked = showHomeSyncBtn && pcSyncReady,
+                                    enabled = pcSyncReady,
+                                    onToggle = {
+                                        showHomeSyncBtn = it
+                                        prefs.edit().putBoolean("show_home_pc_sync_button", it).apply()
+                                    }
+                                )
+                            )
                         }
 
                         // 2. 附近 Auralis 设备快传

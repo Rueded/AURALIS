@@ -44,13 +44,43 @@ private class PerfStats {
 }
 
 object SyncManager {
-    // 把超时时间拉长，防止网络波动断掉大文件
+    // 针对局域网高吞吐传输优化：复用长连接池、提高单主机并发上限并启用连接失败重试
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .build()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .build().apply {
+            dispatcher.maxRequests = 16
+            dispatcher.maxRequestsPerHost = 8
+        }
 
     private val gson = Gson()
+
+    private val ipv4Regex = Regex("""^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$""")
+    private val hostRegex = Regex("""^[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$""")
+
+    /** 校验电脑同步地址是否为完整 IPv4 或合法主机名（排除默认的未填完前缀 "192.168."）。 */
+    fun isValidPcSyncTarget(rawIp: String): Boolean {
+        val s = rawIp.trim()
+        if (s.isEmpty() || s.endsWith(".")) return false
+        return ipv4Regex.matches(s) || (s.equals("localhost", ignoreCase = true) || (!s.all { it.isDigit() || it == '.' } && hostRegex.matches(s)))
+    }
+
+    /** 按扩展名映射精确 MIME，防止 Android SAF 对 .opus/.ogg/.dsf/.lrc 强行改写扩展名。 */
+    internal fun syncMimeTypeForFilename(filename: String): String = when (filename.substringAfterLast('.', "").lowercase()) {
+        "lrc" -> "application/octet-stream"
+        "flac" -> "audio/flac"
+        "mp3" -> "audio/mpeg"
+        "m4a", "aac" -> "audio/mp4"
+        "ogg" -> "audio/ogg"
+        "opus" -> "audio/opus"
+        "wav" -> "audio/wav"
+        "aiff", "aif" -> "audio/aiff"
+        "dsf", "dff" -> "application/octet-stream"
+        else -> "application/octet-stream"
+    }
 
     suspend fun fetchMissingSongs(
         context: Context,
@@ -60,10 +90,10 @@ object SyncManager {
     ): List<SyncItem> = withContext(Dispatchers.IO) {
         val baseUrl = "http://${serverIp.trim()}:5000"
         val request = Request.Builder().url("$baseUrl/api/sync").build()
-        val response = client.newCall(request).execute()
-        if (!response.isSuccessful) throw Exception(context.getString(R.string.cannot_connect_to_pc))
-
-        val json = response.body?.string() ?: "[]"
+        val json = client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw Exception(context.getString(R.string.cannot_connect_to_pc))
+            response.body?.string() ?: "[]"
+        }
         val type = object : TypeToken<List<RemoteSong>>() {}.type
         val remoteSongs: List<RemoteSong> = gson.fromJson(json, type)
 
@@ -94,8 +124,8 @@ object SyncManager {
         )
     }
 
-    // 同时开几个下载任务。太大电脑那边的 Flask 开发服务器扛不住，3~4 是比较稳的经验值
-    private const val MAX_CONCURRENT_DOWNLOADS = 3
+    // 搭配 pc-hub 的 Waitress (16 线程 + 256KB 流式块)，4 路并发可充分跑满 Wi-Fi 吞吐
+    private const val MAX_CONCURRENT_DOWNLOADS = 4
 
     suspend fun downloadSelected(
         context: Context, serverIp: String, songsToDownload: List<RemoteSong>,
@@ -284,8 +314,8 @@ object SyncManager {
                 perf.files.incrementAndGet()
                 val totalBytes = body.contentLength()
 
-                // 使用二进制流，防止安卓强加 .txt 后缀
-                val mimeType = if (filename.endsWith(".lrc")) "application/octet-stream" else "audio/*"
+                // 按真实音频扩展名映射精确 MIME，防止 SAF 对未知类型或 .lrc 强加额外后缀
+                val mimeType = syncMimeTypeForFilename(filename)
 
                 existingMap[filename]?.let {
                     try { DocumentsContract.deleteDocument(context.contentResolver, it.uri) } catch (_: Exception) {}
@@ -296,15 +326,11 @@ object SyncManager {
                 existingMap[filename] = ChildInfo(newFile.uri, 0L)
 
                 val rawOut = context.contentResolver.openOutputStream(newFile.uri) ?: return false
-                // 关键：OkHttp 的 read() 每次最多只给 8KB（一个 Okio Segment），
-                // 以前代码里那个"64KB 缓冲区"只是个数组大小，并不会让每次 read 变大；
-                // 于是每 8KB 就是一次 write 系统调用，穿过 SAF/FUSE 到存储，次数极多、非常慢。
-                // 在输出端包一层 256KB 的缓冲，把小块攒成大块再写。
                 val output = BufferedOutputStream(rawOut, 256 * 1024)
 
                 body.byteStream().use { input ->
                     output.use { out ->
-                        val buffer = ByteArray(64 * 1024)
+                        val buffer = ByteArray(128 * 1024)
                         var copiedBytes = 0L
                         while (true) {
                             val r0 = System.nanoTime()

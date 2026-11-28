@@ -64,7 +64,8 @@ fun HomeHeader(
         "Date" to stringResource(R.string.sort_by_date),
         "Size" to stringResource(R.string.sort_by_size)
     ),
-    showSortButton: Boolean = true
+    showSortButton: Boolean = true,
+    showSyncButton: Boolean = false
 ) {
     val primary = MaterialTheme.colorScheme.primary
     var expandedSort by remember { mutableStateOf(false) }
@@ -169,13 +170,15 @@ fun HomeHeader(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            FilledTonalButton(
-                onClick = onSyncClick,
-                modifier = Modifier.height(40.dp),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp)
-            ) {
-                Icon(Icons.Filled.Sync, stringResource(R.string.action_sync), modifier = Modifier.size(18.dp))
+            if (showSyncButton) {
+                FilledTonalButton(
+                    onClick = onSyncClick,
+                    modifier = Modifier.height(40.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Icon(Icons.Filled.Sync, stringResource(R.string.action_sync), modifier = Modifier.size(18.dp))
+                }
             }
             Spacer(Modifier.width(4.dp))
         }

@@ -131,6 +131,7 @@ Open **Settings → Audio Quality → Audio Chain Self-Check** or tap the qualit
 
 ### Sync and transfer
 
+- **PC Sync & ReplayGain Hub ([`pc-hub/`](pc-hub/README.en.md))**: companion Windows server (standalone `AuralisHub-win64.exe` and `Setup.bat` FFmpeg helper attached to GitHub Releases — no Python required) that computes multi-format EBU R128 ReplayGain and streams tracks via Waitress 256 KB chunks to AURALIS (supports Wi-Fi or `adb reverse` USB tunnel; Home quick-sync shortcut is hidden by default and unlocks in **Settings → Connectivity & Sync** once both save path and IP are configured)
 - **LAN transfer**: devices found over mDNS, counted as online only after a ping succeeds; batch push supported
 - **Nearby**: no router needed. Bluetooth discovery, then automatic upgrade to Wi-Fi Direct or hotspot
 - **Google Drive backup**: incremental per-device merge across favorites, history, playlists, EQ presets, lyric blacklist, and app preferences (theme, audio/EQ, lyrics, sorting, language). Sensitive settings (such as the NetEase cookie) are encrypted with AES-256-GCM; with a backup passphrase the key comes from PBKDF2 (600,000 iterations), held in Android Keystore and never uploaded
@@ -138,7 +139,7 @@ Open **Settings → Audio Quality → Audio Chain Self-Check** or tap the qualit
 ### Interface
 
 - **Pure Dark UI + Material 3**: real-time cover-palette theming (`Cover Glow`), square / vinyl scrub cover styles, unified **2dp slim progress bar** (with optional live rhythm spectrum), and animated backgrounds such as Stardust with instant live reload
-- **Share Card Studio**: generates 1080×1440 PNG music cards (`Cover Poster` & `Lyric Quote` modes, adjustable lyric font size, glow/obsidian backgrounds, audio spec badge, bilingual translations, `AURALIS` watermark, and optional scannable search QR codes for NetEase / QQ Music / Spotify / Apple Music / YouTube Music) or copies formatted track info
+- **Share Card Studio**: generates 1080×1440 PNG music cards (`Cover Poster` & `Lyric Quote` modes, adjustable lyric font size, glow/obsidian backgrounds, audio spec badge, bilingual translations, `AURALIS` watermark, and optional **no-login direct-track QR codes** for Universal `song.link` / NetEase / QQ Music / Spotify / Apple Music / YouTube Music with mobile app deep-link support) or copies formatted track info
 - **Home-first onboarding & refreshed About screen**: two-page home-screen guide on first run (skippable anytime, replayable from Settings), refreshed dark-glass About page syncing Gradle version info with a 5-tap `AURALIS` Acoustic Archive Easter egg, `RenderEffect` frosted-glass sheets, Hub-and-subpage Settings, album/artist detail screens, alphabet scrubber, and MiniPlayer swipe gestures
 - Home screen widget (Glance)
 - Android Auto

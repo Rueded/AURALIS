@@ -1051,6 +1051,8 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 val activePage = pagerState.targetPage
                 val showHeaderSort = activePage in listOf(0, 1, 3, 4, 5) &&
                     selectedAlbumName == null && selectedArtistName == null && selectedPlaylist == null
+                val showHomePcSync = rememberPrefBoolean(prefs, "show_home_pc_sync_button", false)
+                val pcSyncReady = SyncManager.isValidPcSyncTarget(pcServerIp) && !savedFolderUriStr.isNullOrBlank()
                 val (activeSortType, activeSortAsc, activeSortOptions) = when (activePage) {
                     3 -> Triple(albumSortType, albumSortAsc, albumSortOptions)
                     4 -> Triple(artistSortType, artistSortAsc, artistSortOptions)
@@ -1065,6 +1067,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     isAscending   = activeSortAsc,
                     sortOptions   = activeSortOptions,
                     showSortButton = showHeaderSort,
+                    showSyncButton = showHomePcSync && pcSyncReady,
                     onSortChange  = { type, asc ->
                         when (activePage) {
                             3 -> {

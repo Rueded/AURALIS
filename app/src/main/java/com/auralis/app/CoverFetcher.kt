@@ -59,12 +59,23 @@ object CoverFetcher {
                 .addHeader("X-Real-IP", randomIp)
                 .addHeader("X-Forwarded-For", randomIp)
                 .build()
-            val response = client.newCall(req).execute()
-            if (response.isSuccessful) response.body?.string() else null
+            client.newCall(req).execute().use { response ->
+                if (response.isSuccessful) response.body?.string() else null
+            }
         } catch (e: Exception) {
             Log.w(TAG, "网易云请求失败: ${e.message}")
             null
         }
+    }
+
+    private fun httpGetText(url: String, headers: Map<String, String> = emptyMap()): String? = try {
+        val builder = Request.Builder().url(url).addHeader("User-Agent", PC_UA)
+        headers.forEach { (k, v) -> builder.addHeader(k, v) }
+        client.newCall(builder.build()).execute().use { resp ->
+            if (resp.isSuccessful) resp.body?.string() else null
+        }
+    } catch (_: Exception) {
+        null
     }
 
     private fun normalize(s: String): String {
@@ -388,8 +399,180 @@ object CoverFetcher {
     }
 
     private fun buildKeyword(title: String, artist: String): String {
-        val t = title.trim()
-        val a = artist.split("/").firstOrNull()?.trim() ?: artist.trim()
-        return if (a.isEmpty() || a == "未知歌手") t else "$a $t"
+        val (t, a) = ShareCardQrHelper.cleanQueryParts(title, artist)
+        return if (a.isEmpty()) t else "$a $t"
+    }
+
+    private val shareLinkCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 计算候选匹配权重，优先选原标题精准匹配且非伴奏/现场翻唱的版本。 */
+    private fun scoreMatch(qTitle: String, qArtist: String, rTitle: String, rArtist: String): Int {
+        if (!isMatch(qTitle, qArtist, rTitle, rArtist)) return -1
+        val qt = normalize(qTitle)
+        val rt = normalize(rTitle)
+        var score = if (qt == rt) 100 else 50
+        if (qArtist.isNotBlank()) {
+            val qa = normalize(qArtist)
+            val ra = normalize(rArtist)
+            if (qa == ra) score += 30 else if (ra.contains(qa) || qa.contains(ra)) score += 15
+        }
+        return score
+    }
+
+    internal fun parseOdesliLinksJson(jsonStr: String): Map<ShareQrPlatform, String> {
+        val out = mutableMapOf<ShareQrPlatform, String>()
+        return try {
+            val root = com.google.gson.JsonParser.parseString(jsonStr).asJsonObject
+            root.get("pageUrl")?.takeIf { it.isJsonPrimitive }?.asString
+                ?.takeIf { it.startsWith("http") }?.let { out[ShareQrPlatform.SONG_LINK] = it }
+            val platforms = root.getAsJsonObject("linksByPlatform") ?: return out
+            fun extractUrl(key: String): String? = platforms.getAsJsonObject(key)
+                ?.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.startsWith("http") }
+            extractUrl("spotify")?.let { out[ShareQrPlatform.SPOTIFY] = it }
+            (extractUrl("youtubeMusic") ?: extractUrl("youtube"))?.let { out[ShareQrPlatform.YOUTUBE] = it }
+            extractUrl("appleMusic")?.let { out[ShareQrPlatform.APPLE] = it }
+            out
+        } catch (_: Exception) {
+            out
+        }
+    }
+
+    /**
+     * 解析当前曲目在指定平台上的「免登录直达单曲链接」：
+     * - 网易云：https://y.music.163.com/m/song?id=...
+     * - QQ 音乐：https://i.y.qq.com/v8/playsong.html?songmid=...
+     * - Apple / Spotify / YouTube / 跨平台 song.link：由 iTunes/Deezer + Odesli 联合解析真实单曲页。
+     */
+    suspend fun resolveShareLinkForPlatform(
+        context: Context,
+        platform: ShareQrPlatform,
+        title: String,
+        artist: String
+    ): String? = withContext(Dispatchers.IO) {
+        val (cleanTitle, cleanArtist) = ShareCardQrHelper.cleanQueryParts(title, artist)
+        if (cleanTitle.isBlank()) return@withContext null
+        val cacheKey = "${cleanTitle.lowercase()}|${cleanArtist.lowercase()}|${platform.name}"
+        shareLinkCache[cacheKey]?.let { return@withContext it }
+
+        val query = ShareCardQrHelper.buildCleanQuery(title, artist)
+        val encodedQuery = ShareCardQrHelper.encodePercentQuery(query)
+
+        val resolved: String? = when (platform) {
+            ShareQrPlatform.NETEASE -> {
+                val url = "https://music.163.com/api/search/get?s=$encodedQuery&type=1&limit=8"
+                val body = makeNeteaseRequest(context, url)
+                val songs = body?.let {
+                    runCatching { JSONObject(it).optJSONObject("result")?.optJSONArray("songs") }.getOrNull()
+                }
+                var bestScore = -1
+                var bestId = 0L
+                if (songs != null) {
+                    for (i in 0 until songs.length()) {
+                        val s = songs.optJSONObject(i) ?: continue
+                        val id = s.optLong("id")
+                        val rt = s.optString("name")
+                        val ra = s.optJSONArray("artists")?.optJSONObject(0)?.optString("name") ?: ""
+                        val sc = scoreMatch(cleanTitle, cleanArtist, rt, ra)
+                        if (sc > bestScore && id > 0) {
+                            bestScore = sc
+                            bestId = id
+                        }
+                    }
+                }
+                if (bestId > 0) "https://y.music.163.com/m/song?id=$bestId" else null
+            }
+
+            ShareQrPlatform.QQ -> {
+                val url = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=$encodedQuery&p=1&n=8&format=json"
+                val body = httpGetText(
+                    url,
+                    mapOf("Cookie" to "pgv_pvi=22038528; pgv_si=s3156287488; os_name=windows;")
+                )
+                val list = body?.let {
+                    runCatching { JSONObject(it).optJSONObject("data")?.optJSONObject("song")?.optJSONArray("list") }.getOrNull()
+                }
+                var bestScore = -1
+                var bestMid = ""
+                if (list != null) {
+                    for (i in 0 until list.length()) {
+                        val s = list.optJSONObject(i) ?: continue
+                        val mid = s.optString("songmid")
+                        val rt = s.optString("songname")
+                        val ra = s.optJSONArray("singer")?.optJSONObject(0)?.optString("name") ?: ""
+                        val sc = scoreMatch(cleanTitle, cleanArtist, rt, ra)
+                        if (sc > bestScore && mid.isNotBlank()) {
+                            bestScore = sc
+                            bestMid = mid
+                        }
+                    }
+                }
+                if (bestMid.isNotBlank()) "https://i.y.qq.com/v8/playsong.html?songmid=$bestMid" else null
+            }
+
+            ShareQrPlatform.APPLE,
+            ShareQrPlatform.SPOTIFY,
+            ShareQrPlatform.YOUTUBE,
+            ShareQrPlatform.SONG_LINK -> {
+                val appleUrl = findBestItunesUrl(encodedQuery, cleanTitle, cleanArtist)
+                    ?: findBestItunesUrl("$encodedQuery&country=CN", cleanTitle, cleanArtist)
+                appleUrl?.let { shareLinkCache["${cleanTitle.lowercase()}|${cleanArtist.lowercase()}|${ShareQrPlatform.APPLE.name}"] = it }
+                if (platform == ShareQrPlatform.APPLE && appleUrl != null) {
+                    appleUrl
+                } else {
+                    val seedUrl = appleUrl ?: findBestDeezerUrl(encodedQuery, cleanTitle, cleanArtist)
+                    if (seedUrl != null) {
+                        val odesliUrl = "https://api.song.link/v1-alpha.1/links?url=${ShareCardQrHelper.encodePercentQuery(seedUrl)}"
+                        val odesliBody = httpGetText(odesliUrl, mapOf("Accept" to "application/json"))
+                        val mapped = odesliBody?.let { parseOdesliLinksJson(it) }.orEmpty()
+                        mapped.forEach { (plat, link) ->
+                            shareLinkCache["${cleanTitle.lowercase()}|${cleanArtist.lowercase()}|${plat.name}"] = link
+                        }
+                        mapped[platform] ?: if (platform == ShareQrPlatform.APPLE) appleUrl else null
+                    } else null
+                }
+            }
+        }
+
+        if (!resolved.isNullOrBlank()) {
+            shareLinkCache[cacheKey] = resolved
+        }
+        resolved
+    }
+
+    private fun findBestItunesUrl(queryPart: String, cleanTitle: String, cleanArtist: String): String? {
+        val url = "https://itunes.apple.com/search?term=$queryPart&media=music&entity=song&limit=8"
+        val body = httpGetText(url) ?: return null
+        val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return null
+        var bestScore = -1
+        var bestUrl: String? = null
+        for (i in 0 until results.length()) {
+            val item = results.optJSONObject(i) ?: continue
+            val sc = scoreMatch(cleanTitle, cleanArtist, item.optString("trackName"), item.optString("artistName"))
+            val trackUrl = item.optString("trackViewUrl")
+            if (sc > bestScore && trackUrl.startsWith("http")) {
+                bestScore = sc
+                bestUrl = trackUrl
+            }
+        }
+        return bestUrl
+    }
+
+    private fun findBestDeezerUrl(encodedQuery: String, cleanTitle: String, cleanArtist: String): String? {
+        val url = "https://api.deezer.com/search?q=$encodedQuery&limit=6"
+        val body = httpGetText(url) ?: return null
+        val data = runCatching { JSONObject(body).optJSONArray("data") }.getOrNull() ?: return null
+        var bestScore = -1
+        var bestUrl: String? = null
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i) ?: continue
+            val ra = item.optJSONObject("artist")?.optString("name") ?: ""
+            val sc = scoreMatch(cleanTitle, cleanArtist, item.optString("title"), ra)
+            val link = item.optString("link")
+            if (sc > bestScore && link.startsWith("http")) {
+                bestScore = sc
+                bestUrl = link
+            }
+        }
+        return bestUrl
     }
 }
