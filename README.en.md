@@ -4,9 +4,11 @@
 
 # AURALIS
 
-**A local lossless music player that reads the file, not the system's guess.**
+**A USB bit-perfect lossless player for Android.**
 
-Hi-Res · DSD · USB bit-perfect · multi-source lyrics · LAN transfer · Android Auto
+Bypasses the system mixer and sends raw PCM straight to your USB DAC.
+
+Bit-perfect · Hi-Res FLAC / WAV · real audio specs · multi-source lyrics · LAN transfer · Android Auto
 
 [![License](https://img.shields.io/github/license/Rueded/AURALIS?style=flat-square&color=blue)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square)](https://developer.android.com)
@@ -17,7 +19,7 @@ Hi-Res · DSD · USB bit-perfect · multi-source lyrics · LAN transfer · Andro
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
-[Screenshots](#screenshots) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
+[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
 
 <img src="docs/screenshots/hero.jpg" width="860" alt="AURALIS">
 
@@ -27,13 +29,53 @@ Hi-Res · DSD · USB bit-perfect · multi-source lyrics · LAN transfer · Andro
 
 ## Why this exists
 
-Most players show audio specs that Android told them, and Android is often wrong.
+Android's default audio path goes through the system mixer first. Streams from different apps are mixed there and usually resampled to one fixed rate before reaching the hardware. So even with a good USB DAC attached, 96 kHz and 192 kHz files have already been altered by the time they arrive.
 
-On some devices `MediaMetadataRetriever` reports 96 kHz and 192 kHz files as 48 kHz, so the UI says one thing while the file says another. AURALIS parses the file header with jaudiotagger during the library scan, stores the real sample rate and bit depth in the database, and treats that as the source of truth from then on.
+Android 14 exposed `AudioMixerAttributes`, which lets an app request bit-perfect output. The catch is that **the app has to ask for it**. A player that stays on the default path never triggers it, so plugging in a DAC does not by itself mean bit-perfect.
 
-The second problem is track switching. Skip quickly and the previous track's cover and lyrics requests are still in flight; when they return out of order they overwrite the current track's data. AURALIS cancels stale requests, debounces, and serialises writes. Lyrics matching is strict by design: if nothing matches well enough, it shows nothing rather than the wrong song.
+That is what AURALIS does: when it finds a USB DAC, it asks the system for bit-perfect mixing, and it is upfront about the trade-offs, such as the equalizer and playback speed being unavailable in this mode.
 
-The rest is what you'd expect from a player: an equalizer, cover-driven theming, floating lyrics, a home screen widget, car mode, and device-to-device transfer.
+A smaller issue: `MediaMetadataRetriever` reports some high-sample-rate files as 48 kHz on some devices, so the UI shows a number that doesn't match the file. AURALIS parses the file header with jaudiotagger during the scan and stores the real sample rate and bit depth in the database.
+
+## Bit-perfect output
+
+```mermaid
+flowchart LR
+    subgraph dp[Default path]
+        direction LR
+        A1[Player] --> M[System mixer<br/>mix / resample / effects] --> D1[USB DAC]
+    end
+    subgraph bp[AURALIS, bit-perfect on]
+        direction LR
+        A2[AURALIS] -->|bypasses mixer| D2[USB DAC]
+    end
+```
+
+**How it works**
+
+1. Detect a connected USB audio device (`TYPE_USB_DEVICE` / `TYPE_USB_HEADSET`)
+2. Read the DAC's supported sample rates and PCM encodings and pick an output format
+3. Call `AudioManager.setPreferredMixerAttributes()` with `MIXER_BEHAVIOR_BIT_PERFECT`
+4. On success, show "DAC exclusive mode active" with the sample rate; if the DAC doesn't support the chosen spec, show a failure message and stay on normal system mixing
+5. Turning the switch off clears the setting and restores system mixing
+
+**Requirements**
+
+- Android 14 (API 34) or later
+- A USB DAC, or an amp/headset with a USB connection
+- Turn on Bit-perfect in Settings, then plug in the DAC
+
+**Limits while it's on**
+
+| Feature | State |
+|---|---|
+| Equalizer | Bypassed; system effects have nowhere to attach, and the UI says so |
+| Playback speed | Locked at 1.0x |
+| Crossfade | Disabled automatically |
+
+**Checking that it's active**
+
+A message with the sample rate appears when it turns on, and the setting's subtitle shows whether the system mixer is bypassed. If your DAC has a sample-rate indicator, compare against that.
 
 ## Screenshots
 
@@ -63,9 +105,8 @@ The rest is what you'd expect from a player: an equalizer, cover-driven theming,
 
 | | |
 |---|---|
-| **Formats** | FLAC, WAV, DSD and more, decoded by Media3 ExoPlayer |
-| **USB bit-perfect** | Android 14+. Requests `MIXER_BEHAVIOR_BIT_PERFECT` through `AudioMixerAttributes` so output matches the source format |
-| **Hardware offload** | `AudioOffloadPreferences` when passthrough isn't active, to save power |
+| **Formats** | FLAC, WAV and more, decoded by Media3 ExoPlayer; DSF / DFF files are recognised and labelled as DSD |
+| **USB bit-perfect** | See [above](#bit-perfect-output) |
 | **Equalizer** | System `Equalizer` / `BassBoost` / `LoudnessEnhancer` with ReplayGain. Bypassed in passthrough, and the UI says so |
 | **Also** | Crossfade, sleep timer, playback speed, A-B loop, skip leading/trailing silence, level-based loudness matching |
 
@@ -88,7 +129,6 @@ The rest is what you'd expect from a player: an equalizer, cover-driven theming,
 - **LAN transfer**: devices found over mDNS, counted as online only after a ping succeeds; batch push supported
 - **Nearby**: no router needed. Bluetooth discovery, then automatic upgrade to Wi-Fi Direct or hotspot
 - **Google Drive backup**: merges per device so one device doesn't overwrite another. Sensitive settings (such as the NetEase cookie) are encrypted with AES-256-GCM; with a backup passphrase the key comes from PBKDF2 (600,000 iterations), and the passphrase is held by Android Keystore and never uploaded
-- **PC wired speaker**: use the phone as a USB audio output for a computer, see below
 
 ### Interface
 
@@ -117,21 +157,8 @@ Download the latest APK from [Releases](https://github.com/Rueded/AURALIS/releas
 ### First run
 
 1. Grant audio access; AURALIS starts scanning your library
-2. In Settings, turn on bit-perfect, floating lyrics, and set your lyrics source order as needed
+2. In Settings, turn on bit-perfect and plug in a USB DAC; set up floating lyrics and lyrics source order as needed
 3. For lyrics floating over other apps, grant the "Display over other apps" permission
-
-### PC wired speaker mode
-
-Turn the phone into an audio output for your computer over USB:
-
-```bash
-# 1. Enable USB debugging on the phone, then switch on "PC wired speaker mode"
-#    in AURALIS settings (listens on port 8899)
-# 2. On the computer, forward the port
-adb reverse tcp:8899 tcp:8899
-```
-
-Once the sender connects, it streams 44.1 kHz / 16-bit stereo PCM over that port, which the phone plays through `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`). Latency depends on the cable and the sender; this is not a hardware sound card.
 
 <br>
 
@@ -211,6 +238,24 @@ The APK lands in `app/build/outputs/apk/debug/`.
 ## FAQ
 
 <details>
+<summary><b>My DAC is connected but bit-perfect isn't active</b></summary>
+
+<br>
+
+Check in order: Android 14 or later; a USB-connected DAC; the switch in Settings is on; the DAC supports the requested spec (you get a message if it doesn't). Toggling the switch off and on again re-sends the request.
+
+</details>
+
+<details>
+<summary><b>Is it not bit-perfect in other players?</b></summary>
+
+<br>
+
+It depends on whether the player asks the system for it. Android 14 provides the API but each app has to call it; a player on the default path still goes through the system mixer.
+
+</details>
+
+<details>
 <summary><b>Why doesn't the equalizer work with bit-perfect on?</b></summary>
 
 <br>
@@ -250,7 +295,9 @@ Room currently uses `fallbackToDestructiveMigration`, so a database version bump
 
 ## Known limitations
 
-- Bit-perfect depends on Android 14+ APIs; older versions use the default mixing path
+- Bit-perfect depends on Android 14+ APIs and needs a USB DAC; older versions use the default mixing path
+- Bit-perfect is currently requested for stereo only; multichannel content is out of scope
+- DSD files are only recognised and labelled; there is no dedicated DSD handling (such as DoP)
 - The lossless check is a heuristic estimate
 - Cover art and lyrics rely on unofficial third-party endpoints
 - The database uses destructive migration

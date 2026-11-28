@@ -4,9 +4,11 @@
 
 # AURALIS 音澜
 
-**不靠系统猜，只读文件本身的本地无损音乐播放器。**
+**Android 上的 USB Bit-perfect 无损播放器。**
 
-Hi-Res · DSD · USB Bit-perfect · 多源歌词 · 局域网互传 · Android Auto
+绕过系统混音器，把原始 PCM 直送 USB DAC。
+
+Bit-perfect · Hi-Res FLAC / WAV · 真实音频参数 · 多源歌词 · 局域网互传 · Android Auto
 
 [![License](https://img.shields.io/github/license/Rueded/AURALIS?style=flat-square&color=blue)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square)](https://developer.android.com)
@@ -17,7 +19,7 @@ Hi-Res · DSD · USB Bit-perfect · 多源歌词 · 局域网互传 · Android A
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
-[截图](#截图) · [特性](#特性) · [快速开始](#快速开始) · [工作原理](#工作原理) · [构建](#从源码构建) · [常见问题](#常见问题) · [贡献](#参与贡献)
+[Bit-perfect](#bit-perfect-无损输出) · [截图](#截图) · [特性](#特性) · [快速开始](#快速开始) · [工作原理](#工作原理) · [构建](#从源码构建) · [常见问题](#常见问题) · [贡献](#参与贡献)
 
 <img src="docs/screenshots/hero.jpg" width="860" alt="AURALIS">
 
@@ -27,13 +29,53 @@ Hi-Res · DSD · USB Bit-perfect · 多源歌词 · 局域网互传 · Android A
 
 ## 为什么做这个
 
-很多播放器的"音质信息"其实是系统告诉它的，而系统经常说错。
+Android 默认的音频路径要先经过系统混音器：多个应用的声音在这里混合，并且通常被重采样到一个固定的采样率，再送给硬件。听 96kHz、192kHz 的文件时，就算接着很好的 USB DAC，数据在到达 DAC 之前也已经被改动过。
 
-`MediaMetadataRetriever` 在一部分机型上会把 96kHz、192kHz 的文件报成 48kHz；你以为在听 Hi-Res，界面上却写着一个不对的数字。AURALIS 的出发点很简单：**扫描时用 jaudiotagger 直接解析文件头，把真实的采样率和位深写进数据库，之后一律以这份数据为准。**
+Android 14 开放了 `AudioMixerAttributes`，应用可以主动请求 Bit-perfect 输出。关键在于**应用必须自己去请求**。走默认路径的播放器不会触发它，所以接上 DAC 并不等于 Bit-perfect。
 
-第二个问题出在切歌上。快速连点下一首时，上一首的封面、歌词请求还在路上，回包乱序就会把别的歌的数据写到当前歌曲上。AURALIS 在这一层做了取消、防抖和互斥写入，歌词匹配也宁缺毋滥：对不上的歌词不显示。
+AURALIS 做的就是这件事：检测到 USB DAC 后，主动向系统请求 Bit-perfect 混音模式，同时把代价讲清楚，比如均衡器和变速在这个模式下不可用。
 
-其余的部分是一个播放器该有的东西：均衡器、封面取色、悬浮歌词、桌面小组件、车机模式、跨设备传歌。
+另外一个小问题：`MediaMetadataRetriever` 在部分机型上会把高采样率文件误报为 48kHz，界面上显示的数字和文件本身对不上。AURALIS 在扫描时用 jaudiotagger 直接解析文件头，把真实的采样率和位深写入数据库。
+
+## Bit-perfect 无损输出
+
+```mermaid
+flowchart LR
+    subgraph dp[默认路径]
+        direction LR
+        A1[播放器] --> M[系统混音器<br/>混音 / 重采样 / 音效] --> D1[USB DAC]
+    end
+    subgraph bp[AURALIS 开启 Bit-perfect]
+        direction LR
+        A2[AURALIS] -->|绕过混音器| D2[USB DAC]
+    end
+```
+
+**怎么做的**
+
+1. 检测已连接的 USB 音频设备（`TYPE_USB_DEVICE` / `TYPE_USB_HEADSET`）
+2. 读取 DAC 支持的采样率和 PCM 编码，选定输出格式
+3. 调用 `AudioManager.setPreferredMixerAttributes()`，请求 `MIXER_BEHAVIOR_BIT_PERFECT`
+4. 成功时提示"DAC 独占模式已启用"并显示采样率；设备不支持所选规格时提示失败，并保持系统默认混音
+5. 关闭开关会清除这项设置，恢复系统混音
+
+**要求**
+
+- Android 14（API 34）及以上
+- USB DAC，或带 USB 接口的耳放、耳机
+- 在 设置 中打开 Bit-perfect，然后插上 DAC
+
+**开启后的限制**
+
+| 功能 | 状态 |
+|---|---|
+| 均衡器 | 旁路，系统音效没有地方可以挂，界面会提示 |
+| 变速 | 锁定为 1.0x |
+| 淡入淡出 | 自动停用 |
+
+**怎么确认生效了**
+
+启用时会弹出提示并显示采样率，设置里该项的副标题也会显示是否已绕过系统混音器。DAC 本身带采样率指示灯的话，可以直接对照。
 
 ## 截图
 
@@ -63,9 +105,8 @@ Hi-Res · DSD · USB Bit-perfect · 多源歌词 · 局域网互传 · Android A
 
 | | |
 |---|---|
-| **格式** | FLAC、WAV、DSD 等，由 Media3 ExoPlayer 解码 |
-| **USB Bit-perfect** | Android 14+，通过 `AudioMixerAttributes` 请求 `MIXER_BEHAVIOR_BIT_PERFECT`，输出格式与源文件对齐 |
-| **硬件卸载** | 非直通状态下启用 `AudioOffloadPreferences`，降低功耗 |
+| **格式** | FLAC、WAV 等，由 Media3 ExoPlayer 解码；DSF / DFF 会被识别并标注为 DSD |
+| **USB Bit-perfect** | 见 [上文](#bit-perfect-无损输出) |
 | **均衡器** | 系统 `Equalizer` / `BassBoost` / `LoudnessEnhancer`，支持 ReplayGain；直通开启时被旁路，界面会提示 |
 | **其他** | 淡入淡出、睡眠定时、变速、A-B 循环、跳过首尾静音、基于电平的音量均衡 |
 
@@ -88,7 +129,6 @@ Hi-Res · DSD · USB Bit-perfect · 多源歌词 · 局域网互传 · Android A
 - **局域网互传**：mDNS 发现设备，连通性经 ping 确认后才算在线，支持整批推送
 - **Nearby 直连**：不依赖路由器，蓝牙发现，自动升级到 Wi-Fi 直连或热点
 - **Google Drive 备份**：增量合并，多设备互不覆盖；敏感设置（如网易云 Cookie）用 AES-256-GCM 加密，可设备份口令（PBKDF2，60 万次迭代），口令由 Android Keystore 保护，不上传
-- **PC 有线音箱**：把手机当电脑的 USB 音频输出，见下文
 
 ### 界面
 
@@ -117,20 +157,8 @@ Hi-Res · DSD · USB Bit-perfect · 多源歌词 · 局域网互传 · Android A
 ### 首次使用
 
 1. 授予音频读取权限，AURALIS 会开始扫描曲库
-2. 在 设置 中按需开启 Bit-perfect、悬浮歌词、歌词源顺序
+2. 在 设置 中开启 Bit-perfect，并插上 USB DAC；按需设置悬浮歌词和歌词源顺序
 3. 想让歌词悬浮在其他应用上方，需要授予"显示在其他应用上层"权限
-
-### PC 有线音箱模式
-
-把手机通过数据线变成电脑的音频输出：
-
-```bash
-# 1. 手机开启 USB 调试，并在 AURALIS 设置里打开"PC 有线音箱模式"（监听 8899 端口）
-# 2. 电脑上转发端口
-adb reverse tcp:8899 tcp:8899
-```
-
-推流程序连接后，以 44.1kHz / 16bit 双声道 PCM 通过该端口发送，手机用 `AudioTrack`（`PERFORMANCE_MODE_LOW_LATENCY`）播放。延迟取决于线材和电脑端实现，这不是硬件声卡。
 
 <br>
 
@@ -210,6 +238,24 @@ cd AURALIS
 ## 常见问题
 
 <details>
+<summary><b>接上 DAC 了，为什么没有进入 Bit-perfect？</b></summary>
+
+<br>
+
+依次检查：系统是否为 Android 14 及以上；是不是 USB 连接的 DAC；设置里的开关是否已打开；DAC 是否支持所请求的规格（不支持时会弹出提示）。开关关了再开一次，可以重新发起请求。
+
+</details>
+
+<details>
+<summary><b>用别的播放器就不是 Bit-perfect 吗？</b></summary>
+
+<br>
+
+取决于它有没有主动向系统请求。Android 14 提供了接口，但需要应用自己调用；走默认路径的播放器，音频仍会经过系统混音器。
+
+</details>
+
+<details>
 <summary><b>为什么均衡器在 Bit-perfect 下不起作用？</b></summary>
 
 <br>
@@ -249,7 +295,9 @@ Room 目前使用 `fallbackToDestructiveMigration`，数据库版本升级时会
 
 ## 已知局限
 
-- Bit-perfect 依赖 Android 14+ 的系统 API，旧系统走默认混音路径
+- Bit-perfect 依赖 Android 14+ 的系统 API，并且需要 USB DAC；旧系统走默认混音路径
+- Bit-perfect 目前按立体声（双声道）请求，多声道内容不在此范围
+- DSD 文件只做识别和标注，没有专门的 DSD 处理（如 DoP）
 - 频谱鉴定为启发式估算
 - 封面和歌词依赖非官方的第三方接口
 - 数据库使用破坏性迁移
