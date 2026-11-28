@@ -149,7 +149,6 @@ Takes 20 seconds of PCM around the one-third mark, applies a Hann window, runs a
 
 ### Install
 
-<!-- Replace once a release is published -->
 Download the latest APK from [Releases](https://github.com/Rueded/AURALIS/releases) and install it.
 
 **Requirements**: Android 10 (API 29) or later. USB bit-perfect needs Android 14 (API 34) or later and a compatible USB DAC.
