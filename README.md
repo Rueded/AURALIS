@@ -149,7 +149,6 @@ flowchart LR
 
 ### 安装
 
-<!-- 发布后把链接换成真实地址 -->
 从 [Releases](https://github.com/Rueded/AURALIS/releases) 下载最新的 APK，安装即可。
 
 **系统要求**：Android 10（API 29）及以上。USB Bit-perfect 需要 Android 14（API 34）及以上，并且外接支持的 USB DAC。
