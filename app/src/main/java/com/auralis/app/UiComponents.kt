@@ -206,7 +206,9 @@ fun PremiumTabBar(
                     .clip(RoundedCornerShape(20.dp))
                     .combinedClickable(
                         onClick = { onTabSelected(index) },
-                        onDoubleClick = { onTabDoubleTap?.invoke(index) }
+                        onDoubleClick = if (index == 0 && onTabDoubleTap != null) {
+                            { onTabDoubleTap(0) }
+                        } else null
                     )
             ) {
                 Box(

@@ -8,7 +8,7 @@
 
 绕过系统混音器，把原始 PCM 直送 USB DAC。
 
-Bit-perfect · Hi-Res FLAC / WAV · 真实音频参数 · 多源歌词 · 局域网互传 · Android Auto
+Bit-perfect · 原生 DSD (DSF/DFF) · 硬件卸载 Offload · 音频链路自检 · 多源歌词 · 局域网互传 · Android Auto
 
 [![License](https://img.shields.io/github/license/Rueded/AURALIS?style=flat-square&color=blue)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square)](https://developer.android.com)
@@ -54,28 +54,28 @@ flowchart LR
 **怎么做的**
 
 1. 检测已连接的 USB 音频设备（`TYPE_USB_DEVICE` / `TYPE_USB_HEADSET`）
-2. 读取 DAC 支持的采样率和 PCM 编码，选定输出格式
-3. 调用 `AudioManager.setPreferredMixerAttributes()`，请求 `MIXER_BEHAVIOR_BIT_PERFECT`
-4. 成功时提示"DAC 独占模式已启用"并显示采样率；设备不支持所选规格时提示失败，并保持系统默认混音
-5. 关闭开关会清除这项设置，恢复系统混音
+2. 读取数据库里该曲目由 `jaudiotagger` / `DsdParser` 解析出的真实采样率与位深；位深未知时优先选择 DAC 支持的高位深
+3. 在 Android 14+ 上先通过 `getSupportedMixerAttributes()` 枚举 DAC 实际声明的 `MIXER_BEHAVIOR_BIT_PERFECT` 端点并挑选最佳匹配项，再调用 `AudioManager.setPreferredMixerAttributes()` 发起请求（不再盲目猜测规格）
+4. **切歌自动重协商**：每次切换曲目时按当前歌曲的实际采样率/位深动态重新协商（如 44.1k / 88.2k / 96k / 176.4k / 192kHz）；支持在播放 DSD 时为兼容 USB DAC 启用 **DoP v1.1**
+5. 关闭开关或移除 USB 设备时会清除偏好设置并恢复系统混音
 
 **要求**
 
-- Android 14（API 34）及以上
-- USB DAC，或带 USB 接口的耳放、耳机
-- 在 设置 中打开 Bit-perfect，然后插上 DAC
+- **USB Bit-perfect**：Android 14（API 34）及以上 + 开放了 `MIXER_BEHAVIOR_BIT_PERFECT` 端点的 USB DAC（普通 Type-C 耳机转接头通常仅支持标准 USB 音频输出）
+- **硬件音频卸载 (Offload)**：Android 10（API 29）及以上，与 Bit-perfect 互斥；开启后将支持的格式交由 SoC DSP 硬解，不支持时自动无缝回退软解
 
 **开启后的限制**
 
-| 功能 | 状态 |
-|---|---|
-| 均衡器 | 旁路，系统音效没有地方可以挂，界面会提示 |
-| 变速 | 锁定为 1.0x |
-| 淡入淡出 | 自动停用 |
+| 功能 | USB Bit-perfect | 硬件卸载 (Offload) |
+|---|---|---|
+| 均衡器 | 旁路（系统音效无挂载点） | 取决于芯片 DSP（多数情况下失效） |
+| 变速 | 锁定为 1.0x | 锁定为 1.0x |
+| 淡入淡出 | 自动停用 | 自动停用（或不支持） |
+| 频谱 / 律动条 | 正常（DoP 模式下归零避让） | DSP 接管时不经过应用 PCM 缓冲区 |
 
 **怎么确认生效了**
 
-启用时会弹出提示并显示采样率，设置里该项的副标题也会显示是否已绕过系统混音器。DAC 本身带采样率指示灯的话，可以直接对照。
+可以在 **设置 → 音频质量** 底部的**音频链路实时自检**卡片，或播放页点击音质标签打开的信号链路面板中查看：当前输出设备、硬件上报能力、实时 `AudioSink` 参数、`getSupportedMixerAttributes()` 返回的 Bit-Perfect 端点列表、DSP Offload 真实接管状态（监听 `AudioOffloadListener.onOffloadedPlayback`），以及当前 DSD 渲染路径。DAC 本身带采样率指示灯的也可以直接对照。
 
 ## 截图
 
@@ -105,15 +105,20 @@ flowchart LR
 
 | | |
 |---|---|
-| **格式** | FLAC、WAV 等，由 Media3 ExoPlayer 解码；DSF / DFF 会被识别并标注为 DSD |
-| **USB Bit-perfect** | 见 [上文](#bit-perfect-无损输出) |
-| **均衡器** | 系统 `Equalizer` / `BassBoost` / `LoudnessEnhancer`，支持 ReplayGain；直通开启时被旁路，界面会提示 |
+| **格式** | FLAC、WAV、MP3、AAC 等由 Media3 ExoPlayer 解码；**原生支持 `.dsf` / `.dff` (DSD64/128/256/512)**：纯 Kotlin 解析器 + 自定义 Media3 管线，支持最高 **768-tap Blackman-Harris FIR 低通抽取**转 24-bit PCM（DSD64→88.2kHz，DSD128/256→176.4kHz），或对兼容 DAC 输出 **DoP v1.1** |
+| **USB Bit-perfect** | 每曲自适应重协商（见 [上文](#bit-perfect-无损输出)） |
+| **硬件卸载 (Offload)** | 可在 设置 → 音频质量 开启；开启后由芯片 DSP 硬解支持的格式，与 Bit-perfect 互斥 |
+| **PCM 输出精度** | 支持热切换 `16-bit 安全` / `Auto` / `32-bit Float`，无需重启播放器 |
+| **音频链路自检** | 设置 → 音频质量 底部实时展示输出设备、硬件能力、`AudioSink` 规格、DSP Offload 真实接管状态与 USB Bit-Perfect 端点 |
+| **外部文件导入 (Open With)** | 支持从文件管理器「打开方式」直接播放或导入 `.dsf` / `.dff` / `.flac` / `.wav` 等音频；设置 → 音乐库支持手动导入及 Android 11+「所有文件访问」全盘发现 DSD |
+| **均衡器** | 系统 `Equalizer` / `BassBoost` / `LoudnessEnhancer`，支持 ReplayGain；Bit-perfect 或 DoP 开启时自动旁路 |
 | **其他** | 淡入淡出、睡眠定时、变速、A-B 循环、跳过首尾静音、基于电平的音量均衡 |
 
-### 元数据
+### 元数据与曲库
 
 - 扫描阶段用 `jaudiotagger` 与 `MediaExtractor` 一次读完规格，并通过 Room（`OnConflictStrategy.IGNORE`）入库，播放时直接读库
 - 详情面板：格式、采样率、位深、声道数（含 12 声道空间音频检测）、码率、ReplayGain、文件大小、时长、播放次数、最近播放、修改时间、路径
+- **多歌手智能拆分与分页排序**：自动拆分常见合作分隔符（`,`、`/`、`、`、`&`、`feat.` 等）同时保留乐队白名单（可在 **设置 → 音乐库** 开关）；播放页点击多歌手可选择跳转哪位歌手；顶部排序菜单随「全部歌曲 / 专辑 / 歌手 / 歌单」页签动态切换专属排序方式
 - 中英双语界面
 
 ### 封面与歌词
@@ -122,20 +127,22 @@ flowchart LR
 - **歌词**：网易云、QQ 音乐、酷狗、LRCLIB，优先级可在设置中调整；网易云提供逐字歌词时自动使用；有翻译时可在每行下方显示双语歌词
 - **严格匹配**：按标题、歌手、时长打分，标题相似度低于 0.85 直接淘汰，总分低于 0.75 不采用
 - 结果缓存为本地 `.lrc`，不重复请求
-- 悬浮歌词：可拖动的系统级悬浮窗
+- 悬浮歌词：可拖动的系统级悬浮窗（首次启动默认关闭，可在 **设置 → 歌词** 按需开启）
 
 ### 同步与传输
 
 - **局域网互传**：mDNS 发现设备，连通性经 ping 确认后才算在线，支持整批推送
 - **Nearby 直连**：不依赖路由器，蓝牙发现，自动升级到 Wi-Fi 直连或热点
-- **Google Drive 备份**：增量合并，多设备互不覆盖；敏感设置（如网易云 Cookie）用 AES-256-GCM 加密，可设备份口令（PBKDF2，60 万次迭代），口令由 Android Keystore 保护，不上传
+- **Google Drive 备份**：增量合并，多设备互不覆盖；除收藏、播放记录、歌单、EQ 预设外，还同步外观、音效、歌词、排序、语言等应用偏好及歌词屏蔽清单；敏感设置（如网易云 Cookie）用 AES-256-GCM 加密，可设备份口令（PBKDF2，60 万次迭代），口令由 Android Keystore 保护，不上传
 
 ### 界面
 
-- Jetpack Compose + Material 3，封面取色动态主题，可选方形或唱片封面、星尘等动态背景
+- **纯暗黑美学 + Material 3**：专辑封面实时取色（含 `Cover Glow` 封面光晕）、方形/黑胶搓盘封面、统一 **2dp 细线进度条**（支持叠加实时律动条）、星尘等动态背景（外观/播放设置即时热生效）
+- **高颜值分享卡片工作室**：全屏点击分享可生成 1080×1440 PNG 卡片（「封面海报」与「歌词金句」双模式、可选流光/黑曜石底、音质规格徽章、双语译文与 AURALIS Logo 水印），也可一键复制歌曲与音质信息
+- **主界面引导与关于页**：首次打开从主界面启动两页式新手引导（支持随时跳过，可在设置中重新显示）；统一的实时 `RenderEffect` 毛玻璃浮层、设置 Hub + 5 个二级子页面、真实专辑/歌手详情页、字母索引与 MiniPlayer 手势
 - 桌面小组件（Glance）
 - Android Auto 车机模式
-- 播放历史与统计
+- 播放历史与收听足迹统计（年度/月度排行与播放分布）
 
 ### 频谱与无损鉴定（实验性）
 
@@ -155,8 +162,8 @@ flowchart LR
 
 ### 首次使用
 
-1. 授予音频读取权限，AURALIS 会开始扫描曲库
-2. 在 设置 中开启 Bit-perfect，并插上 USB DAC；按需设置悬浮歌词和歌词源顺序
+1. 授予音频读取权限，AURALIS 会开始扫描曲库；如需扫描被 Android MediaStore 忽略的 `.dsf` / `.dff` 文件，可在 **设置 → 音乐库** 开启「全部文件访问权限」或使用手动导入 / 文件管理器「打开方式」
+2. 在 **设置 → 音频质量** 按需开启 USB Bit-perfect（与硬件卸载互斥），或通过页面底部的**音频链路实时自检**确认当前设备能力
 3. 想让歌词悬浮在其他应用上方，需要授予"显示在其他应用上层"权限
 
 <br>
@@ -169,19 +176,21 @@ flowchart LR
         A[Jetpack Compose]
     end
     subgraph Playback
-        B[PlaybackService<br/>Media3 ExoPlayer]
-        C[AudioMixerAttributes<br/>Bit-perfect]
+        B[PlaybackService<br/>Media3 ExoPlayer · Offload]
+        C[DsdExtractor / DsdDecoder<br/>768-Tap FIR · DoP v1.1]
+        D2[AudioMixerAttributes<br/>Bit-perfect]
     end
     subgraph Data
         D[(Room)]
-        E[jaudiotagger<br/>MediaExtractor]
+        E[jaudiotagger<br/>DsdParser · MediaExtractor]
     end
     subgraph Network
         F[封面 / 歌词<br/>OkHttp]
         G[LAN · Nearby<br/>NanoHTTPD]
         H[Google Drive]
     end
-    A --> B --> C
+    A --> B --> D2
+    B --> C
     A --> D
     E --> D
     A --> F
@@ -203,11 +212,11 @@ flowchart LR
 |---|---|
 | UI | Jetpack Compose, Material 3, Glance |
 | 播放 | AndroidX Media3 1.10 (ExoPlayer, Session) |
-| 音频解析 | jaudiotagger, MediaExtractor, MediaMetadataRetriever |
+| 音频解析 | jaudiotagger, DsdParser (.dsf/.dff), MediaExtractor, MediaMetadataRetriever |
 | 存储 | Room, DataStore |
 | 并发 | Kotlin Coroutines, Flow |
 | 网络 | OkHttp, Gson, NanoHTTPD, Nearby Connections |
-| 信号处理 | 自实现 2048 点 FFT + 汉宁窗 |
+| 信号处理 | 768-Tap Blackman-Harris FIR · DoP v1.1 · 2048 点 FFT + 汉宁窗 |
 
 <br>
 
@@ -237,11 +246,22 @@ cd AURALIS
 ## 常见问题
 
 <details>
-<summary><b>接上 DAC 了，为什么没有进入 Bit-perfect？</b></summary>
+<summary><b>接上 Type-C 转接头 / DAC 后显示 Bit-Perfect 不支持？</b></summary>
 
 <br>
 
-依次检查：系统是否为 Android 14 及以上；是不是 USB 连接的 DAC；设置里的开关是否已打开；DAC 是否支持所请求的规格（不支持时会弹出提示）。开关关了再开一次，可以重新发起请求。
+- 检查系统是否为 Android 14（API 34）及以上
+- 多数普通 Type-C 耳机转接头（`TYPE_USB_HEADSET`）或部分手机的 USB HAL 不会向系统开放 `MIXER_BEHAVIOR_BIT_PERFECT` 独占端点，因此 `getSupportedMixerAttributes()` 返回空列表，出现"设备不支持该规格"提示属正常现象，播放器会自动回退标准高质量 USB 输出
+- 可在 **设置 → 音频质量 → 音频链路实时自检** 查看系统实际识别到的 Bit-Perfect 端点配置
+
+</details>
+
+<details>
+<summary><b>为什么曲库扫不到 .dsf / .dff 文件？</b></summary>
+
+<br>
+
+Android 系统的 `MediaStore` 默认不会将 `.dsf` / `.dff` 索引为音频类型。在 **设置 → 音乐库** 中开启「全部文件访问权限」（Android 11+）后再点扫描，或者直接点击「导入音频 / DSD 文件」并在文件管理器中使用「打开方式 → Auralis」即可导入播放。
 
 </details>
 
@@ -294,9 +314,11 @@ Room 目前使用 `fallbackToDestructiveMigration`，数据库版本升级时会
 
 ## 已知局限
 
-- Bit-perfect 依赖 Android 14+ 的系统 API，并且需要 USB DAC；旧系统走默认混音路径
+- Bit-perfect 依赖 Android 14+ 的系统 API 与设备端开放 `MIXER_BEHAVIOR_BIT_PERFECT` 端点的 USB DAC；旧系统及普通 USB 耳机转接头走标准音频输出路径
 - Bit-perfect 目前按立体声（双声道）请求，多声道内容不在此范围
-- DSD 文件只做识别和标注，没有专门的 DSD 处理（如 DoP）
+- 支持未压缩的 DSF / DSDIFF（`.dsf` / `.dff`），**不支持** DST 压缩帧；原生 DoP v1.1 输出仅在 USB DAC 开放匹配的 Bit-perfect 端点时生效，其余设备统一走 768-tap FIR 转 24-bit PCM
+- Android 11+ 自动扫描 `.dsf` / `.dff` 需要「全部文件访问权限」（或使用「打开方式」/ 设置页手动导入）
+- 开启硬件卸载 (Offload) 且由 DSP 接管硬解时，均衡器、变速、淡入淡出与频谱可能失效
 - 频谱鉴定为启发式估算
 - 封面和歌词依赖非官方的第三方接口
 - 数据库使用破坏性迁移

@@ -83,6 +83,9 @@ object DriveSyncManager {
     private const val KEY_LAN_COMPUTER_IP = "server_ip" // 对应 MusicAppScreen.kt 里 pcServerIp 用的那个 key
     private const val KEY_AUTO_BACKUP_ENABLED = "drive_auto_backup_enabled"
     private const val KEY_HAS_PENDING_CHANGES = "drive_has_pending_changes"
+    private const val KEY_APP_PREFS_UPDATED_AT = "drive_app_prefs_updated_at"
+    private const val LYRICS_BLACKLIST_PREFS = "lyrics_blacklist"
+    private const val KEY_BANNED_LYRICS = "banned"
     private const val AUTO_BACKUP_WORK_NAME = "auralis_drive_auto_backup"
 
     private val gson = Gson()
@@ -97,7 +100,67 @@ object DriveSyncManager {
         @SerializedName("playHistory") val playHistory: List<PlayHistory>,
         @SerializedName("playlists") val playlists: List<PlaylistBackup>,
         @SerializedName("eqPresets") val eqPresets: List<EqPreset>,
-        @SerializedName("settings") val settings: SettingsBackup?
+        @SerializedName("settings") val settings: SettingsBackup?,
+        // v13.0+ 新增：非设备硬件绑定的应用偏好（主题、播放外观、歌词、EQ 状态、排序、多歌手拆分、黑名单等）；
+        // 可空设计完全向下兼容 v12 及更早版本云端备份文件
+        @SerializedName("appPrefs") val appPrefs: AppPreferencesBackup? = null
+    )
+
+    data class AppPreferencesBackup(
+        @SerializedName("updatedAt") val updatedAt: Long = 0L,
+        // 外观与主题
+        @SerializedName("themePreset") val themePreset: String? = null,
+        @SerializedName("customHue") val customHue: Float? = null,
+        @SerializedName("forceDark") val forceDark: String? = null,
+        @SerializedName("bgMode") val bgMode: String? = null,
+        @SerializedName("reactiveSensitivity") val reactiveSensitivity: Float? = null,
+        @SerializedName("controlStyle") val controlStyle: String? = null,
+        @SerializedName("coverStyle") val coverStyle: String? = null,
+        @SerializedName("progressStyle") val progressStyle: String? = null,
+        @SerializedName("tabletSidePanel") val tabletSidePanel: String? = null,
+        @SerializedName("rhythmBarEnabled") val rhythmBarEnabled: Boolean? = null,
+        // 音频与效果（不包含设备强相关的 bit-perfect/offload 开关、局域网 IP 和本地文件夹路径）
+        @SerializedName("enableReplayGain") val enableReplayGain: Boolean? = null,
+        @SerializedName("dsdOutputMode") val dsdOutputMode: String? = null,
+        @SerializedName("pcmOutputPrecision") val pcmOutputPrecision: String? = null,
+        @SerializedName("crossfadeDuration") val crossfadeDuration: Float? = null,
+        @SerializedName("smartCutEnabled") val smartCutEnabled: Boolean? = null,
+        @SerializedName("smartCutThresholdDb") val smartCutThresholdDb: Float? = null,
+        @SerializedName("smartCutMinSilenceMs") val smartCutMinSilenceMs: Int? = null,
+        @SerializedName("eqEnabled") val eqEnabled: Boolean? = null,
+        @SerializedName("eqBands") val eqBands: String? = null,
+        @SerializedName("bassBoostEnabled") val bassBoostEnabled: Boolean? = null,
+        @SerializedName("bassBoostStrength") val bassBoostStrength: Int? = null,
+        @SerializedName("loudnessEnabled") val loudnessEnabled: Boolean? = null,
+        @SerializedName("loudnessGain") val loudnessGain: Int? = null,
+        // 歌词与悬浮歌词样式
+        @SerializedName("enableOnlineLyrics") val enableOnlineLyrics: Boolean? = null,
+        @SerializedName("instrumentalAsNoLyrics") val instrumentalAsNoLyrics: Boolean? = null,
+        @SerializedName("bilingualLyricsEnabled") val bilingualLyricsEnabled: Boolean? = null,
+        @SerializedName("wordLyricsEnabled") val wordLyricsEnabled: Boolean? = null,
+        @SerializedName("onlineLyricsSource") val onlineLyricsSource: String? = null,
+        @SerializedName("miniLyricMode") val miniLyricMode: String? = null,
+        @SerializedName("lyricsFontSize") val lyricsFontSize: Float? = null,
+        @SerializedName("lyricsOverlayEnabled") val lyricsOverlayEnabled: Boolean? = null,
+        @SerializedName("overlayTextSize") val overlayTextSize: Float? = null,
+        @SerializedName("overlayWidthPct") val overlayWidthPct: Int? = null,
+        @SerializedName("overlayBgAlpha") val overlayBgAlpha: Int? = null,
+        @SerializedName("overlayTextColor") val overlayTextColor: Int? = null,
+        @SerializedName("overlayStroke") val overlayStroke: Float? = null,
+        @SerializedName("overlayLocked") val overlayLocked: Boolean? = null,
+        @SerializedName("bannedLyrics") val bannedLyrics: List<String>? = null,
+        // 曲库、排序与杂项偏好
+        @SerializedName("splitMultiArtists") val splitMultiArtists: Boolean? = null,
+        @SerializedName("sortType") val sortType: String? = null,
+        @SerializedName("isAscending") val isAscending: Boolean? = null,
+        @SerializedName("albumSortType") val albumSortType: String? = null,
+        @SerializedName("albumSortAsc") val albumSortAsc: Boolean? = null,
+        @SerializedName("artistSortType") val artistSortType: String? = null,
+        @SerializedName("artistSortAsc") val artistSortAsc: Boolean? = null,
+        @SerializedName("playlistSortType") val playlistSortType: String? = null,
+        @SerializedName("playlistSortAsc") val playlistSortAsc: Boolean? = null,
+        @SerializedName("appLanguage") val appLanguage: String? = null,
+        @SerializedName("sleepFinishSong") val sleepFinishSong: Boolean? = null
     )
 
     // 敏感设置：cookie 这个字段在 JSON 里存的已经是加密后的密文，不是明文。
@@ -257,7 +320,66 @@ object DriveSyncManager {
             playHistory = history,
             playlists = playlists,
             eqPresets = eqPresets,
-            settings = settingsBackup
+            settings = settingsBackup,
+            appPrefs = readLocalAppPrefs(context)
+        )
+    }
+
+    private fun readLocalAppPrefs(context: Context): AppPreferencesBackup {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val bannedSet = context.getSharedPreferences(LYRICS_BLACKLIST_PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_BANNED_LYRICS, emptySet())
+            ?.toList()
+            ?.sorted()
+        return AppPreferencesBackup(
+            updatedAt = prefs.getLong(KEY_APP_PREFS_UPDATED_AT, 0L),
+            themePreset = prefs.getString("theme_preset", null),
+            customHue = if (prefs.contains("custom_hue")) prefs.getFloat("custom_hue", 200f) else null,
+            bgMode = prefs.getString("bg_mode", null),
+            reactiveSensitivity = if (prefs.contains("reactive_sensitivity")) prefs.getFloat("reactive_sensitivity", 1.5f) else null,
+            controlStyle = prefs.getString("control_style", null),
+            coverStyle = prefs.getString("cover_style", null),
+            tabletSidePanel = prefs.getString("tablet_side_panel", null),
+            rhythmBarEnabled = if (prefs.contains("rhythm_bar_enabled")) prefs.getBoolean("rhythm_bar_enabled", true) else null,
+            enableReplayGain = if (prefs.contains("enable_replay_gain")) prefs.getBoolean("enable_replay_gain", false) else null,
+            dsdOutputMode = prefs.getString("dsd_output_mode", null),
+            pcmOutputPrecision = prefs.getString("pcm_output_precision", null),
+            crossfadeDuration = if (prefs.contains("crossfade_duration")) prefs.getFloat("crossfade_duration", 0f) else null,
+            smartCutEnabled = if (prefs.contains("smart_cut_enabled")) prefs.getBoolean("smart_cut_enabled", false) else null,
+            smartCutThresholdDb = if (prefs.contains("smart_cut_threshold_db")) prefs.getFloat("smart_cut_threshold_db", -60f) else null,
+            smartCutMinSilenceMs = if (prefs.contains("smart_cut_min_silence_ms")) prefs.getInt("smart_cut_min_silence_ms", 1500) else null,
+            eqEnabled = if (prefs.contains("eq_enabled")) prefs.getBoolean("eq_enabled", false) else null,
+            eqBands = prefs.getString("eq_bands", null),
+            bassBoostEnabled = if (prefs.contains("bass_boost_enabled")) prefs.getBoolean("bass_boost_enabled", false) else null,
+            bassBoostStrength = if (prefs.contains("bass_boost_strength")) prefs.getInt("bass_boost_strength", 500) else null,
+            loudnessEnabled = if (prefs.contains("loudness_enabled")) prefs.getBoolean("loudness_enabled", false) else null,
+            loudnessGain = if (prefs.contains("loudness_gain")) prefs.getInt("loudness_gain", 0) else null,
+            enableOnlineLyrics = if (prefs.contains("enable_online_lyrics")) prefs.getBoolean("enable_online_lyrics", true) else null,
+            instrumentalAsNoLyrics = if (prefs.contains("instrumental_as_no_lyrics")) prefs.getBoolean("instrumental_as_no_lyrics", true) else null,
+            bilingualLyricsEnabled = if (prefs.contains("bilingual_lyrics_enabled")) prefs.getBoolean("bilingual_lyrics_enabled", true) else null,
+            wordLyricsEnabled = if (prefs.contains("word_lyrics_enabled")) prefs.getBoolean("word_lyrics_enabled", true) else null,
+            onlineLyricsSource = prefs.getString("online_lyrics_source", null),
+            miniLyricMode = prefs.getString("mini_lyric_mode", null),
+            lyricsFontSize = if (prefs.contains("lyrics_font_size")) prefs.getFloat("lyrics_font_size", 20f) else null,
+            lyricsOverlayEnabled = if (prefs.contains("lyrics_overlay_enabled")) prefs.getBoolean("lyrics_overlay_enabled", false) else null,
+            overlayTextSize = if (prefs.contains(LyricsOverlayPrefs.KEY_TEXT_SIZE)) prefs.getFloat(LyricsOverlayPrefs.KEY_TEXT_SIZE, LyricsOverlayPrefs.DEF_TEXT_SIZE) else null,
+            overlayWidthPct = if (prefs.contains(LyricsOverlayPrefs.KEY_WIDTH_PCT)) prefs.getInt(LyricsOverlayPrefs.KEY_WIDTH_PCT, LyricsOverlayPrefs.DEF_WIDTH_PCT) else null,
+            overlayBgAlpha = if (prefs.contains(LyricsOverlayPrefs.KEY_BG_ALPHA)) prefs.getInt(LyricsOverlayPrefs.KEY_BG_ALPHA, LyricsOverlayPrefs.DEF_BG_ALPHA) else null,
+            overlayTextColor = if (prefs.contains(LyricsOverlayPrefs.KEY_TEXT_COLOR)) prefs.getInt(LyricsOverlayPrefs.KEY_TEXT_COLOR, LyricsOverlayPrefs.DEF_TEXT_COLOR) else null,
+            overlayStroke = if (prefs.contains(LyricsOverlayPrefs.KEY_STROKE)) prefs.getFloat(LyricsOverlayPrefs.KEY_STROKE, LyricsOverlayPrefs.DEF_STROKE) else null,
+            overlayLocked = if (prefs.contains(LyricsOverlayPrefs.KEY_LOCKED)) prefs.getBoolean(LyricsOverlayPrefs.KEY_LOCKED, false) else null,
+            bannedLyrics = bannedSet?.takeIf { it.isNotEmpty() },
+            splitMultiArtists = if (prefs.contains("split_multi_artists")) prefs.getBoolean("split_multi_artists", true) else null,
+            sortType = prefs.getString("sort_type", null),
+            isAscending = if (prefs.contains("is_ascending")) prefs.getBoolean("is_ascending", true) else null,
+            albumSortType = prefs.getString("album_sort_type", null),
+            albumSortAsc = if (prefs.contains("album_sort_asc")) prefs.getBoolean("album_sort_asc", true) else null,
+            artistSortType = prefs.getString("artist_sort_type", null),
+            artistSortAsc = if (prefs.contains("artist_sort_asc")) prefs.getBoolean("artist_sort_asc", true) else null,
+            playlistSortType = prefs.getString("playlist_sort_type", null),
+            playlistSortAsc = if (prefs.contains("playlist_sort_asc")) prefs.getBoolean("playlist_sort_asc", false) else null,
+            appLanguage = prefs.getString("app_language", null),
+            sleepFinishSong = if (prefs.contains("sleep_finish_song")) prefs.getBoolean("sleep_finish_song", false) else null
         )
     }
 
@@ -271,8 +393,28 @@ object DriveSyncManager {
             playHistory = mergeHistory(local.playHistory, remote.playHistory),
             playlists = mergePlaylists(local.playlists, remote.playlists),
             eqPresets = mergeEqPresets(local.eqPresets, remote.eqPresets),
-            settings = pickSettings(local.settings, remote.settings)
+            settings = pickSettings(local.settings, remote.settings),
+            appPrefs = pickAppPrefs(local.appPrefs, remote.appPrefs)
         )
+    }
+
+    internal fun pickAppPrefs(
+        local: AppPreferencesBackup?,
+        remote: AppPreferencesBackup?
+    ): AppPreferencesBackup? {
+        if (local == null) return remote
+        if (remote == null) return local
+        val chosen = when {
+            remote.updatedAt > local.updatedAt -> remote
+            local.updatedAt > remote.updatedAt -> local
+            // 旧版兼容：若远端有数据而本地没有任何修改时间戳（新装设备），优先远端
+            remote.themePreset != null || remote.bgMode != null -> remote
+            else -> local
+        }
+        val mergedBanned = ((local.bannedLyrics ?: emptyList()) + (remote.bannedLyrics ?: emptyList()))
+            .distinct()
+            .takeIf { it.isNotEmpty() }
+        return chosen.copy(bannedLyrics = mergedBanned)
     }
 
     // cookie 是账号级别的东西，两台设备理论上该是同一份；真出现分歧时，
@@ -372,6 +514,7 @@ object DriveSyncManager {
             .map { it.copy(id = 0) }
         if (newHistory.isNotEmpty()) {
             dao.insertHistoryList(newHistory)
+            invalidateHistoryCache()
         }
 
         // 歌单：先按名字找本地是否已有同名歌单，有就复用它的 id，
@@ -428,6 +571,75 @@ object DriveSyncManager {
                     isRestoringSettings = false
                 }
             }
+        }
+
+        merged.appPrefs?.let { applyAppPrefsToLocal(context, it) }
+    }
+
+    private fun applyAppPrefsToLocal(context: Context, ap: AppPreferencesBackup) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        isRestoringSettings = true
+        prefs.edit().apply {
+            putLong(KEY_APP_PREFS_UPDATED_AT, ap.updatedAt)
+            ap.themePreset?.let { putString("theme_preset", it) }
+            ap.customHue?.let { putFloat("custom_hue", it) }
+            ap.bgMode?.let { putString("bg_mode", it) }
+            ap.reactiveSensitivity?.let { putFloat("reactive_sensitivity", it) }
+            ap.controlStyle?.let { putString("control_style", it) }
+            ap.coverStyle?.let { putString("cover_style", it) }
+            ap.tabletSidePanel?.let { putString("tablet_side_panel", it) }
+            ap.rhythmBarEnabled?.let { putBoolean("rhythm_bar_enabled", it) }
+            ap.enableReplayGain?.let { putBoolean("enable_replay_gain", it) }
+            ap.dsdOutputMode?.let { putString("dsd_output_mode", it) }
+            ap.pcmOutputPrecision?.let { putString("pcm_output_precision", it) }
+            ap.crossfadeDuration?.let { putFloat("crossfade_duration", it) }
+            ap.smartCutEnabled?.let { putBoolean("smart_cut_enabled", it) }
+            ap.smartCutThresholdDb?.let { putFloat("smart_cut_threshold_db", it) }
+            ap.smartCutMinSilenceMs?.let { putInt("smart_cut_min_silence_ms", it) }
+            ap.eqEnabled?.let { putBoolean("eq_enabled", it) }
+            ap.eqBands?.let { putString("eq_bands", it) }
+            ap.bassBoostEnabled?.let { putBoolean("bass_boost_enabled", it) }
+            ap.bassBoostStrength?.let { putInt("bass_boost_strength", it) }
+            ap.loudnessEnabled?.let { putBoolean("loudness_enabled", it) }
+            ap.loudnessGain?.let { putInt("loudness_gain", it) }
+            ap.enableOnlineLyrics?.let { putBoolean("enable_online_lyrics", it) }
+            ap.instrumentalAsNoLyrics?.let { putBoolean("instrumental_as_no_lyrics", it) }
+            ap.bilingualLyricsEnabled?.let { putBoolean("bilingual_lyrics_enabled", it) }
+            ap.wordLyricsEnabled?.let { putBoolean("word_lyrics_enabled", it) }
+            ap.onlineLyricsSource?.let { putString("online_lyrics_source", it) }
+            ap.miniLyricMode?.let { putString("mini_lyric_mode", it) }
+            ap.lyricsFontSize?.let { putFloat("lyrics_font_size", it) }
+            ap.lyricsOverlayEnabled?.let {
+                putBoolean("lyrics_overlay_enabled", it)
+                PlayerStateHolder.setLyricsOverlayEnabled(it)
+            }
+            ap.overlayTextSize?.let { putFloat(LyricsOverlayPrefs.KEY_TEXT_SIZE, it) }
+            ap.overlayWidthPct?.let { putInt(LyricsOverlayPrefs.KEY_WIDTH_PCT, it) }
+            ap.overlayBgAlpha?.let { putInt(LyricsOverlayPrefs.KEY_BG_ALPHA, it) }
+            ap.overlayTextColor?.let { putInt(LyricsOverlayPrefs.KEY_TEXT_COLOR, it) }
+            ap.overlayStroke?.let { putFloat(LyricsOverlayPrefs.KEY_STROKE, it) }
+            ap.overlayLocked?.let { putBoolean(LyricsOverlayPrefs.KEY_LOCKED, it) }
+            ap.splitMultiArtists?.let { putBoolean("split_multi_artists", it) }
+            ap.sortType?.let { putString("sort_type", it) }
+            ap.isAscending?.let { putBoolean("is_ascending", it) }
+            ap.albumSortType?.let { putString("album_sort_type", it) }
+            ap.albumSortAsc?.let { putBoolean("album_sort_asc", it) }
+            ap.artistSortType?.let { putString("artist_sort_type", it) }
+            ap.artistSortAsc?.let { putBoolean("artist_sort_asc", it) }
+            ap.playlistSortType?.let { putString("playlist_sort_type", it) }
+            ap.playlistSortAsc?.let { putBoolean("playlist_sort_asc", it) }
+            ap.appLanguage?.let { putString("app_language", it) }
+            ap.sleepFinishSong?.let { putBoolean("sleep_finish_song", it) }
+            apply()
+        }
+        ap.bannedLyrics?.let { list ->
+            context.getSharedPreferences(LYRICS_BLACKLIST_PREFS, Context.MODE_PRIVATE)
+                .edit().putStringSet(KEY_BANNED_LYRICS, list.toHashSet()).apply()
+        }
+        ThemeManager.loadSaved(context)
+        LocalizationManager.init(context)
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            isRestoringSettings = false
         }
     }
 
@@ -499,8 +711,26 @@ object DriveSyncManager {
 
     // cookie 存在 SharedPreferences 里，跟数据库是两套机制，InvalidationTracker 感知不到，
     // 得单独注册一个监听。只盯这一个 key——局域网 IP 已经不参与同步了，改它不需要触发同步。
-    private val WATCHED_PREF_KEYS = setOf(KEY_NETEASE_COOKIE)
+    private val WATCHED_COOKIE_KEYS = setOf(KEY_NETEASE_COOKIE)
+    private val WATCHED_APP_PREF_KEYS = setOf(
+        "theme_preset", "custom_hue", "bg_mode", "reactive_sensitivity",
+        "control_style", "cover_style", "tablet_side_panel", "rhythm_bar_enabled",
+        "enable_replay_gain", "dsd_output_mode", "pcm_output_precision", "crossfade_duration",
+        "smart_cut_enabled", "smart_cut_threshold_db", "smart_cut_min_silence_ms",
+        "eq_enabled", "eq_bands", "bass_boost_enabled", "bass_boost_strength",
+        "loudness_enabled", "loudness_gain",
+        "enable_online_lyrics", "instrumental_as_no_lyrics", "bilingual_lyrics_enabled",
+        "word_lyrics_enabled", "online_lyrics_source", "mini_lyric_mode", "lyrics_font_size",
+        "lyrics_overlay_enabled",
+        LyricsOverlayPrefs.KEY_TEXT_SIZE, LyricsOverlayPrefs.KEY_WIDTH_PCT,
+        LyricsOverlayPrefs.KEY_BG_ALPHA, LyricsOverlayPrefs.KEY_TEXT_COLOR,
+        LyricsOverlayPrefs.KEY_STROKE, LyricsOverlayPrefs.KEY_LOCKED,
+        "split_multi_artists", "sort_type", "is_ascending",
+        "album_sort_type", "album_sort_asc", "artist_sort_type", "artist_sort_asc",
+        "playlist_sort_type", "playlist_sort_asc", "app_language", "sleep_finish_song"
+    )
     private var prefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var blacklistPrefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
 
     // restore() 往 SharedPreferences 写回解密后的设置时，会把这个设成 true，
     // 让上面那个监听器知道"这是恢复流程自己写的，不是用户手动改的"，跳过这一次，
@@ -558,17 +788,35 @@ object DriveSyncManager {
 
         if (prefsListener == null) {
             val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                if (key in WATCHED_PREF_KEYS && !isRestoringSettings) {
+            val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+                if (isRestoringSettings || key == null) return@OnSharedPreferenceChangeListener
+                val isCookie = key in WATCHED_COOKIE_KEYS
+                val isAppPref = key in WATCHED_APP_PREF_KEYS
+                if (!isCookie && !isAppPref) return@OnSharedPreferenceChangeListener
+                if (isAppPref) {
+                    sp.edit().putLong(KEY_APP_PREFS_UPDATED_AT, System.currentTimeMillis()).apply()
+                }
+                if (isAutoBackupEnabled(appContext) && getSignedInAccount(appContext) != null) {
+                    markPendingAndSchedule(appContext)
+                }
+            }
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            prefsListener = listener
+        }
+
+        if (blacklistPrefsListener == null) {
+            val blPrefs = appContext.getSharedPreferences(LYRICS_BLACKLIST_PREFS, Context.MODE_PRIVATE)
+            val mainPrefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val blListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == KEY_BANNED_LYRICS && !isRestoringSettings) {
+                    mainPrefs.edit().putLong(KEY_APP_PREFS_UPDATED_AT, System.currentTimeMillis()).apply()
                     if (isAutoBackupEnabled(appContext) && getSignedInAccount(appContext) != null) {
                         markPendingAndSchedule(appContext)
                     }
                 }
             }
-            // 必须存到变量里长期持有——SharedPreferences 内部只存弱引用，
-            // 不存的话监听器很快会被系统回收掉，表现就是"用着用着自动备份突然不生效了"
-            prefs.registerOnSharedPreferenceChangeListener(listener)
-            prefsListener = listener
+            blPrefs.registerOnSharedPreferenceChangeListener(blListener)
+            blacklistPrefsListener = blListener
         }
     }
 

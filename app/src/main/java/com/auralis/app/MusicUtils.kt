@@ -165,7 +165,11 @@ object MusicUtils {
                             Song(
                                 data = data, id = id, title = title, artist = artist, album = album,
                                 duration = duration, size = size, dateModified = dateModified,
-                                albumId = albumId, replayGain = gain, bitDepth = bits, samplingRate = sampleRate
+                                albumId = albumId,
+                                isFavorite = existingSong?.isFavorite ?: false,
+                                playCount = existingSong?.playCount ?: 0,
+                                lastPlayed = existingSong?.lastPlayed ?: 0L,
+                                replayGain = gain, bitDepth = bits, samplingRate = sampleRate
                             )
                         )
                     }
@@ -483,5 +487,82 @@ object MusicUtils {
             }
         }
         return null
+    }
+}
+
+/**
+ * 智能多歌手拆分器（仅用于曲库“歌手”聚合展示与跳转，不修改原始歌曲元数据或数据库结构）。
+ * 支持常见分隔符与 feat./ft./with，同时内置逗号/连词组合白名单与 "& The ..." 乐队名保护，避免误拆。
+ */
+object ArtistSplitter {
+    private val KNOWN_COMPOSITE_ARTISTS = setOf(
+        "earth, wind & fire",
+        "tyler, the creator",
+        "simon & garfunkel",
+        "hall & oates",
+        "daryl hall & john oates",
+        "florence + the machine",
+        "florence and the machine",
+        "tears for fears",
+        "mumford & sons",
+        "crosby, stills & nash",
+        "crosby, stills, nash & young",
+        "peter, paul and mary",
+        "chase & status",
+        "above & beyond",
+        "kool & the gang",
+        "emerson, lake & palmer",
+        "peter, bjorn and john",
+        "angus & julia stone",
+        "brooks & dunn",
+        "sam & dave",
+        "ike & tina turner",
+        "sonny & cher",
+        "captain & tennille",
+        "ashford & simpson",
+        "belle and sebastian",
+        "of monsters and men",
+        "siouxsie and the banshees"
+    )
+
+    // "&" 后面紧跟 "the " 通常是 "<主唱> & The <乐队>"（如 Tom Petty & The Heartbreakers），保留整组；
+    // feat./ft. 的点号是非单词字符，后方用 (?!\w) 避免 \b 在 ". " 处匹配失败残留句点
+    private val SPLIT_REGEX = Regex(
+        """\s*(?:/|、|;|；|,|，|×|\+|\bfeat(?:uring)?\.?(?!\w)|\bft\.?(?!\w)|\bwith\b|\bx\b|&(?!\s+the\b))\s*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val FEAT_BRACKET_REGEX = Regex("""[(（\[]\s*(?:feat(?:uring)?\.?|ft\.?|with)\s+([^)）\]]+)[)）\]]""", RegexOption.IGNORE_CASE)
+
+    fun split(rawArtist: String): List<String> {
+        val trimmed = rawArtist.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        val nfkc = java.text.Normalizer.normalize(trimmed, java.text.Normalizer.Form.NFKC)
+        if (nfkc.lowercase() in KNOWN_COMPOSITE_ARTISTS) {
+            return listOf(trimmed)
+        }
+
+        // 先把 "MainArtist (feat. GuestA, GuestB)" 里的括号标签提取出来拼成分隔列表
+        val extractedFromParens = mutableListOf<String>()
+        val mainPart = FEAT_BRACKET_REGEX.replace(nfkc) { m ->
+            extractedFromParens.add(m.groupValues[1])
+            ""
+        }
+        val combined = if (extractedFromParens.isEmpty()) mainPart
+        else mainPart + "," + extractedFromParens.joinToString(",")
+
+        val result = ArrayList<String>(4)
+        val seenKeys = HashSet<String>(4)
+        SPLIT_REGEX.split(combined).forEach { part ->
+            val cleaned = part.trim().trim('(', ')', '（', '）', '[', ']').trim()
+            if (cleaned.isNotEmpty()) {
+                val key = cleaned.lowercase()
+                if (seenKeys.add(key)) {
+                    result.add(cleaned)
+                }
+            }
+        }
+        return if (result.isEmpty()) listOf(trimmed) else result
     }
 }

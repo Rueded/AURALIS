@@ -1,6 +1,5 @@
 package com.auralis.app.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -19,15 +18,11 @@ fun AuralisTheme(content: @Composable () -> Unit) {
     val preset         by ThemeManager.preset.collectAsState()
     val artworkPrimary by ThemeManager.artworkPrimary.collectAsState()
     val customHue      by ThemeManager.customHue.collectAsState()
-    val forceDark      by ThemeManager.forceDark.collectAsState()
-
-    val systemDark = isSystemInDarkTheme()
-    val isDark = forceDark ?: systemDark
     val context = LocalContext.current
 
     // 相同输入不重复构建 ColorScheme（它有 20 多个字段，每次重组都重新算一遍没有意义）
-    val colorScheme = remember(preset, artworkPrimary, customHue, isDark, context) {
-        ThemeManager.buildScheme(preset, artworkPrimary, customHue, isDark, context)
+    val colorScheme = remember(preset, artworkPrimary, customHue, context) {
+        ThemeManager.buildScheme(preset, artworkPrimary, customHue, context)
     }
 
     MaterialTheme(

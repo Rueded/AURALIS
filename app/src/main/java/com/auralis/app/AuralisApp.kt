@@ -24,7 +24,7 @@ class AuralisApp : Application() {
     override fun onCreate() {
         super.onCreate()
         appContext = applicationContext
-        // 以前 ThemeManager.loadSaved 从来没人调用，主题预设 / 深浅色设置重启后都不会恢复
+        // 启动时恢复已保存的主题预设
         ThemeManager.loadSaved(this)
         // 用已 start 的 Activity 计数判断前后台，不用额外依赖 lifecycle-process
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

@@ -147,54 +147,9 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRhythmLayers(
 }
 
 /**
- * 经典进度条（真正的 Material 3 Slider，PremiumProgressSlider）+ 律动柱：
- * 柱子的底边正好压在 Slider 轨道的上沿，中间没有缝隙。
- * Slider 高 48dp、轨道 16dp 居中，所以轨道上沿离 Slider 顶部 16dp；Slider 底对齐，柱子区高度 = barAreaHeight。
- */
-@Composable
-fun RhythmClassicSlider(
-    isPlaying: Boolean,
-    accentColor: Color,
-    progress: Float,
-    isDragging: Boolean,
-    dragProgress: Float,
-    durationMs: Long,
-    onDragStart: () -> Unit,
-    onDragChange: (Float) -> Unit,
-    onDragEnd: () -> Unit,
-    modifier: Modifier = Modifier,
-    barAreaHeight: Dp = 46.dp
-) {
-    BoxWithConstraints(modifier = modifier.fillMaxWidth().height(barAreaHeight + 32.dp)) {
-        val barCount = (maxWidth / 2.6.dp).toInt().coerceIn(48, 150)
-        val bars = rememberRhythmBars(isPlaying, barCount)
-        val frontBase = lerp(Color.White, accentColor, 0.30f)
-        val backColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.20f)
-        val display = (if (isDragging) dragProgress else progress).coerceIn(0f, 1f)
-        Canvas(modifier = Modifier.fillMaxWidth().height(barAreaHeight).align(Alignment.TopStart)) {
-            @Suppress("UNUSED_VARIABLE") val subscribe = bars.tick
-            val slot = size.width / barCount
-            drawRhythmLayers(bars, size.height, size.height, slot, (slot * 0.62f).coerceAtLeast(1.2f), frontBase, backColor, size.width * display)
-        }
-        PremiumProgressSlider(
-            progress = progress,
-            isDragging = isDragging,
-            dragProgress = dragProgress,
-            durationMs = durationMs,
-            accentColor = accentColor,
-            onDragStart = onDragStart,
-            onDragChange = onDragChange,
-            onDragEnd = onDragEnd,
-            modifier = Modifier.align(Alignment.BottomStart)
-        )
-    }
-}
-
-/**
- * 全屏播放器的"律动进度条"：律动柱直接长在进度条上，中间没有缝隙，整体是一个控件。
+ * 全屏播放器的"律动进度条"：律动柱直接长在 2dp 细线进度条上，中间没有缝隙，整体是一个控件。
  *   - 很多根极细竖线（每根约 1.6dp，间隔 1dp），频谱从低频到高频铺满整条宽度；
  *   - 两层：后层灰色峰值保持，前层亮色实时跳动（颜色取封面主题色再提亮一点）；
- *   - 柱子底边就是进度轨道的上沿；轨道有 "classic"（6dp 圆角粗条）和 "thin"（2dp 细线）两种；
  *   - 进度圆点压在轨道上，可拖动、可点击跳转，拖动时有时间气泡。
  */
 @Composable
@@ -205,17 +160,16 @@ fun RhythmProgressBar(
     isDragging: Boolean,
     dragProgress: Float,
     durationMs: Long,
-    trackStyle: String,
     onDragStart: () -> Unit,
     onDragChange: (Float) -> Unit,
     onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
     barAreaHeight: Dp = 46.dp
 ) {
-    val trackH = if (trackStyle == "thin") 2.dp else 6.dp
-    val knobR = if (isDragging) 8.dp else 6.dp
+    val trackH = 2.dp
+    val knobR = if (isDragging) 7.dp else 4.5.dp
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth().height(barAreaHeight + trackH + 12.dp)) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().height(barAreaHeight + trackH + 14.dp)) {
         val barCount = (maxWidth / 2.6.dp).toInt().coerceIn(48, 150)
         val bars = rememberRhythmBars(isPlaying, barCount)
         val display = (if (isDragging) dragProgress else progress).coerceIn(0f, 1f)

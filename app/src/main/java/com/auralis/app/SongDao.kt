@@ -57,29 +57,41 @@ interface SongDao {
 """)
     suspend fun getMonthlyPlayCounts(yearStart: Long, yearEnd: Long): List<MonthCount>
 
-    // 某月播放次数最多的歌曲 TOP N
+    // 某时段播放次数最多的歌曲 TOP N（连带本时段真实次数与时长一起返回，避免与 songs.playCount 脱节）
     @Query("""
-    SELECT songs.*, COUNT(play_history.id) as cnt
+    SELECT songs.*,
+           COUNT(play_history.id) AS periodPlays,
+           COALESCE(SUM(play_history.durationListened), 0) AS periodDurationMs,
+           MAX(play_history.timestamp) AS lastPlayedInPeriod
     FROM play_history
     INNER JOIN songs ON songs.data = play_history.songPath
     WHERE play_history.timestamp >= :start AND play_history.timestamp < :end
     GROUP BY play_history.songPath
-    ORDER BY cnt DESC
+    ORDER BY periodPlays DESC, periodDurationMs DESC, lastPlayedInPeriod DESC
     LIMIT :limit
 """)
-    suspend fun getTopSongsInPeriod(start: Long, end: Long, limit: Int): List<Song>
+    suspend fun getTopSongsInPeriod(start: Long, end: Long, limit: Int): List<PeriodTopSong>
 
-    // 新增：某时段内，按“最近播放时间”排序（而不是次数）
+    // 某时段内，按“最近播放时间”排序
     @Query("""
-    SELECT songs.*, MAX(play_history.timestamp) as lastTs
+    SELECT songs.*,
+           COUNT(play_history.id) AS periodPlays,
+           COALESCE(SUM(play_history.durationListened), 0) AS periodDurationMs,
+           MAX(play_history.timestamp) AS lastPlayedInPeriod
     FROM play_history
     INNER JOIN songs ON songs.data = play_history.songPath
     WHERE play_history.timestamp >= :start AND play_history.timestamp < :end
     GROUP BY play_history.songPath
-    ORDER BY lastTs DESC
+    ORDER BY lastPlayedInPeriod DESC, periodPlays DESC
     LIMIT :limit
 """)
-    suspend fun getRecentSongsInPeriod(start: Long, end: Long, limit: Int): List<Song>
+    suspend fun getRecentSongsInPeriod(start: Long, end: Long, limit: Int): List<PeriodTopSong>
+
+    @Query("SELECT SUM(durationListened) FROM play_history WHERE timestamp >= :start AND timestamp < :end")
+    suspend fun getListenedMsInPeriod(start: Long, end: Long): Long?
+
+    @Query("SELECT COUNT(DISTINCT songPath) FROM play_history WHERE timestamp >= :start AND timestamp < :end")
+    suspend fun getUniqueSongsCountInPeriod(start: Long, end: Long): Int
 
     // 获取历史记录跨越的所有年份（用于年份选择器）
     @Query("""
@@ -104,6 +116,23 @@ interface SongDao {
     // 总计：累计收听时长（毫秒）
     @Query("SELECT SUM(durationListened) FROM play_history")
     suspend fun getTotalListenedMs(): Long?
+
+    // 个人声学档案汇总（只读统计，不改表结构）
+    @Query("SELECT COUNT(*) FROM songs")
+    suspend fun getTotalSongsCount(): Int
+
+    @Query("""
+        SELECT COUNT(*) FROM songs
+        WHERE bitDepth >= 24 OR samplingRate > 48000
+           OR LOWER(data) LIKE '%.dsf' OR LOWER(data) LIKE '%.dff'
+    """)
+    suspend fun getHiResSongsCount(): Int
+
+    @Query("SELECT COALESCE(SUM(playCount), 0) FROM songs")
+    suspend fun getTotalPlayCount(): Int
+
+    @Query("SELECT * FROM songs WHERE playCount > 0 ORDER BY playCount DESC, lastPlayed DESC LIMIT 1")
+    suspend fun getAllTimeFavoriteSong(): Song?
 
     // ── 歌单管理 (新增) ──
     @Insert(onConflict = OnConflictStrategy.REPLACE)

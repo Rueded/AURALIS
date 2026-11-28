@@ -158,17 +158,24 @@ class Wave1Wave2InstrumentedTest {
             assertTrue("Timed out waiting for ExoPlayer DSD STATE_READY", readyLatch.await(10, TimeUnit.SECONDS))
             assertNull("Unexpected ExoPlayer DSD error: ${errorRef.get()}", errorRef.get())
 
-            Thread.sleep(450)
+            // Poll up to 2.5s for AudioTrack / BT A2DP position advancement
             var durationMs = 0L
             var posBeforeSeek = 0L
             var posAfterSeek = 0L
-            inst.runOnMainSync {
-                val p = playerRef.get()!!
-                durationMs = p.duration
-                posBeforeSeek = p.currentPosition
-                p.seekTo(900L)
+            val pollDeadline = System.currentTimeMillis() + 2500L
+            while (System.currentTimeMillis() < pollDeadline) {
+                Thread.sleep(250)
+                inst.runOnMainSync {
+                    val p = playerRef.get()!!
+                    durationMs = p.duration
+                    posBeforeSeek = p.currentPosition
+                }
+                if (posBeforeSeek > 100L) break
             }
-            Thread.sleep(300)
+            inst.runOnMainSync {
+                playerRef.get()!!.seekTo(900L)
+            }
+            Thread.sleep(500)
             inst.runOnMainSync {
                 val p = playerRef.get()!!
                 posAfterSeek = p.currentPosition
@@ -189,6 +196,15 @@ class Wave1Wave2InstrumentedTest {
 
     @Test
     fun testHomeAndSettingsWave1Wave2UiFlow() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val grantPerm = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            android.Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        inst.uiAutomation.executeShellCommand("pm grant com.auralis.app $grantPerm").close()
+        composeRule.activityRule.scenario.onActivity { it.recreate() }
+        composeRule.waitForIdle()
         val ctx = composeRule.activity
         composeRule.waitForIdle()
         // Verify home header & Wave 1 action bar
@@ -200,10 +216,48 @@ class Wave1Wave2InstrumentedTest {
             composeRule.onAllNodesWithText(shuffleAllText).onFirst().assertIsDisplayed()
         }
 
-        // Navigate to Albums tab & test real CollectionDetailView if albums exist
+        // Probe device Offload support & AudioManager routing on physical device first
+        val mp3Fmt = android.media.AudioFormat.Builder()
+            .setEncoding(android.media.AudioFormat.ENCODING_MP3)
+            .setSampleRate(44100)
+            .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO)
+            .build()
+        val attr = android.media.AudioAttributes.Builder()
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .build()
+        val directMp3 = if (android.os.Build.VERSION.SDK_INT >= 33) android.media.AudioManager.getDirectPlaybackSupport(mp3Fmt, attr) else -1
+        val isOffloadMp3 = android.media.AudioManager.isOffloadedPlaybackSupported(mp3Fmt, attr)
+        val diag = PlaybackService.instance?.inspectOutputDiagnostics()
+        android.util.Log.i(
+            "Auralis-Offload",
+            "PROBE directMp3=$directMp3 isOffloadMp3=$isOffloadMp3 device=${diag?.outputDeviceName}(${diag?.outputDeviceTypeLabel}) offloadReq=${diag?.offloadRequested} hwActive=${diag?.offloadHardwareActive} codecOk=${diag?.offloadCodecSupported}"
+        )
+
+        // Navigate to Albums tab & test tab-adaptive Sort options
         val albumsTab = ctx.getString(R.string.tab_albums)
         if (composeRule.onAllNodesWithText(albumsTab).fetchSemanticsNodes().isNotEmpty()) {
             composeRule.onAllNodesWithText(albumsTab).onFirst().performClick()
+            composeRule.mainClock.advanceTimeBy(450)
+            composeRule.waitForIdle()
+            val sortDesc = ctx.getString(R.string.action_sort)
+            if (composeRule.onAllNodesWithContentDescription(sortDesc).fetchSemanticsNodes().isNotEmpty()) {
+                composeRule.onNodeWithContentDescription(sortDesc).performClick()
+                composeRule.waitForIdle()
+                val songCountSort = ctx.getString(R.string.sort_by_song_count)
+                composeRule.waitUntil(3000) {
+                    composeRule.onAllNodesWithText(songCountSort).fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onAllNodesWithText(songCountSort).onFirst().assertIsDisplayed()
+                composeRule.onAllNodesWithText(ctx.getString(R.string.sort_by_album)).onFirst().performClick()
+                composeRule.waitForIdle()
+            }
+        }
+
+        // Navigate to History tab to verify upgraded HistoryScreen renders cleanly
+        val historyTab = ctx.getString(R.string.tab_history)
+        if (composeRule.onAllNodesWithText(historyTab).fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onAllNodesWithText(historyTab).onFirst().performClick()
             composeRule.waitForIdle()
         }
 

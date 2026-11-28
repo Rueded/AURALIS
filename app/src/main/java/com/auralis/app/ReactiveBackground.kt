@@ -16,7 +16,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -155,19 +154,16 @@ private fun AuroraWashBackground(palette: AlbumPalette?, dominantColor: Color, i
         }
     }
 
-    // 浅色主题下用"淡彩版"：整体向白色提亮，文字用深色；深色主题保持饱和大色块，文字用白色。
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val tintToWhite = if (isLight) 0.55f else 0f
-    val targetBase = remember(dominantColor, isLight) { lerp(vividOf(dominantColor, 0.80f), Color.White, tintToWhite) }
-    val blobA = remember(palette, dominantColor, isLight) { lerp(vividOf(palette?.primary ?: dominantColor, 0.85f), Color.White, tintToWhite * 0.6f) }
-    val blobB = remember(palette, dominantColor, isLight) { lerp(vividOf(palette?.secondary ?: dominantColor, 0.70f), Color.White, tintToWhite * 0.6f) }
+    // 保持饱和大色块，文字使用高对比度白色
+    val targetBase = remember(dominantColor) { vividOf(dominantColor, 0.80f) }
+    val blobA = remember(palette, dominantColor) { vividOf(palette?.primary ?: dominantColor, 0.85f) }
+    val blobB = remember(palette, dominantColor) { vividOf(palette?.secondary ?: dominantColor, 0.70f) }
     val light = remember(targetBase) { lerp(targetBase, Color.White, 0.28f) }
-    val targetDeep = remember(targetBase, isLight) { if (isLight) lerp(targetBase, Color.White, 0.30f) else lerp(targetBase, Color.Black, 0.55f) }
+    val targetDeep = remember(targetBase) { lerp(targetBase, Color.Black, 0.55f) }
     // 取色器给出了 8 色色板时，5 个色块直接用其中不同色相的颜色（色彩更丰富）；否则退回旧的 4 色
-    val targetBlobs = remember(palette, blobA, blobB, light, targetBase, isLight) {
+    val targetBlobs = remember(palette, blobA, blobB, light, targetBase) {
         val sw = palette?.swatches.orEmpty()
         if (sw.size >= 5) listOf(vividOf(sw[0], 0.85f), vividOf(sw[1], 0.78f), vividOf(sw[2], 0.80f), vividOf(sw[4], 0.72f), vividOf(sw[3], 0.90f))
-            .map { if (isLight) lerp(it, Color.White, 0.33f) else it }
         else listOf(blobA, blobB, light, targetBase, blobA)
     }
 
@@ -214,7 +210,7 @@ private fun AuroraWashBackground(palette: AlbumPalette?, dominantColor: Color, i
 
         // 四周压暗，让白色文字始终清晰
         drawRect(Brush.radialGradient(
-            listOf(Color.Transparent, if (isLight) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.36f)),
+            listOf(Color.Transparent, Color.Black.copy(alpha = 0.36f)),
             center = Offset(size.width / 2f, size.height / 2f),
             radius = size.maxDimension * 0.78f
         ))

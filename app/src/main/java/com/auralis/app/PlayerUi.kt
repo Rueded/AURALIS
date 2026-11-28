@@ -14,6 +14,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -72,65 +75,8 @@ fun Color.ensureReadableOnDark(minLightness: Float = 0.62f): Color {
     return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
 }
 
-/** 播放器进度条：粗轨道 + 拖拽时间气泡 */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun PremiumProgressSlider(
-    progress: Float,
-    isDragging: Boolean,
-    dragProgress: Float,
-    durationMs: Long,
-    accentColor: Color,
-    onDragStart: () -> Unit,
-    onDragChange: (Float) -> Unit,
-    onDragEnd: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val display = if (isDragging) dragProgress else progress
-    val primary = accentColor
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val bubbleX = (display * (maxWidth.value - 56f)).coerceAtLeast(0f).dp
-            if (isDragging && durationMs > 0) {
-                Surface(
-                    modifier = Modifier
-                        .offset(x = bubbleX)
-                        .padding(bottom = 4.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
-                    tonalElevation = 4.dp
-                ) {
-                    Text(
-                        formatTime((dragProgress * durationMs).toLong()),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = primary
-                    )
-                }
-            }
-        }
-        Slider(
-            value = display.coerceIn(0f, 1f),
-            onValueChange = {
-                onDragStart()
-                onDragChange(it)
-            },
-            onValueChangeFinished = { onDragEnd() },
-            modifier = Modifier.fillMaxWidth(),
-            colors = SliderDefaults.colors(
-                thumbColor = primary,
-                activeTrackColor = primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-            )
-        )
-    }
-}
-
 /**
  * 细线进度条：2dp 细轨道 + 小圆点，拖动时轨道和圆点略微变粗，并带时间气泡。
- * 和 [PremiumProgressSlider] 的回调约定完全一致，可以直接互换。
  */
 @Composable
 fun ThinProgressBar(
@@ -149,7 +95,7 @@ fun ThinProgressBar(
     val thickness by androidx.compose.animation.core.animateFloatAsState(if (isDragging) 4f else 2f, label = "thinTrack")
     val knob by androidx.compose.animation.core.animateFloatAsState(if (isDragging) 7f else 4f, label = "thinKnob")
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth().height(36.dp)) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().height(42.dp)) {
         if (isDragging && durationMs > 0) {
             Surface(
                 modifier = Modifier
@@ -391,13 +337,33 @@ fun TransportIconButton(
 
 /**
  * 首次打开全屏播放器时的操作说明：一张卡片把所有手势和没有文字的按钮讲清楚，只出现一次；
- * 设置里可以"重新显示操作说明"。画在播放器自己的窗口里（和其他面板一样不弹系统窗口）。
+ * 设置里可以"重新显示新手操作说明"。画在播放器自己的窗口里（和其他面板一样不弹系统窗口）。
  */
 @Composable
-fun PlayerTutorialCard(visible: Boolean, onDone: () -> Unit) {
-    InlineOverlayCard(visible = visible, onDismiss = onDone) {
-        Text(stringResource(R.string.tutorial_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
+fun PlayerTutorialCard(
+    visible: Boolean,
+    onDone: () -> Unit,
+    onSkip: (() -> Unit)? = null
+) {
+    InlineOverlayCard(visible = visible, onDismiss = onSkip ?: onDone) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stringResource(R.string.tutorial_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            if (onSkip != null) {
+                TextButton(onClick = onSkip) {
+                    Text(stringResource(R.string.tutorial_skip))
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         listOf(
             Icons.Filled.TouchApp to R.string.tutorial_cover,
             Icons.Filled.SwapHoriz to R.string.tutorial_swipe_pages,
@@ -423,6 +389,155 @@ fun PlayerTutorialCard(visible: Boolean, onDone: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         Button(onClick = onDone, modifier = Modifier.align(Alignment.End)) {
             Text(stringResource(R.string.tutorial_got_it))
+        }
+    }
+}
+
+/**
+ * 首次启动 App 时从主界面开始的新手引导浮层（两页概览主界面与核心音质特性），支持随时跳过。
+ */
+@Composable
+fun HomeTutorialOverlay(
+    visible: Boolean,
+    onSkip: () -> Unit,
+    onFinish: () -> Unit
+) {
+    InlineOverlayCard(visible = visible, onDismiss = onSkip) {
+        val pagerState = rememberPagerState(pageCount = { 2 })
+        val scope = rememberCoroutineScope()
+        val pages = listOf(
+            listOf(
+                Triple(Icons.Filled.ViewCarousel, R.string.tutorial_home_tab_title, R.string.tutorial_home_tab_desc),
+                Triple(Icons.Filled.MyLocation, R.string.tutorial_home_jump_title, R.string.tutorial_home_jump_desc),
+                Triple(Icons.Filled.ManageSearch, R.string.tutorial_home_search_title, R.string.tutorial_home_search_desc)
+            ),
+            listOf(
+                Triple(Icons.Filled.PlayCircle, R.string.tutorial_home_player_title, R.string.tutorial_home_player_desc),
+                Triple(Icons.Filled.HighQuality, R.string.tutorial_home_audio_title, R.string.tutorial_home_audio_desc),
+                Triple(Icons.Filled.CloudSync, R.string.tutorial_home_sync_title, R.string.tutorial_home_sync_desc)
+            )
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.tutorial_home_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    stringResource(R.string.tutorial_home_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            TextButton(onClick = onSkip) {
+                Text(stringResource(R.string.tutorial_skip))
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxWidth()
+        ) { pageIdx ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                pages[pageIdx].forEach { (icon, titleRes, descRes) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.primary.ensureReadableOnDark()
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                stringResource(titleRes),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                stringResource(descRes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                repeat(2) { idx ->
+                    val active = pagerState.currentPage == idx
+                    Box(
+                        modifier = Modifier
+                            .height(6.dp)
+                            .width(if (active) 18.dp else 6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary.ensureReadableOnDark()
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)
+                            )
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (pagerState.currentPage > 0) {
+                    TextButton(onClick = { scope.launch { pagerState.animateScrollToPage(0) } }) {
+                        Text(stringResource(R.string.tutorial_prev))
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (pagerState.currentPage < 1) {
+                            scope.launch { pagerState.animateScrollToPage(1) }
+                        } else {
+                            onFinish()
+                        }
+                    }
+                ) {
+                    Text(
+                        stringResource(
+                            if (pagerState.currentPage < 1) R.string.tutorial_next
+                            else R.string.tutorial_start
+                        )
+                    )
+                }
+            }
         }
     }
 }
@@ -1344,7 +1459,7 @@ fun CollapsibleToolsHost(
                 if (expanded) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowLeft,
                 contentDescription = null,
                 modifier = Modifier.size(28.dp),
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                tint = controlColors().content
             )
         }
     }

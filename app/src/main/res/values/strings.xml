@@ -238,10 +238,6 @@
     <string name="settings_section_appearance">外观</string>
     <string name="theme_color_label">主题配色</string>
     <string name="custom_hue_label">自定义色相</string>
-    <string name="dark_light_mode_label">深浅色模式</string>
-    <string name="follow_system">跟随系统</string>
-    <string name="dark_mode">深色</string>
-    <string name="light_mode">浅色</string>
     <string name="fullscreen_player_bg_label">全屏播放器背景</string>
     <string name="visualizer_sensitivity_label">律动灵敏度</string>
     <string name="settings_section_audio_quality">音频质量</string>
@@ -541,27 +537,37 @@
     <string name="play_some_songs_hint">播放一些歌曲后再来看看</string>
 
     <!-- 关于页 -->
-    <string name="about_tagline">本地无损音乐播放器</string>
-    <string name="easter_egg_music_fanatic">音乐发烧友彩蛋已解锁</string>
-    <string name="features_title">功能特性</string>
-    <string name="feature_hires_bitperfect">Hi-Res / DSD / Bit-perfect 播放</string>
-    <string name="feature_multi_source_lyrics">多源自动匹配歌词（网易云 / QQ / 酷狗）</string>
-    <string name="feature_dynamic_theme">专辑封面动态主题色</string>
+    <string name="about_tagline">本地高解析度无损音乐播放器</string>
+    <string name="about_version_badge">Version %1$s · Build %2$d</string>
+    <string name="about_chip_audio">Hi-Res · DSD</string>
+    <string name="about_chip_output">Offload · Bit-perfect</string>
+    <string name="about_chip_sync">Drive 云同步</string>
+    <string name="features_title">v%1$s 核心特性</string>
+    <string name="feature_hires_bitperfect">Hi-Res / DSD / 硬件卸载与源码直通</string>
+    <string name="feature_hires_bitperfect_desc">支持 FLAC、DSF/DFF (DoP/PCM)、Android 14+ USB DAC 源码直通及 DSP 硬件卸载</string>
+    <string name="feature_equalizer">10 段均衡器与专业音频处理</string>
+    <string name="feature_equalizer_desc">均衡器、低音与响度增强、ReplayGain 音量平衡、智能静音跳过与交叉淡入淡出</string>
+    <string name="feature_multi_source_lyrics">多源逐字歌词与桌面悬浮词</string>
+    <string name="feature_multi_source_lyrics_desc">自动匹配网易云 / QQ / 酷狗歌词，支持双语译文、逐字高亮、黑名单与桌面悬浮词</string>
+    <string name="feature_dynamic_theme">纯暗黑美学与动态光晕引擎</string>
+    <string name="feature_dynamic_theme_desc">专辑封面实时取色，配合 Cover Glow、流体与星尘律动背景</string>
+    <string name="feature_listening_stats">智能曲库与收听足迹</string>
+    <string name="feature_listening_stats_desc">多歌手智能拆分、文件夹白名单、年度/月度排行及多维度收听统计</string>
+    <string name="feature_wireless_transfer">Google Drive 云同步与附近快传</string>
+    <string name="feature_wireless_transfer_desc">收藏、歌单、历史、EQ 预设与外观偏好加密云同步，支持 Nearby 无网直传</string>
     <string name="feature_android_auto">Android Auto 驾驶模式</string>
-    <string name="feature_wireless_transfer">Auralis 设备间无线互传歌曲</string>
-    <string name="feature_equalizer">均衡器 / Bass Boost / 响度增强</string>
-    <string name="feature_listening_stats">收听足迹统计</string>
+    <string name="feature_android_auto_desc">原生车载媒体库浏览、队列切换与锁屏媒体控制</string>
     <string name="credits_title">制作人员</string>
     <string name="credit_design_integration_label">设计 &amp; 集成</string>
-    <string name="credit_ai_assist_label">AI 代码协助</string>
-    <string name="privacy_title">隐私</string>
-    <string name="privacy_body">Auralis 所有音乐文件、歌词、封面仍然存储于本地设备。联网功能用于获取歌词与封面元数据、局域网设备间的直连传输，以及（默认关闭、需要手动登录开启的）Google Drive 云备份——只备份收藏、播放记录、歌单、EQ 预设这些 App 内数据，存放在你自己 Google 账号下的私有空间（这个空间连你自己在 Drive 网页里都看不到，只有本 App 能访问）。其中网易云 cookie、局域网设备 IP 这类敏感信息，会先加密再上传，不会以明文形式出现在云端。</string>
+    <string name="credit_ai_assist_label">AI 协作开发</string>
+    <string name="privacy_title">隐私说明</string>
+    <string name="privacy_body">Auralis 所有音频文件、封面与歌词均默认保存在你的本地设备中。联网仅用于歌词/封面元数据匹配、Google Nearby 近场设备直连传输，以及可选开启的 Google Drive 云备份——备份包含收藏、播放记录、歌单、EQ 预设、歌词屏蔽清单与外观音效偏好，存放在你 Google 账号下的应用专属私有空间（网页端不可见，仅本应用可访问）；其中网易云 Cookie 等敏感凭据会在本地加密后再上传，绝不以明文留存云端。</string>
     <string name="nearby_transfer_device_info_title">附近传输 · 设备信息</string>
     <string name="device_nickname_label">设备昵称</string>
     <string name="action_save">保存</string>
     <string name="action_edit">编辑</string>
     <string name="device_id_label">设备 ID</string>
-    <string name="copyright_line">© 2026 白开水 · All Rights Reserved\nAI-assisted code integration by Claude</string>
+    <string name="copyright_line">© 2026 白开水 · All Rights Reserved\nEngineered with Claude &amp; Google Gemini</string>
 
     <!-- 均衡器 -->
     <string name="equalizer_bypassed_title">均衡器已旁路</string>
@@ -598,7 +604,7 @@
     <string name="drive_backup_failed">备份失败，请检查网络后重试</string>
     <string name="drive_no_backup_found">云端还没有找到备份文件</string>
     <string name="settings_section_backup">云备份</string>
-    <string name="drive_backup_subtitle">备份红心收藏、歌单、收听历史与均衡器预设，不含音乐文件本身</string>
+    <string name="drive_backup_subtitle">备份红心收藏、歌单、收听历史、EQ 预设、主题外观与应用偏好设置，不含音乐文件本身</string>
     <string name="action_sign_in_google">登录 Google 账号</string>
     <string name="signed_in_as">已登录：%1$s</string>
     <string name="action_sign_out">退出登录</string>
@@ -612,7 +618,7 @@
     <string name="confirm_restore_title">确定要从云端恢复吗？</string>
     <string name="confirm_restore_body">恢复只会新增和更新数据，不会删除你现在已有的收藏、歌单或历史记录。</string>
     <string name="auto_backup_toggle_title">自动备份</string>
-    <string name="auto_backup_toggle_subtitle">收藏、歌单、网易云 Cookie 等有变动时，几分钟内自动备份一次</string>
+    <string name="auto_backup_toggle_subtitle">收藏、歌单、偏好设置、网易云 Cookie 等有变动时，几分钟内自动备份一次</string>
 
     <!-- 桌面小组件 -->
     <string name="widget_display_name">Auralis 播放控制</string>
@@ -630,9 +636,6 @@
     <string name="smart_cut_min_silence_label">最短静音时长</string>
     <string name="rhythm_bar_title">律动条</string>
     <string name="rhythm_bar_subtitle">实时频谱直接长在进度条上，两层（灰色峰值 + 亮色实时），灵敏度跟随上面的"音频响应灵敏度"</string>
-    <string name="progress_style_label">进度条样式</string>
-    <string name="progress_style_classic">经典</string>
-    <string name="progress_style_thin">细线</string>
     <string name="tablet_side_panel_label">平板侧栏（无歌词时）</string>
     <string name="tablet_panel_minimal">极简</string>
     <string name="tablet_panel_queue">队列</string>
@@ -684,8 +687,58 @@
     <string name="tutorial_close">点左上角的箭头，或在顶栏上向下滑动关闭，封面会飞回迷你播放器。</string>
     <string name="tutorial_long_press">没有文字的按钮：长按可以看到它的功能说明。</string>
     <string name="tutorial_got_it">知道了</string>
-    <string name="tutorial_reset">重新显示全屏播放器操作说明</string>
-    <string name="tutorial_reset_done">下次打开全屏播放器时会显示</string>
+    <string name="tutorial_skip">跳过</string>
+    <string name="tutorial_prev">上一步</string>
+    <string name="tutorial_next">下一步</string>
+    <string name="tutorial_start">开始使用</string>
+    <string name="tutorial_home_title">欢迎使用 Auralis</string>
+    <string name="tutorial_home_subtitle">从主界面快速了解核心功能，可随时跳过</string>
+    <string name="tutorial_home_tab_title">曲库浏览与智能排序</string>
+    <string name="tutorial_home_tab_desc">顶部胶囊可切换歌曲、收藏、专辑、歌手、歌单与收听足迹；右上角排序键会按当前页面切换选项。</string>
+    <string name="tutorial_home_jump_title">快捷定位与下拉重扫</string>
+    <string name="tutorial_home_jump_desc">点击已高亮的「全部歌曲」可定位到正在播放的歌曲，双击回到顶部；向下拉列表可重新扫描本地曲库。</string>
+    <string name="tutorial_home_search_title">音质搜索与曲库设置</string>
+    <string name="tutorial_home_search_desc">搜索框支持直接搜 hi-res、24-bit、dsd、flac 等规格；多歌手拆分与扫描白名单可在设置中调整。</string>
+    <string name="tutorial_home_player_title">全屏播放器与封面光晕</string>
+    <string name="tutorial_home_player_desc">点击底部迷你播放条展开全屏播放器，进入后会附带简洁手势说明，也可随时跳过。</string>
+    <string name="tutorial_home_audio_title">Hi-Res 音质、歌词与足迹</string>
+    <string name="tutorial_home_audio_desc">支持 USB 源码直通 / 硬件卸载、10 段 EQ、多源逐字歌词；桌面悬浮词默认关闭，可在设置中开启。</string>
+    <string name="tutorial_home_sync_title">Google Drive 云同步与互传</string>
+    <string name="tutorial_home_sync_desc">收藏、歌单、历史、EQ 预设与外观偏好可加密备份至云端，也支持 Nearby 近场设备直传。</string>
+    <string name="tutorial_reset">重新显示新手操作说明</string>
+    <string name="tutorial_reset_done">回到主界面后将重新显示</string>
+
+    <!-- 分享卡片工作室 -->
+    <string name="share_card_sheet_title">分享音乐卡片</string>
+    <string name="share_mode_cover">封面海报</string>
+    <string name="share_mode_lyrics">歌词金句</string>
+    <string name="share_bg_glow">封面流光</string>
+    <string name="share_bg_obsidian">黑曜石</string>
+    <string name="share_toggle_spec">音质徽章</string>
+    <string name="share_toggle_translation">双语译文</string>
+    <string name="share_lyric_font_size">歌词字号</string>
+    <string name="share_pick_lyrics_hint">点击勾选要印在卡片上的歌词（最多 4 句）</string>
+    <string name="share_action_copy">复制信息</string>
+    <string name="share_action_image">分享卡片</string>
+    <string name="share_copied_toast">已复制歌曲信息到剪贴板</string>
+    <string name="share_generate_failed">生成分享卡片失败，请重试</string>
+
+    <!-- 个人声学档案彩蛋卡 -->
+    <string name="acoustic_archive_badge">AURALIS · 个人声学档案</string>
+    <string name="acoustic_archive_subtitle">致每一位认真听歌的发烧友</string>
+    <string name="acoustic_metric_hours">累计聆听</string>
+    <string name="acoustic_metric_plays">总播放次数</string>
+    <string name="acoustic_metric_hires">Hi-Res / DSD 占比</string>
+    <string name="acoustic_metric_chain">当前音频链路</string>
+    <string name="acoustic_hours_fmt">%.1f 小时</string>
+    <string name="acoustic_mins_fmt">%d 分钟</string>
+    <string name="acoustic_plays_fmt">%d 次</string>
+    <string name="acoustic_signature_track">本命循环单曲</string>
+    <string name="acoustic_signature_plays">累计播放 %1$d 次</string>
+    <string name="acoustic_no_signature">曲库正在等待你按下第一次播放</string>
+    <string name="acoustic_chain_standby">待命 · 播放任意曲目可检出实时链路</string>
+    <string name="acoustic_tribute_note">原汁原味的数据流、准确的时间轴与安静的暗色界面，始终为音乐本身让路。</string>
+    <string name="acoustic_archive_close">收起档案</string>
     <string name="keep_screen_on">屏幕常亮</string>
     <string name="play_mode_sequence">顺序播放</string>
     <string name="play_mode_repeat_all">列表循环</string>
@@ -718,7 +771,16 @@
     <string name="audio_diag_sink">当前 AudioSink：%1$s / %2$s</string>
     <string name="audio_diag_offload_hw">Offload 硬件状态：已由 DSP 芯片接管硬解</string>
     <string name="audio_diag_offload_fallback">Offload 硬件状态：开关已开（当前曲目为软解/无损格式，MP3/AAC 会自动硬解）</string>
+    <string name="audio_diag_offload_route_unsupported">Offload 硬件状态：开关已开（当前输出设备或文件格式不支持 DSP 硬解，已回退软解）</string>
     <string name="audio_diag_offload_off">Offload 硬件状态：未启用</string>
+    <string name="sort_by_song_count">按歌曲数</string>
+    <string name="sort_by_album_count">按专辑数</string>
+    <string name="history_unique_tracks">听过曲目</string>
+    <string name="history_tracks_unit">%1$d 首</string>
+    <string name="history_period_all_year">%1$s 全年</string>
+    <string name="history_period_month">%1$s 年 %2$d 月</string>
+    <string name="history_day_tooltip">%1$d月%2$d日 · %3$d 次</string>
+    <string name="history_tap_bar_hint">点击柱状条可切换月份或查看单日次数</string>
     <string name="audio_diag_dac_ok">USB DAC 直通：已接入且支持 Bit-Perfect 独占（%1$s）</string>
     <string name="audio_diag_dac_no_bp">USB 设备已接入，但该耳机/系统 HAL 未开放 Bit-Perfect 独占端点（正常现象，将走标准高质量 USB 输出）</string>
     <string name="audio_diag_dac_wait">USB DAC 直通：本机支持 Android 14+ Bit-Perfect API（未检测到 USB DAC，接入即自动启用）</string>
@@ -729,4 +791,7 @@
     <string name="action_import_audio_file">手动导入音频 / DSD 文件</string>
     <string name="import_audio_file_subtitle">无需全部文件权限，从系统文件选择器导入 .dsf / .dff / 无损曲目</string>
     <string name="external_open_failed">无法读取该外部音频文件</string>
+    <string name="split_multi_artists_title">智能拆分多歌手（聚合列表）</string>
+    <string name="split_multi_artists_subtitle">将合唱曲按逗号、斜杠、feat. 拆入对应歌手名下（保留内置组合白名单）</string>
+    <string name="choose_artist_title">选择要查看的歌手</string>
 </resources>

@@ -37,7 +37,6 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -113,7 +112,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import kotlinx.coroutines.isActive // 确保引入了 isActive
-import androidx.compose.ui.graphics.luminance
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -280,6 +278,7 @@ fun FullScreenPlayer(
         var coverForceNetwork by remember { mutableStateOf(false) }
         var showShareToNearbySheet by remember { mutableStateOf(false) }
         var showListenTogetherPicker by remember { mutableStateOf(false) }
+        var showShareCardSheet by remember { mutableStateOf(false) }
 
         LaunchedEffect(audioPath) {
             songDetailsInfo = null
@@ -314,6 +313,21 @@ fun FullScreenPlayer(
         var showQualitySheet by remember { mutableStateOf(false) }
         var showSpeedSheet by remember { mutableStateOf(false) }
         var showSleepTimerSheet by remember { mutableStateOf(false) }
+        var showArtistPickerSheet by remember { mutableStateOf(false) }
+        var artistPickerChoices by remember { mutableStateOf<List<String>>(emptyList()) }
+        val handleArtistTap: (String) -> Unit = { rawArtist ->
+            if (prefs.getBoolean("split_multi_artists", true)) {
+                val split = ArtistSplitter.split(rawArtist)
+                if (split.size > 1) {
+                    artistPickerChoices = split
+                    showArtistPickerSheet = true
+                } else {
+                    onArtistClick(split.firstOrNull() ?: rawArtist)
+                }
+            } else {
+                onArtistClick(rawArtist)
+            }
+        }
         var moreToolsExpanded by remember { mutableStateOf(false) }
         var queueOpen by remember { mutableStateOf(false) }
         var lyricsLoading by remember { mutableStateOf(true) }
@@ -1059,7 +1073,6 @@ fun FullScreenPlayer(
 
         val tabletSidePanel = rememberPrefString(prefs, "tablet_side_panel", "minimal")
         val rhythmBarEnabled = rememberPrefBoolean(prefs, "rhythm_bar_enabled", true)
-        val progressStyle = rememberPrefString(prefs, "progress_style", "classic")
 
         // 播放队列（不再是弹窗）：可内嵌到歌词区 / 封面区 / 平板侧栏，支持滚动、长按拖动排序、点击跳转、一键定位与移出队列
         @Composable
@@ -1460,22 +1473,7 @@ fun FullScreenPlayer(
                 isLyricsPausedForInteraction = false
             }
             Column(modifier = Modifier.fillMaxWidth()) {
-                if (rhythmBarEnabled && progressStyle != "thin") {
-                    // 经典进度条 + 律动柱：柱子压在真正的 Slider 轨道上沿（无缝隙）
-                    RhythmClassicSlider(
-                        isPlaying = isPlaying,
-                        accentColor = accentColor,
-                        progress = actualProgress,
-                        isDragging = isDraggingSlider,
-                        dragProgress = sliderProgress,
-                        durationMs = duration,
-                        onDragStart = startDrag,
-                        onDragChange = changeDrag,
-                        onDragEnd = endDrag,
-                        barAreaHeight = if (compact) 24.dp else if (isLandscapeLayout) 34.dp else 46.dp
-                    )
-                } else if (rhythmBarEnabled) {
-                    // 细线进度条 + 律动柱
+                if (rhythmBarEnabled) {
                     RhythmProgressBar(
                         isPlaying = isPlaying,
                         accentColor = accentColor.ensureReadableOnDark(),
@@ -1483,30 +1481,18 @@ fun FullScreenPlayer(
                         isDragging = isDraggingSlider,
                         dragProgress = sliderProgress,
                         durationMs = duration,
-                        trackStyle = progressStyle,
                         onDragStart = startDrag,
                         onDragChange = changeDrag,
                         onDragEnd = endDrag,
                         barAreaHeight = if (compact) 24.dp else if (isLandscapeLayout) 34.dp else 46.dp
                     )
-                } else if (progressStyle == "thin") {
+                } else {
                     ThinProgressBar(
                         progress = actualProgress,
                         isDragging = isDraggingSlider,
                         dragProgress = sliderProgress,
                         durationMs = duration,
                         accentColor = accentColor.ensureReadableOnDark(),
-                        onDragStart = startDrag,
-                        onDragChange = changeDrag,
-                        onDragEnd = endDrag
-                    )
-                } else {
-                    PremiumProgressSlider(
-                        progress = actualProgress,
-                        isDragging = isDraggingSlider,
-                        dragProgress = sliderProgress,
-                        durationMs = duration,
-                        accentColor = accentColor,
                         onDragStart = startDrag,
                         onDragChange = changeDrag,
                         onDragEnd = endDrag
@@ -1648,9 +1634,38 @@ fun FullScreenPlayer(
 
         @Composable
         fun LyricImportButton() {
+            val iconTint = controlColors().content
             TipIconButton(description = stringResource(R.string.action_import_lrc), onClick = { lrcPickerInPlayer.launch("*/*") }) {
-                Icon(Icons.Filled.FileOpen, contentDescription = stringResource(R.string.action_import_lrc), tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Filled.FileOpen, contentDescription = stringResource(R.string.action_import_lrc), tint = iconTint)
             }
+        }
+
+        @Composable
+        fun TopBarToolsItems() {
+            val iconTint = controlColors().content
+            if (lrcLines.isEmpty()) {
+                TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }) {
+                    Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = iconTint)
+                }
+                LyricImportButton()
+            } else {
+                LyricSettingsButton()
+            }
+            Spacer(Modifier.width(8.dp))
+
+            KeepScreenOnToggle(isKeepScreenOn) { isKeepScreenOn = !isKeepScreenOn }
+
+            TipIconButton(description = stringResource(R.string.action_select_cover), onClick = { showCoverSelectorDialog = true }) {
+                Icon(Icons.Filled.Image, stringResource(R.string.action_select_cover), tint = iconTint)
+            }
+            TipIconButton(description = stringResource(R.string.action_share_song), onClick = {
+                showShareCardSheet = true
+            }) {
+                Icon(Icons.Filled.Share, stringResource(R.string.action_share_song), tint = iconTint)
+            }
+            TipIconButton(description = stringResource(R.string.song_details_title), onClick = {
+                showInfoDialog = true
+            }) { Icon(Icons.Filled.MoreVert, "Info", tint = iconTint) }
         }
 
         // 歌词时间偏移：每次 ±0.5s，按歌曲单独保存；点中间的数字清零
@@ -1775,12 +1790,15 @@ fun FullScreenPlayer(
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
 
         val hasInlineCard = showTutorial || showLyricSettings || showQualitySheet ||
-            showSpeedSheet || showSleepTimerSheet || showListenTogetherPicker || showShareToNearbySheet
+            showSpeedSheet || showSleepTimerSheet || showListenTogetherPicker ||
+            showShareToNearbySheet || showArtistPickerSheet || showShareCardSheet
         val anyInlineOverlayOpen = hasInlineCard || showEqDialog || showInfoDialog ||
             showDeleteLyricsConfirm || showLyricsSelectorDialog || showCoverSelectorDialog
         androidx.activity.compose.BackHandler(enabled = hasInlineCard) {
             when {
                 showTutorial -> { showTutorial = false; prefs.edit().putBoolean("player_tutorial_seen_v1", true).apply() }
+                showShareCardSheet -> showShareCardSheet = false
+                showArtistPickerSheet -> showArtistPickerSheet = false
                 showSpeedSheet -> showSpeedSheet = false
                 showSleepTimerSheet -> showSleepTimerSheet = false
                 showListenTogetherPicker -> showListenTogetherPicker = false
@@ -1802,8 +1820,7 @@ fun FullScreenPlayer(
         val dismissOffsetY = remember { Animatable(0f) }
 
         // 控件风格 / 封面款式 / 黑胶搓盘进度 / "背景是否是饱和深色大色块" 通过 CompositionLocal 传给下面所有控件
-        val lightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
-        val vividBg = bgModePref == BackgroundMode.AURORA && !lightTheme
+        val vividBg = bgModePref == BackgroundMode.AURORA
         val controlStylePref = controlStyleFromKey(rememberPrefString(prefs, "control_style", "glass"))
         val coverStylePref = coverStyleFromKey(rememberPrefString(prefs, "cover_style", "card"))
         CompositionLocalProvider(
@@ -2043,7 +2060,8 @@ fun FullScreenPlayer(
                             Icon(
                                 Icons.Filled.KeyboardArrowDown,
                                 "Back",
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(32.dp),
+                                tint = controlColors().content
                             )
                         }
                         CollapsibleToolsHost(
@@ -2052,35 +2070,7 @@ fun FullScreenPlayer(
                             onInteraction = { toolsInteractionTick++ },
                             onHoldingChange = { toolsHolding = it }
                         ) {
-                            // 歌词相关的所有操作（字号、时间偏移、译文 / 逐字开关、搜索、导入、删除）合并成一个"歌词设置"入口
-                            if (lrcLines.isEmpty()) {
-                                TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }) {
-                                    Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = MaterialTheme.colorScheme.primary)
-                                }
-                                LyricImportButton()
-                            } else {
-                                LyricSettingsButton()
-                            }
-                            Spacer(Modifier.width(8.dp))
-
-                            KeepScreenOnToggle(isKeepScreenOn) { isKeepScreenOn = !isKeepScreenOn }
-
-                            TipIconButton(description = stringResource(R.string.action_select_cover), onClick = { showCoverSelectorDialog = true }) {
-                                Icon(Icons.Filled.Image, stringResource(R.string.action_select_cover), tint = MaterialTheme.colorScheme.primary)
-                            }
-                            TipIconButton(description = stringResource(R.string.action_share_song), onClick = {
-                                val shareText = context.getString(R.string.share_song_text, title, artist)
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, shareText)
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, context.getString(R.string.action_share_song)))
-                            }) {
-                                Icon(Icons.Filled.Share, stringResource(R.string.action_share_song), tint = MaterialTheme.colorScheme.primary)
-                            }
-                            TipIconButton(description = stringResource(R.string.song_details_title), onClick = {
-                                showInfoDialog = true
-                            }) { Icon(Icons.Filled.MoreVert, "Info") }
+                            TopBarToolsItems()
                         }
                     }
 
@@ -2174,7 +2164,7 @@ fun FullScreenPlayer(
                                             title = title,
                                             artist = artist,
                                             spec = spec,
-                                            onArtistClick = onArtistClick,
+                                            onArtistClick = handleArtistTap,
                                             onSpecClick = { showQualitySheet = true },
                                             compact = true,
                                             alignStart = true,
@@ -2274,7 +2264,7 @@ fun FullScreenPlayer(
                                     title = title,
                                     artist = artist,
                                     spec = spec,
-                                    onArtistClick = onArtistClick,
+                                    onArtistClick = handleArtistTap,
                                     onSpecClick = { showQualitySheet = true },
                                     compact = true,
                                     modifier = Modifier.fillMaxWidth()
@@ -2321,7 +2311,7 @@ fun FullScreenPlayer(
                                         title = title,
                                         artist = artist,
                                         spec = spec,
-                                        onArtistClick = onArtistClick,
+                                        onArtistClick = handleArtistTap,
                                         onSpecClick = { showQualitySheet = true },
                                         compact = true,
                                         modifier = Modifier.fillMaxWidth()
@@ -2410,7 +2400,8 @@ fun FullScreenPlayer(
                             Icon(
                                 Icons.Filled.KeyboardArrowDown,
                                 "Back",
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(32.dp),
+                                tint = controlColors().content
                             )
                         }
                         CollapsibleToolsHost(
@@ -2419,35 +2410,7 @@ fun FullScreenPlayer(
                             onInteraction = { toolsInteractionTick++ },
                             onHoldingChange = { toolsHolding = it }
                         ) {
-                            if (lrcLines.isEmpty()) {
-                                // 没有歌词时，搜索 / 导入歌词的入口放在这里
-                                TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }) {
-                                    Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = MaterialTheme.colorScheme.primary)
-                                }
-                                LyricImportButton()
-                            } else {
-                                LyricSettingsButton()
-                            }
-
-                            KeepScreenOnToggle(isKeepScreenOn) { isKeepScreenOn = !isKeepScreenOn }
-
-                            Spacer(Modifier.width(8.dp))
-                            TipIconButton(description = stringResource(R.string.action_select_cover), onClick = { showCoverSelectorDialog = true }) {
-                                Icon(Icons.Filled.Image, stringResource(R.string.action_select_cover), tint = MaterialTheme.colorScheme.primary)
-                            }
-                            TipIconButton(description = stringResource(R.string.action_share_song), onClick = {
-                                val shareText = context.getString(R.string.share_song_text, title, artist)
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, shareText)
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, context.getString(R.string.action_share_song)))
-                            }) {
-                                Icon(Icons.Filled.Share, stringResource(R.string.action_share_song), tint = MaterialTheme.colorScheme.primary)
-                            }
-                            TipIconButton(description = stringResource(R.string.song_details_title), onClick = {
-                                showInfoDialog = true
-                            }) { Icon(Icons.Filled.MoreVert, "Info") }
+                            TopBarToolsItems()
                         }
                     }
 
@@ -2556,7 +2519,7 @@ fun FullScreenPlayer(
                                 title = title,
                                 artist = artist,
                                 spec = spec,
-                                onArtistClick = onArtistClick,
+                                onArtistClick = handleArtistTap,
                                 onSpecClick = { showQualitySheet = true },
                                 modifier = pageSwipe
                             )
@@ -2630,10 +2593,34 @@ fun FullScreenPlayer(
         }
         } // blur backdrop Box
 
-        PlayerTutorialCard(visible = showTutorial, onDone = {
-            showTutorial = false
-            prefs.edit().putBoolean("player_tutorial_seen_v1", true).apply()
-        })
+        PlayerTutorialCard(
+            visible = showTutorial,
+            onDone = {
+                showTutorial = false
+                prefs.edit().putBoolean("player_tutorial_seen_v1", true).apply()
+            },
+            onSkip = {
+                showTutorial = false
+                prefs.edit()
+                    .putBoolean("player_tutorial_seen_v1", true)
+                    .putBoolean("home_tutorial_seen_v1", true)
+                    .apply()
+            }
+        )
+
+        InlineOverlayCard(visible = showShareCardSheet, onDismiss = { showShareCardSheet = false }) {
+            ShareCardSheetContent(
+                audioPath = audioPath,
+                title = title,
+                artist = artist,
+                album = songDetailsInfo?.album.orEmpty(),
+                spec = spec,
+                lrcLines = lrcLines,
+                currentLyricIndex = currentLyricIndex,
+                albumPalette = albumPalette,
+                onClose = { showShareCardSheet = false }
+            )
+        }
 
         // 倍速调节（与玻璃胶囊统一材质的底部磨砂玻璃卡片）
         InlineOverlayCard(visible = showSpeedSheet, onDismiss = { showSpeedSheet = false }) {
@@ -2772,6 +2759,46 @@ fun FullScreenPlayer(
                 note = chipNote,
                 onDismiss = { sourceChipVisible = false }
             )
+        }
+
+        InlineOverlayCard(visible = showArtistPickerSheet, onDismiss = { showArtistPickerSheet = false }) {
+            Text(
+                stringResource(R.string.choose_artist_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(10.dp))
+            artistPickerChoices.forEach { chosen ->
+                Surface(
+                    onClick = {
+                        showArtistPickerSheet = false
+                        onArtistClick(chosen)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.Person,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            chosen,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
 
         // 音质详情 + 硬件直通信号链路：画在播放器自己的磨砂玻璃窗口里
@@ -4535,8 +4562,8 @@ data class SongDetailsInfo(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun KeepScreenOnToggle(isOn: Boolean, onToggle: () -> Unit) {
-    val color = if (isOn) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+    val baseColor = controlColors().content
+    val color = if (isOn) baseColor else baseColor.copy(alpha = 0.42f)
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
         tooltip = { PlainTooltip { Text(stringResource(R.string.keep_screen_on)) } },

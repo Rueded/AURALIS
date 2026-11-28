@@ -34,7 +34,6 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -194,6 +193,12 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
     var sortType by remember { mutableStateOf(prefs.getString("sort_type", "Name") ?: "Name") }
     var isAscending by remember { mutableStateOf(prefs.getBoolean("is_ascending", true)) }
+    var albumSortType by remember { mutableStateOf(prefs.getString("album_sort_type", "Name") ?: "Name") }
+    var albumSortAsc by remember { mutableStateOf(prefs.getBoolean("album_sort_asc", true)) }
+    var artistSortType by remember { mutableStateOf(prefs.getString("artist_sort_type", "Name") ?: "Name") }
+    var artistSortAsc by remember { mutableStateOf(prefs.getBoolean("artist_sort_asc", true)) }
+    var playlistSortType by remember { mutableStateOf(prefs.getString("playlist_sort_type", "Date") ?: "Date") }
+    var playlistSortAsc by remember { mutableStateOf(prefs.getBoolean("playlist_sort_asc", false)) }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     var sleepTimerSeconds by remember { mutableLongStateOf(0L) }
@@ -289,6 +294,13 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showNearbyScreen by remember { mutableStateOf(false) }
     var showAboutScreen  by remember { mutableStateOf(false) }
+    var showHomeTutorial by remember { mutableStateOf(false) }
+    LaunchedEffect(showSettingsScreen) {
+        if (!showSettingsScreen && !prefs.getBoolean("home_tutorial_seen_v1", false)) {
+            delay(500)
+            showHomeTutorial = true
+        }
+    }
     var showSelectionDialog by remember { mutableStateOf(false) }
     var showDownloadingDialog by remember { mutableStateOf(false) }
     var missingSongsList by remember { mutableStateOf<List<SyncItem>>(emptyList()) }
@@ -831,6 +843,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     dao.incrementPlayCount(currentAudioPath, System.currentTimeMillis())
                     // 新增历史记录写入，记录下精确听歌时间，方便以后做年度报表
                     dao.insertHistory(PlayHistory(songPath = currentAudioPath, timestamp = System.currentTimeMillis(), durationListened = 30000L))
+                    invalidateHistoryCache()
                     isCurrentSongCounted = true
                     break
                 }
@@ -873,7 +886,10 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     val albumPalette by PlayerStateHolder.albumPalette.collectAsState()
     val miniCover by PlayerStateHolder.coverBitmap.collectAsState()
     val dialogGlassFill = rememberGlassSurfaceStyle(strong = true).fill
-    val hasRootDialog = !showFullScreenPlayer && GlassBackdropTracker.activeDialogCount.intValue > 0
+    val homeTutorialVisible = showHomeTutorial && !showFullScreenPlayer &&
+        !showSettingsScreen && !showNearbyScreen && !showAboutScreen
+    val hasRootDialog = !showFullScreenPlayer &&
+        (GlassBackdropTracker.activeDialogCount.intValue > 0 || homeTutorialVisible)
     val dialogBlurRadius by animateFloatAsState(
         targetValue = if (hasRootDialog) 26f else 0f,
         animationSpec = tween(240, easing = FastOutSlowInEasing),
@@ -916,7 +932,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                         var lyricsOverlayDismissedFor by remember { mutableStateOf("") }
                         // 首次进来把 SharedPreferences 里存的值同步进全局 StateFlow（只做一次）
                         LaunchedEffect(Unit) {
-                            PlayerStateHolder.setLyricsOverlayEnabled(prefs.getBoolean("lyrics_overlay_enabled", true))
+                            PlayerStateHolder.setLyricsOverlayEnabled(prefs.getBoolean("lyrics_overlay_enabled", false))
                         }
                         val lyricsOverlayEnabled by PlayerStateHolder.lyricsOverlayEnabled.collectAsState()
                         val showOverlay = lyricsOverlayEnabled &&
@@ -1012,15 +1028,62 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     )
                 }
 
+                val songSortOptions = listOf(
+                    "Name" to stringResource(R.string.sort_by_name),
+                    "Date" to stringResource(R.string.sort_by_date),
+                    "Size" to stringResource(R.string.sort_by_size)
+                )
+                val albumSortOptions = listOf(
+                    "Name" to stringResource(R.string.sort_by_album),
+                    "Artist" to stringResource(R.string.sort_by_artist),
+                    "Count" to stringResource(R.string.sort_by_song_count),
+                    "Date" to stringResource(R.string.sort_by_date)
+                )
+                val artistSortOptions = listOf(
+                    "Name" to stringResource(R.string.sort_by_artist),
+                    "Count" to stringResource(R.string.sort_by_song_count),
+                    "Albums" to stringResource(R.string.sort_by_album_count)
+                )
+                val playlistSortOptions = listOf(
+                    "Name" to stringResource(R.string.sort_by_name),
+                    "Date" to stringResource(R.string.sort_by_date)
+                )
+                val activePage = pagerState.targetPage
+                val showHeaderSort = activePage in listOf(0, 1, 3, 4, 5) &&
+                    selectedAlbumName == null && selectedArtistName == null && selectedPlaylist == null
+                val (activeSortType, activeSortAsc, activeSortOptions) = when (activePage) {
+                    3 -> Triple(albumSortType, albumSortAsc, albumSortOptions)
+                    4 -> Triple(artistSortType, artistSortAsc, artistSortOptions)
+                    5 -> Triple(playlistSortType, playlistSortAsc, playlistSortOptions)
+                    else -> Triple(sortType, isAscending, songSortOptions)
+                }
                 HomeHeader(
                     totalSongs    = allSongs.size,
                     searchQuery   = searchQuery,
                     onSearchChange = { searchQuery = it },
-                    sortType      = sortType,
-                    isAscending   = isAscending,
+                    sortType      = activeSortType,
+                    isAscending   = activeSortAsc,
+                    sortOptions   = activeSortOptions,
+                    showSortButton = showHeaderSort,
                     onSortChange  = { type, asc ->
-                        sortType = type; isAscending = asc
-                        prefs.edit().putString("sort_type", type).putBoolean("is_ascending", asc).apply()
+                        when (activePage) {
+                            3 -> {
+                                albumSortType = type; albumSortAsc = asc
+                                prefs.edit().putString("album_sort_type", type).putBoolean("album_sort_asc", asc).apply()
+                            }
+                            4 -> {
+                                artistSortType = type; artistSortAsc = asc
+                                prefs.edit().putString("artist_sort_type", type).putBoolean("artist_sort_asc", asc).apply()
+                            }
+                            5 -> {
+                                playlistSortType = type; playlistSortAsc = asc
+                                prefs.edit().putString("playlist_sort_type", type).putBoolean("playlist_sort_asc", asc).apply()
+                            }
+                            else -> {
+                                sortType = type; isAscending = asc
+                                prefs.edit().putString("sort_type", type).putBoolean("is_ascending", asc).apply()
+                            }
+                        }
                     },
                     onSettingsClick = { showSettingsScreen = true },
                     onSyncClick = {
@@ -1284,11 +1347,17 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
                             3 -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
-                                val albumGroups = remember(allSongs, lowerQuery) {
-                                    allSongs.groupBy { it.album }
+                                val albumGroups = remember(allSongs, lowerQuery, albumSortType, albumSortAsc) {
+                                    val base = allSongs.groupBy { it.album }
                                         .toList()
                                         .filter { it.first.lowercase().contains(lowerQuery) || it.second.any { s -> s.artist.lowercase().contains(lowerQuery) } }
-                                        .sortedBy { it.first }
+                                    val sorted = when (albumSortType) {
+                                        "Artist" -> base.sortedBy { it.second.firstOrNull()?.artist?.lowercase().orEmpty() }
+                                        "Count" -> base.sortedBy { it.second.size }
+                                        "Date" -> base.sortedBy { pair -> pair.second.maxOfOrNull { it.dateModified } ?: 0L }
+                                        else -> base.sortedBy { it.first.lowercase() }
+                                    }
+                                    if (albumSortAsc) sorted else sorted.reversed()
                                 }
                                 val activeAlbumSongs = remember(allSongs, selectedAlbumName) {
                                     selectedAlbumName?.let { name -> allSongs.filter { it.album == name } } ?: emptyList()
@@ -1376,14 +1445,50 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
                             4 -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
-                                val artistGroups = remember(allSongs, lowerQuery) {
-                                    allSongs.groupBy { it.artist }
-                                        .toList()
+                                val splitMultiArtists = rememberPrefBoolean(prefs, "split_multi_artists", true)
+                                val artistGroups = remember(allSongs, lowerQuery, artistSortType, artistSortAsc, splitMultiArtists) {
+                                    val buckets = LinkedHashMap<String, Pair<String, LinkedHashSet<Song>>>()
+                                    allSongs.forEach { song ->
+                                        val names = if (splitMultiArtists) ArtistSplitter.split(song.artist) else listOf(song.artist)
+                                        names.forEach { name ->
+                                            val cleanName = name.ifBlank { song.artist }
+                                            val key = cleanName.lowercase()
+                                            val existing = buckets[key]
+                                            if (existing == null) {
+                                                buckets[key] = cleanName to LinkedHashSet<Song>().apply { add(song) }
+                                            } else {
+                                                // 若新名字包含大写而旧名字全小写，优先采用带大写规范拼写
+                                                val preferred = if (existing.first == existing.first.lowercase() && cleanName != cleanName.lowercase()) {
+                                                    cleanName
+                                                } else existing.first
+                                                if (preferred !== existing.first) {
+                                                    buckets[key] = preferred to existing.second.apply { add(song) }
+                                                } else {
+                                                    existing.second.add(song)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    val base = buckets.values
+                                        .map { it.first to it.second.toList() }
                                         .filter { it.first.lowercase().contains(lowerQuery) }
-                                        .sortedBy { it.first }
+                                    val sorted = when (artistSortType) {
+                                        "Count" -> base.sortedBy { it.second.size }
+                                        "Albums" -> base.sortedBy { pair -> pair.second.map { it.album }.distinct().size }
+                                        else -> base.sortedBy { it.first.lowercase() }
+                                    }
+                                    if (artistSortAsc) sorted else sorted.reversed()
                                 }
-                                val activeArtistSongs = remember(allSongs, selectedArtistName) {
-                                    selectedArtistName?.let { name -> allSongs.filter { it.artist == name } } ?: emptyList()
+                                val activeArtistSongs = remember(allSongs, selectedArtistName, splitMultiArtists) {
+                                    val target = selectedArtistName ?: return@remember emptyList()
+                                    if (!splitMultiArtists) {
+                                        allSongs.filter { it.artist == target }
+                                    } else {
+                                        val targetKey = target.lowercase()
+                                        allSongs.filter { song ->
+                                            ArtistSplitter.split(song.artist).any { it.lowercase() == targetKey }
+                                        }
+                                    }
                                 }
                                 LaunchedEffect(selectedArtistName, activeArtistSongs) {
                                     if (selectedArtistName != null && activeArtistSongs.isEmpty()) {
@@ -1482,9 +1587,14 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             }
                                         } else {
                                             val lowerQuery = searchQuery.lowercase().trim()
-                                            val filteredPlaylists = remember(allPlaylists, lowerQuery) {
-                                                if (lowerQuery.isEmpty()) allPlaylists
+                                            val filteredPlaylists = remember(allPlaylists, lowerQuery, playlistSortType, playlistSortAsc) {
+                                                val base = if (lowerQuery.isEmpty()) allPlaylists
                                                 else allPlaylists.filter { it.name.lowercase().contains(lowerQuery) }
+                                                val sorted = when (playlistSortType) {
+                                                    "Name" -> base.sortedBy { it.name.lowercase() }
+                                                    else -> base.sortedBy { it.createdAt }
+                                                }
+                                                if (playlistSortAsc) sorted else sorted.reversed()
                                             }
                                             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 items(filteredPlaylists) { playlist ->
@@ -1562,7 +1672,12 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                             }
 
                             6 -> {
-                                HistoryScreen()
+                                HistoryScreen(
+                                    onPlaySong = { song, list ->
+                                        val idx = list.indexOfFirst { it.data == song.data }.coerceAtLeast(0)
+                                        onSongClickAction(song, idx, list)
+                                    }
+                                )
                             }
                         }
                     }
@@ -1596,7 +1711,23 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     onFavoriteClick = { scope.launch { dao.updateFavoriteStatus(currentAudioPath, !isFavorite) } },
                     onSleepTimerClick = { showSleepTimerDialog = true },
                     onBackClick = { showFullScreenPlayer = false },
-                    onArtistClick = { clickedArtist -> searchQuery = clickedArtist; showFullScreenPlayer = false },
+                    onArtistClick = { clickedArtist ->
+                        val hasMatch = allSongs.any { song ->
+                            if (prefs.getBoolean("split_multi_artists", true)) {
+                                ArtistSplitter.split(song.artist).any { it.equals(clickedArtist, ignoreCase = true) }
+                            } else {
+                                song.artist == clickedArtist
+                            }
+                        }
+                        showFullScreenPlayer = false
+                        if (hasMatch) {
+                            searchQuery = ""
+                            selectedArtistName = clickedArtist
+                            scope.launch { pagerState.animateScrollToPage(4) }
+                        } else {
+                            searchQuery = clickedArtist
+                        }
+                    },
                     onSetSleepTimer = { sleepTimerSeconds = it },
                     coverSharedModifier = Modifier.sharedElement(
                         rememberSharedContentState(key = "playerCover"),
@@ -1714,9 +1845,16 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 onRescanLibrary = {
                     scope.launch(Dispatchers.IO) {
                         withContext(Dispatchers.Main) { Toast.makeText(context, context.getString(R.string.deep_scan_started), Toast.LENGTH_SHORT).show() }
+                        // 深度重扫会清库重解析，先备份每首歌的收藏/播放次数/最近播放时间，扫完写回
+                        val savedUserStats = dao.getAllSongs().first()
+                            .filter { it.isFavorite || it.playCount > 0 || it.lastPlayed > 0L }
+                            .map { Triple(it.data, it.isFavorite, it.playCount to it.lastPlayed) }
                         CoverArtCache.invalidateAll(context)
                         db.openHelper.writableDatabase.execSQL("DELETE FROM songs")
                         MusicUtils.syncLocalMusicToDatabase(context, dao, allowedFolders)
+                        savedUserStats.forEach { (path, fav, stats) ->
+                            dao.restoreFavoriteAndStats(path, fav, stats.first, stats.second)
+                        }
                         withContext(Dispatchers.Main) { Toast.makeText(context, context.getString(R.string.deep_scan_done), Toast.LENGTH_LONG).show() }
                     }
                 },
@@ -2219,6 +2357,27 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
             dismissButton = { TextButton(onClick = { showNewPlaylistDialog = false; newPlaylistName = "" }) { Text(stringResource(R.string.action_cancel)) } }
         )
     }
+
+    if (homeTutorialVisible) {
+        BackHandler {
+            showHomeTutorial = false
+            prefs.edit().putBoolean("home_tutorial_seen_v1", true).apply()
+        }
+    }
+    HomeTutorialOverlay(
+        visible = homeTutorialVisible,
+        onSkip = {
+            showHomeTutorial = false
+            prefs.edit()
+                .putBoolean("home_tutorial_seen_v1", true)
+                .putBoolean("player_tutorial_seen_v1", true)
+                .apply()
+        },
+        onFinish = {
+            showHomeTutorial = false
+            prefs.edit().putBoolean("home_tutorial_seen_v1", true).apply()
+        }
+    )
 }
 
 // ── 一起听：向房主拉取当前播放状态 ─────────────────────────────

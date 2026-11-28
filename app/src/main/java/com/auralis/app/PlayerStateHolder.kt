@@ -97,9 +97,8 @@ object PlayerStateHolder {
         _lrcLines.value = emptyList()
     }
 
-    // 悬浮歌词开关：用 StateFlow 而不是各处各自读一份 SharedPreferences，
-    // 这样设置页里一切换，迷你播放条马上就能感知到，不用等 App 重启或界面重新创建。
-    private val _lyricsOverlayEnabled = MutableStateFlow(true)
+    // 悬浮歌词开关：默认关闭，避免初次启动时未授权或打扰桌面；用 StateFlow 让设置页与各组件实时同步。
+    private val _lyricsOverlayEnabled = MutableStateFlow(false)
     val lyricsOverlayEnabled: StateFlow<Boolean> = _lyricsOverlayEnabled.asStateFlow()
 
     fun setLyricsOverlayEnabled(enabled: Boolean) {

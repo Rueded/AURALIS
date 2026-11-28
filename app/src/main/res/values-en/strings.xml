@@ -238,10 +238,6 @@
     <string name="settings_section_appearance">Appearance</string>
     <string name="theme_color_label">Theme color</string>
     <string name="custom_hue_label">Custom hue</string>
-    <string name="dark_light_mode_label">Dark / Light mode</string>
-    <string name="follow_system">Follow system</string>
-    <string name="dark_mode">Dark</string>
-    <string name="light_mode">Light</string>
     <string name="fullscreen_player_bg_label">Full-screen player background</string>
     <string name="visualizer_sensitivity_label">Visualizer sensitivity</string>
     <string name="settings_section_audio_quality">Audio Quality</string>
@@ -541,27 +537,37 @@
     <string name="play_some_songs_hint">Play a few songs and check back here</string>
 
     <!-- About screen -->
-    <string name="about_tagline">A local lossless music player</string>
-    <string name="easter_egg_music_fanatic">Music fanatic Easter egg unlocked</string>
-    <string name="features_title">Features</string>
-    <string name="feature_hires_bitperfect">Hi-Res / DSD / Bit-perfect playback</string>
-    <string name="feature_multi_source_lyrics">Multi-source lyrics matching (NetEase / QQ / KuGou)</string>
-    <string name="feature_dynamic_theme">Dynamic theme from album covers</string>
-    <string name="feature_android_auto">Android Auto driving mode</string>
-    <string name="feature_wireless_transfer">Wireless song transfer between Auralis devices</string>
-    <string name="feature_equalizer">Equalizer / Bass Boost / loudness enhancement</string>
-    <string name="feature_listening_stats">Listening history stats</string>
+    <string name="about_tagline">Local Hi-Res &amp; Lossless Music Player</string>
+    <string name="about_version_badge">Version %1$s · Build %2$d</string>
+    <string name="about_chip_audio">Hi-Res · DSD</string>
+    <string name="about_chip_output">Offload · Bit-perfect</string>
+    <string name="about_chip_sync">Drive Sync</string>
+    <string name="features_title">What\'s in v%1$s</string>
+    <string name="feature_hires_bitperfect">Hi-Res, DSD, Offload &amp; Bit-perfect</string>
+    <string name="feature_hires_bitperfect_desc">FLAC, DSF/DFF (DoP/PCM), Android 14+ USB DAC bit-perfect passthrough &amp; DSP hardware offload</string>
+    <string name="feature_equalizer">10-Band EQ &amp; Audio Engine</string>
+    <string name="feature_equalizer_desc">Equalizer, bass &amp; loudness boost, ReplayGain normalization, smart silence cut &amp; crossfade</string>
+    <string name="feature_multi_source_lyrics">Word-by-Word Lyrics &amp; Overlay</string>
+    <string name="feature_multi_source_lyrics_desc">Embedded, local LRC &amp; NetEase / QQ / KuGou sync with translations, word highlight &amp; floating overlay</string>
+    <string name="feature_dynamic_theme">Pure Dark UI &amp; Cover Glow</string>
+    <string name="feature_dynamic_theme_desc">Real-time artwork palette extraction with Cover Glow, Fluid &amp; Stardust reactive backdrops</string>
+    <string name="feature_listening_stats">Smart Library &amp; Listening Insights</string>
+    <string name="feature_listening_stats_desc">Multi-artist splitting, folder whitelist, annual/monthly rankings &amp; playback distribution</string>
+    <string name="feature_wireless_transfer">Google Drive Sync &amp; Nearby Share</string>
+    <string name="feature_wireless_transfer_desc">Encrypted backup for playlists, history, EQ presets &amp; app settings, plus offline Nearby transfer</string>
+    <string name="feature_android_auto">Android Auto Integration</string>
+    <string name="feature_android_auto_desc">Browse library, manage queues &amp; control playback cleanly on your car display</string>
     <string name="credits_title">Credits</string>
     <string name="credit_design_integration_label">Design &amp; Integration</string>
-    <string name="credit_ai_assist_label">AI coding assistance</string>
+    <string name="credit_ai_assist_label">AI Collaboration</string>
     <string name="privacy_title">Privacy</string>
-    <string name="privacy_body">All music files, lyrics, and covers are still stored on your local device. Network access is used to fetch lyrics and cover metadata, direct device-to-device transfers over the local network, and an optional Google Drive backup (off by default, only activates once you sign in and enable it) — which only backs up in-app data like favorites, play history, playlists, and EQ presets, stored in a private space under your own Google account that\'s invisible even to you in Drive\'s UI and accessible only by this app. Sensitive fields such as your NetEase Cloud Music cookie and LAN device IP are encrypted before upload, never stored in plain text in the cloud.</string>
+    <string name="privacy_body">All music files, covers, and lyrics stay on your local device. Network access is used only for lyrics/cover metadata matching, Google Nearby device-to-device transfers, and optional Google Drive backup—which syncs favorites, play history, playlists, EQ presets, lyric blacklists, and app preferences inside your account\'s private appDataFolder (invisible in Drive\'s web UI and accessible only to Auralis). Sensitive credentials such as your NetEase cookie are encrypted locally before upload and never stored in plain text.</string>
     <string name="nearby_transfer_device_info_title">Nearby Transfer · Device Info</string>
     <string name="device_nickname_label">Device nickname</string>
     <string name="action_save">Save</string>
     <string name="action_edit">Edit</string>
     <string name="device_id_label">Device ID</string>
-    <string name="copyright_line">© 2026 白开水 · All Rights Reserved\nAI-assisted code integration by Claude</string>
+    <string name="copyright_line">© 2026 白开水 · All Rights Reserved\nEngineered with Claude &amp; Google Gemini</string>
 
     <!-- Equalizer -->
     <string name="equalizer_bypassed_title">Equalizer bypassed</string>
@@ -598,7 +604,7 @@
     <string name="drive_backup_failed">Backup failed, check your connection and try again</string>
     <string name="drive_no_backup_found">No backup found in the cloud yet</string>
     <string name="settings_section_backup">Cloud Backup</string>
-    <string name="drive_backup_subtitle">Backs up favorites, playlists, listening history, and EQ presets — not the music files themselves</string>
+    <string name="drive_backup_subtitle">Backs up favorites, playlists, listening history, EQ presets, themes &amp; app preferences — not music files</string>
     <string name="action_sign_in_google">Sign in with Google</string>
     <string name="signed_in_as">Signed in as %1$s</string>
     <string name="action_sign_out">Sign out</string>
@@ -611,7 +617,7 @@
     <string name="restore_success">Restore successful — some items may need a library rescan to show up</string>
     <string name="confirm_restore_title">Restore from the cloud?</string>
     <string name="auto_backup_toggle_title">Auto backup</string>
-    <string name="auto_backup_toggle_subtitle">Automatically back up within a few minutes when favorites, playlists, or your NetEase cookie change</string>
+    <string name="auto_backup_toggle_subtitle">Automatically back up within a few minutes when favorites, playlists, preferences, or NetEase cookie change</string>
     <string name="confirm_restore_body">Restoring only adds and updates data — it won\'t delete your current favorites, playlists, or history.</string>
 
     <!-- Home screen widget -->
@@ -630,9 +636,6 @@
     <string name="smart_cut_min_silence_label">Minimum silence length</string>
     <string name="rhythm_bar_title">Rhythm bar</string>
     <string name="rhythm_bar_subtitle">Live spectrum attached to the progress bar (grey peak layer + bright live layer); follows the audio-response sensitivity slider</string>
-    <string name="progress_style_label">Progress bar style</string>
-    <string name="progress_style_classic">Classic</string>
-    <string name="progress_style_thin">Thin line</string>
     <string name="tablet_side_panel_label">Tablet side panels (no lyrics)</string>
     <string name="tablet_panel_minimal">Minimal</string>
     <string name="tablet_panel_queue">Queue</string>
@@ -684,8 +687,58 @@
     <string name="tutorial_close">Tap the arrow at the top left, or swipe down on the top bar, to close — the cover flies back to the mini player.</string>
     <string name="tutorial_long_press">Buttons without text: long-press to see what they do.</string>
     <string name="tutorial_got_it">Got it</string>
-    <string name="tutorial_reset">Show the full-screen player guide again</string>
-    <string name="tutorial_reset_done">It will show next time you open the full-screen player</string>
+    <string name="tutorial_skip">Skip</string>
+    <string name="tutorial_prev">Back</string>
+    <string name="tutorial_next">Next</string>
+    <string name="tutorial_start">Get started</string>
+    <string name="tutorial_home_title">Welcome to Auralis</string>
+    <string name="tutorial_home_subtitle">Quick tour from the home screen — skip anytime</string>
+    <string name="tutorial_home_tab_title">Library &amp; Tab-Aware Sorting</string>
+    <string name="tutorial_home_tab_desc">Switch between Songs, Favorites, Albums, Artists, Playlists, and History. The sort menu adapts to each tab.</string>
+    <string name="tutorial_home_jump_title">Quick Jump &amp; Pull to Rescan</string>
+    <string name="tutorial_home_jump_desc">Tap the active All Songs pill to jump to the playing track, double-tap for top, or pull down to rescan.</string>
+    <string name="tutorial_home_search_title">Audio Spec Search &amp; Library Rules</string>
+    <string name="tutorial_home_search_desc">Search directly by hi-res, 24-bit, dsd, or flac; configure multi-artist splitting and folder whitelist in Settings.</string>
+    <string name="tutorial_home_player_title">Full-Screen Player &amp; Cover Glow</string>
+    <string name="tutorial_home_player_desc">Tap the mini player bar to open the full-screen player, where a brief gesture guide awaits (also skippable).</string>
+    <string name="tutorial_home_audio_title">Hi-Res Audio, Lyrics &amp; Insights</string>
+    <string name="tutorial_home_audio_desc">USB bit-perfect / offload DSP, 10-band EQ, word-by-word lyrics, and optional floating lyrics (off by default).</string>
+    <string name="tutorial_home_sync_title">Google Drive Sync &amp; Nearby</string>
+    <string name="tutorial_home_sync_desc">Encrypt and sync favorites, playlists, history, EQ presets &amp; preferences, or share locally via Nearby.</string>
+    <string name="tutorial_reset">Replay onboarding guide</string>
+    <string name="tutorial_reset_done">It will appear once you return to the home screen</string>
+
+    <!-- Share card studio -->
+    <string name="share_card_sheet_title">Share Music Card</string>
+    <string name="share_mode_cover">Cover Poster</string>
+    <string name="share_mode_lyrics">Lyric Quote</string>
+    <string name="share_bg_glow">Cover Glow</string>
+    <string name="share_bg_obsidian">Obsidian</string>
+    <string name="share_toggle_spec">Audio badge</string>
+    <string name="share_toggle_translation">Translations</string>
+    <string name="share_lyric_font_size">Lyric size</string>
+    <string name="share_pick_lyrics_hint">Tap to pick up to 4 lyric lines for the card</string>
+    <string name="share_action_copy">Copy Info</string>
+    <string name="share_action_image">Share Card</string>
+    <string name="share_copied_toast">Song info copied to clipboard</string>
+    <string name="share_generate_failed">Could not create share card, please try again</string>
+
+    <!-- Acoustic Archive Easter egg -->
+    <string name="acoustic_archive_badge">AURALIS · ACOUSTIC ARCHIVE</string>
+    <string name="acoustic_archive_subtitle">A tribute to everyone who truly listens</string>
+    <string name="acoustic_metric_hours">Total Listening</string>
+    <string name="acoustic_metric_plays">Total Plays</string>
+    <string name="acoustic_metric_hires">Hi-Res / DSD Share</string>
+    <string name="acoustic_metric_chain">Active Audio Path</string>
+    <string name="acoustic_hours_fmt">%.1f hrs</string>
+    <string name="acoustic_mins_fmt">%d min</string>
+    <string name="acoustic_plays_fmt">%d plays</string>
+    <string name="acoustic_signature_track">All-Time Signature Track</string>
+    <string name="acoustic_signature_plays">Played %1$d times</string>
+    <string name="acoustic_no_signature">Press play on your favorite track to start logging</string>
+    <string name="acoustic_chain_standby">Standby · Play a track to inspect live link</string>
+    <string name="acoustic_tribute_note">Pure bitstreams, honest timings, and a quiet dark canvas that stays out of the music\'s way.</string>
+    <string name="acoustic_archive_close">Close Archive</string>
     <string name="keep_screen_on">Keep screen on</string>
     <string name="play_mode_sequence">Play in order</string>
     <string name="play_mode_repeat_all">Repeat all</string>
@@ -718,7 +771,16 @@
     <string name="audio_diag_sink">Active AudioSink: %1$s / %2$s</string>
     <string name="audio_diag_offload_hw">Hardware Offload: Active on DSP</string>
     <string name="audio_diag_offload_fallback">Hardware Offload: Enabled (software path for lossless/PCM; activates on MP3/AAC)</string>
+    <string name="audio_diag_offload_route_unsupported">Hardware Offload: Enabled, running software path (format or active output route does not support DSP offload)</string>
     <string name="audio_diag_offload_off">Hardware Offload: Disabled</string>
+    <string name="sort_by_song_count">By track count</string>
+    <string name="sort_by_album_count">By album count</string>
+    <string name="history_unique_tracks">Unique tracks</string>
+    <string name="history_tracks_unit">%1$d tracks</string>
+    <string name="history_period_all_year">%1$s Full Year</string>
+    <string name="history_period_month">%1$s · Month %2$d</string>
+    <string name="history_day_tooltip">Month %1$d Day %2$d · %3$d plays</string>
+    <string name="history_tap_bar_hint">Tap a bar to drill down or inspect daily plays</string>
     <string name="audio_diag_dac_ok">USB Bit-Perfect: Supported &amp; active (%1$s)</string>
     <string name="audio_diag_dac_no_bp">USB headset connected, but this dongle/HAL exposes no Bit-Perfect mixer endpoint (normal; using standard USB output)</string>
     <string name="audio_diag_dac_wait">USB Bit-Perfect: Android 14+ API ready (connect a USB DAC to activate)</string>
@@ -729,4 +791,7 @@
     <string name="action_import_audio_file">Import audio / DSD files</string>
     <string name="import_audio_file_subtitle">Pick .dsf / .dff / lossless files directly via system file picker</string>
     <string name="external_open_failed">Could not open the selected audio file</string>
+    <string name="split_multi_artists_title">Split collaborating artists</string>
+    <string name="split_multi_artists_subtitle">Index tracks with commas, slashes, or feat. under each artist (keeps band-name whitelist intact)</string>
+    <string name="choose_artist_title">Choose an artist</string>
 </resources>

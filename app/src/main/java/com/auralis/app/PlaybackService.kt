@@ -159,6 +159,8 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var currentSinkEncoding: Int = C.ENCODING_INVALID
     @Volatile private var currentTrackPath: String = ""
     @Volatile private var activeFloatOutput: Boolean = false
+    @Volatile private var p1OffloadActive: Boolean = false
+    @Volatile private var p2OffloadActive: Boolean = false
     private lateinit var sharedAudioAttributes: AudioAttributes
 
     private val usbDeviceCallback = object : AudioDeviceCallback() {
@@ -234,14 +236,13 @@ class PlaybackService : MediaLibraryService() {
             .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO)
             .build()
 
-        val renderersFactory = createRenderersFactory(activeFloatOutput)
         val loadControl1 = DefaultLoadControl.Builder()
             .setBufferDurationsMs(50000, 100000, 2500, 5000).build()
         val loadControl2 = DefaultLoadControl.Builder()
             .setBufferDurationsMs(50000, 100000, 2500, 5000).build()
 
-        player  = createPlayer(renderersFactory, sharedAudioAttributes, loadControl1)
-        player2 = createPlayer(renderersFactory, sharedAudioAttributes, loadControl2)
+        player  = createPlayer(createRenderersFactory(activeFloatOutput, isSecondPlayer = false), sharedAudioAttributes, loadControl1)
+        player2 = createPlayer(createRenderersFactory(activeFloatOutput, isSecondPlayer = true), sharedAudioAttributes, loadControl2)
 
         val builtPlayer = player!!
         attachPlayerListeners(builtPlayer, player2)
@@ -311,7 +312,7 @@ class PlaybackService : MediaLibraryService() {
 
         // 系统级悬浮歌词（切到别的应用也能看）。每次都取会话当前的播放器，
         // 这样淡入淡出换了播放器实例之后进度也不会错
-        PlayerStateHolder.setLyricsOverlayEnabled(prefs.getBoolean("lyrics_overlay_enabled", true))
+        PlayerStateHolder.setLyricsOverlayEnabled(prefs.getBoolean("lyrics_overlay_enabled", false))
         systemLyricsOverlay = SystemLyricsOverlay(this) { mediaSession?.player }.also { it.start() }
 
         // 恢复上次关闭前的播放队列/进度
@@ -586,23 +587,34 @@ class PlaybackService : MediaLibraryService() {
 
     fun initEqualizer(sessionId: Int) {
         if (sessionId == 0) return
+        if (isCurrentlyOffload || desiredBitPerfect) {
+            releaseEqualizerEffects()
+            return
+        }
         try {
             val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
             val eqEnabled = prefs.getBoolean("eq_enabled", false)
             val bbEnabled = prefs.getBoolean("bass_boost_enabled", false)
             val ldEnabled = prefs.getBoolean("loudness_enabled", false)
 
-            equalizer?.release()
+            releaseEqualizerEffects()
             equalizer = android.media.audiofx.Equalizer(0, sessionId).apply { enabled = eqEnabled }
-            bassBoost?.release()
             bassBoost = android.media.audiofx.BassBoost(0, sessionId).apply { enabled = bbEnabled }
-            loudnessEnhancer?.release()
             loudnessEnhancer = android.media.audiofx.LoudnessEnhancer(sessionId).apply { enabled = ldEnabled }
             restoreEqSettings()
             Log.d("PlaybackService", "EQ 初始化成功 sessionId=$sessionId")
         } catch (e: Exception) {
             Log.e("PlaybackService", "EQ 初始化失败: ${e.message}")
         }
+    }
+
+    private fun releaseEqualizerEffects() {
+        try { equalizer?.release() } catch (_: Exception) {}
+        try { bassBoost?.release() } catch (_: Exception) {}
+        try { loudnessEnhancer?.release() } catch (_: Exception) {}
+        equalizer = null
+        bassBoost = null
+        loudnessEnhancer = null
     }
 
     private fun restoreEqSettings() {
@@ -691,16 +703,33 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun createRenderersFactory(enableFloat: Boolean): DefaultRenderersFactory {
+    private fun createRenderersFactory(enableFloat: Boolean, isSecondPlayer: Boolean): DefaultRenderersFactory {
         return object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
+                // ExoPlayer.addAudioOffloadListener 只会收到 onSleepingForOffloadChanged；
+                // 真实 DSP 硬件接管回调 onOffloadedPlayback 必须挂到 DefaultAudioSink.Builder 上。
                 val originalSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloat)
                     .setEnableAudioTrackPlaybackParams(false)
+                    .setExperimentalAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
+                        override fun onOffloadedPlayback(isOffloadedPlayback: Boolean) {
+                            if (isSecondPlayer) {
+                                p2OffloadActive = isOffloadedPlayback
+                                if (isUsingPlayer2) _offloadHardwareActive.value = isOffloadedPlayback
+                            } else {
+                                p1OffloadActive = isOffloadedPlayback
+                                if (!isUsingPlayer2) _offloadHardwareActive.value = isOffloadedPlayback
+                            }
+                            Log.i(
+                                "Auralis-Offload",
+                                "${if (isSecondPlayer) "P2" else "P1"} sink hardware offload active=$isOffloadedPlayback"
+                            )
+                        }
+                    })
                     .build()
                 return VisualizerInterceptingAudioSink(originalSink, context) { sr, enc ->
                     currentSinkSampleRate = sr
@@ -758,21 +787,6 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun attachPlayerListeners(p1: ExoPlayer, p2: ExoPlayer?) {
-        val offloadListener1 = object : ExoPlayer.AudioOffloadListener {
-            override fun onOffloadedPlayback(isOffloadedPlayback: Boolean) {
-                if (!isUsingPlayer2) _offloadHardwareActive.value = isOffloadedPlayback
-                Log.i("Auralis-Offload", "P1 hardware offload active=$isOffloadedPlayback")
-            }
-        }
-        val offloadListener2 = object : ExoPlayer.AudioOffloadListener {
-            override fun onOffloadedPlayback(isOffloadedPlayback: Boolean) {
-                if (isUsingPlayer2) _offloadHardwareActive.value = isOffloadedPlayback
-                Log.i("Auralis-Offload", "P2 hardware offload active=$isOffloadedPlayback")
-            }
-        }
-        p1.addAudioOffloadListener(offloadListener1)
-        p2?.addAudioOffloadListener(offloadListener2)
-
         p1.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(sessionId: Int) {
                 if (!isUsingPlayer2) {
@@ -896,21 +910,35 @@ class PlaybackService : MediaLibraryService() {
         if (Build.VERSION.SDK_INT >= 29 && trackPath.isNotBlank() && !DsdParser.isDsdPath(trackPath)) {
             try {
                 val lower = trackPath.lowercase()
-                val mime = when {
+                val enc = when {
                     lower.endsWith(".mp3") -> AudioFormat.ENCODING_MP3
-                    lower.endsWith(".flac") -> if (Build.VERSION.SDK_INT >= 33) AudioFormat.ENCODING_INVALID else AudioFormat.ENCODING_INVALID
+                    lower.endsWith(".aac") || lower.endsWith(".m4a") -> AudioFormat.ENCODING_AAC_LC
+                    lower.endsWith(".opus") || lower.endsWith(".ogg") ->
+                        if (Build.VERSION.SDK_INT >= 30) AudioFormat.ENCODING_OPUS else AudioFormat.ENCODING_INVALID
                     else -> AudioFormat.ENCODING_INVALID
                 }
                 val sr = currentSinkSampleRate.takeIf { it > 0 } ?: 44100
                 val attr = android.media.AudioAttributes.Builder()
                     .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                     .setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
-                val fmt = if (mime != AudioFormat.ENCODING_INVALID) {
-                    AudioFormat.Builder().setEncoding(mime).setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
+                val fmt = if (enc != AudioFormat.ENCODING_INVALID) {
+                    AudioFormat.Builder().setEncoding(enc).setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
                 } else null
-                if (fmt != null) {
-                    codecOffloadOk = AudioManager.isOffloadedPlaybackSupported(fmt, attr)
+                codecOffloadOk = if (fmt != null) {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        val directFlags = AudioManager.getDirectPlaybackSupport(fmt, attr)
+                        (directFlags and AudioManager.DIRECT_PLAYBACK_OFFLOAD_SUPPORTED) != 0
+                    } else {
+                        AudioManager.isOffloadedPlaybackSupported(fmt, attr)
+                    }
+                } else {
+                    // FLAC / WAV / APE 等无损格式通常不被系统压缩 Offload 接管
+                    false
                 }
+                Log.i(
+                    "Auralis-Offload",
+                    "diag route=$typeLabel(${preferredOut?.productName}) file=${trackPath.substringAfterLast('/')} sr=$sr codecOffloadOk=$codecOffloadOk offloadReq=$isCurrentlyOffload hwActive=${_offloadHardwareActive.value}"
+                )
             } catch (_: Exception) {}
         } else if (DsdParser.isDsdPath(trackPath)) {
             codecOffloadOk = false // DSD uses custom software FIR / DoP pipeline, never compressed Offload
@@ -958,11 +986,13 @@ class PlaybackService : MediaLibraryService() {
         val vol = oldActive.volume
 
         activeFloatOutput = enableFloat
-        val rf = createRenderersFactory(enableFloat)
+        p1OffloadActive = false
+        p2OffloadActive = false
+        _offloadHardwareActive.value = false
         val lc1 = DefaultLoadControl.Builder().setBufferDurationsMs(50000, 100000, 2500, 5000).build()
         val lc2 = DefaultLoadControl.Builder().setBufferDurationsMs(50000, 100000, 2500, 5000).build()
-        val newP1 = createPlayer(rf, sharedAudioAttributes, lc1)
-        val newP2 = createPlayer(rf, sharedAudioAttributes, lc2)
+        val newP1 = createPlayer(createRenderersFactory(enableFloat, isSecondPlayer = false), sharedAudioAttributes, lc1)
+        val newP2 = createPlayer(createRenderersFactory(enableFloat, isSecondPlayer = true), sharedAudioAttributes, lc2)
 
         newP1.shuffleModeEnabled = shuffle
         newP1.repeatMode = repeat
@@ -1236,6 +1266,7 @@ class PlaybackService : MediaLibraryService() {
                 mainPlayer.setAudioAttributes(mainPlayer.audioAttributes, false)
                 shadowPlayer.setAudioAttributes(shadowPlayer.audioAttributes, true)
                 isUsingPlayer2 = !isUsingPlayer2
+                _offloadHardwareActive.value = if (isUsingPlayer2) p2OffloadActive else p1OffloadActive
                 shadowPlayer.volume = 0f
                 shadowPlayer.play()
                 // 立即保存新接管播放器 shadowPlayer 的完整队列与新歌索引，即使在渐变中途划掉后台也绝不回退或丢队列
@@ -1349,7 +1380,8 @@ class PlaybackService : MediaLibraryService() {
             .setAudioOffloadPreferences(
                 TrackSelectionParameters.AudioOffloadPreferences.Builder()
                     .setAudioOffloadMode(mode)
-                    .setIsGaplessSupportRequired(enableOffload)
+                    // 设为 true 时只要 MP3 带 LAME gapless 填充且 HAL 未报 GAPLESS_SUPPORTED 就会被直接拒绝 Offload
+                    .setIsGaplessSupportRequired(false)
                     .build()
             ).build()
     }
@@ -1363,11 +1395,18 @@ class PlaybackService : MediaLibraryService() {
             }
             getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
                 .edit().putBoolean("enable_bit_perfect", false).apply()
+            releaseEqualizerEffects()
             player?.playbackParameters = PlaybackParameters.DEFAULT
             player2?.playbackParameters = PlaybackParameters.DEFAULT
         }
         isCurrentlyOffload = enable
         _offloadState.value = enable
+        if (!enable) {
+            p1OffloadActive = false
+            p2OffloadActive = false
+            _offloadHardwareActive.value = false
+            if (!desiredBitPerfect) initEqualizer(audioSessionId)
+        }
         player?.let { applyOffloadPreference(it, enableOffload = enable) }
         player2?.let { applyOffloadPreference(it, enableOffload = enable) }
         Log.i("Auralis-Offload", "Hardware Offload ${if (enable) "ENABLED" else "DISABLED"}")

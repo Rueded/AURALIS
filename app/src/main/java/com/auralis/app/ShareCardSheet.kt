@@ -1,0 +1,790 @@
+package com.auralis.app
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.*
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.widget.Toast
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+/** 分享卡片模式：封面海报 vs 歌词金句。 */
+private enum class ShareCardMode { COVER, LYRICS }
+
+/** 分享卡片底色风格：专辑流光渐变 vs 黑曜石极简暗底。 */
+private enum class ShareCardBgStyle { COVER_GLOW, OBSIDIAN }
+
+/**
+ * 全屏播放器内的分享卡片工作室：
+ * 实时生成 1080×1440 高清 PNG 预览图，支持切换「封面海报 / 歌词金句」、
+ * 背景风格、音质规格徽章与双语译文，并通过 FileProvider 分享图片或复制文本。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ShareCardSheetContent(
+    audioPath: String,
+    title: String,
+    artist: String,
+    album: String,
+    spec: AudioSpec?,
+    lrcLines: List<LrcLine>,
+    currentLyricIndex: Int,
+    albumPalette: AlbumPalette?,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val nonBlankLyrics = remember(lrcLines) {
+        lrcLines.mapIndexedNotNull { idx, line ->
+            if (line.text.isNotBlank()) idx to line else null
+        }
+    }
+    val hasLyrics = nonBlankLyrics.isNotEmpty()
+    val hasAnyTranslation = remember(nonBlankLyrics) {
+        nonBlankLyrics.any { !it.second.translation.isNullOrBlank() }
+    }
+
+    var mode by remember(audioPath) { mutableStateOf(ShareCardMode.COVER) }
+    var bgStyle by remember(audioPath) { mutableStateOf(ShareCardBgStyle.COVER_GLOW) }
+    var showSpecBadge by remember(audioPath) { mutableStateOf(true) }
+    var showTranslation by remember(audioPath) { mutableStateOf(true) }
+    var lyricFontScale by remember(audioPath) { mutableFloatStateOf(1.0f) }
+
+    // 默认选中当前播放行（及紧随其后的一句非空歌词），方便用户点一下即可直接出图
+    var selectedIndices by remember(audioPath, hasLyrics) {
+        mutableStateOf<List<Int>>(
+            if (!hasLyrics) emptyList()
+            else {
+                val anchorPos = nonBlankLyrics.indexOfFirst { it.first >= currentLyricIndex }.coerceAtLeast(0)
+                nonBlankLyrics.drop(anchorPos).take(2).map { it.first }
+            }
+        )
+    }
+
+    var coverBitmap by remember(audioPath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(audioPath) {
+        coverBitmap = CoverArtCache.loadAnyLocal(context, audioPath)
+    }
+
+    val selectedLines = remember(selectedIndices, lrcLines) {
+        selectedIndices.sorted().mapNotNull { lrcLines.getOrNull(it) }
+    }
+
+    val specLabel = remember(spec, audioPath) { buildShareSpecLabel(spec, audioPath) }
+
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isExporting by remember { mutableStateOf(false) }
+
+    LaunchedEffect(
+        audioPath, title, artist, album, specLabel,
+        coverBitmap, mode, bgStyle, showSpecBadge, showTranslation, lyricFontScale, selectedLines, albumPalette
+    ) {
+        val rendered = withContext(Dispatchers.Default) {
+            renderShareCardBitmap(
+                context = context,
+                title = title,
+                artist = artist,
+                album = album,
+                cover = coverBitmap,
+                palette = albumPalette,
+                seedPath = audioPath,
+                mode = mode,
+                bgStyle = bgStyle,
+                specLabel = if (showSpecBadge) specLabel else null,
+                selectedLyrics = selectedLines,
+                includeTranslation = showTranslation,
+                lyricFontScale = lyricFontScale
+            )
+        }
+        previewBitmap = rendered
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stringResource(R.string.share_card_sheet_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            TextButton(onClick = onClose) {
+                Text(stringResource(R.string.action_close))
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // 实时 PNG 预览（所见即所得）
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            val previewImg: ImageBitmap? = remember(previewBitmap) { previewBitmap?.asImageBitmap() }
+            Surface(
+                modifier = Modifier
+                    .heightIn(max = 280.dp)
+                    .aspectRatio(3f / 4f),
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF0A0D14),
+                border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.14f)),
+                shadowElevation = 10.dp
+            ) {
+                if (previewImg != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = previewImg,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // 模式、背景、附加徽章切换
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = mode == ShareCardMode.COVER,
+                onClick = { mode = ShareCardMode.COVER },
+                label = { Text(stringResource(R.string.share_mode_cover), fontSize = 12.sp) },
+                leadingIcon = { Icon(Icons.Outlined.Album, null, Modifier.size(15.dp)) }
+            )
+            if (hasLyrics) {
+                FilterChip(
+                    selected = mode == ShareCardMode.LYRICS,
+                    onClick = { mode = ShareCardMode.LYRICS },
+                    label = { Text(stringResource(R.string.share_mode_lyrics), fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Outlined.FormatQuote, null, Modifier.size(15.dp)) }
+                )
+            }
+            FilterChip(
+                selected = bgStyle == ShareCardBgStyle.COVER_GLOW,
+                onClick = {
+                    bgStyle = if (bgStyle == ShareCardBgStyle.COVER_GLOW) ShareCardBgStyle.OBSIDIAN
+                    else ShareCardBgStyle.COVER_GLOW
+                },
+                label = {
+                    Text(
+                        stringResource(
+                            if (bgStyle == ShareCardBgStyle.COVER_GLOW) R.string.share_bg_glow
+                            else R.string.share_bg_obsidian
+                        ),
+                        fontSize = 12.sp
+                    )
+                },
+                leadingIcon = { Icon(Icons.Outlined.Palette, null, Modifier.size(15.dp)) }
+            )
+            if (specLabel != null) {
+                FilterChip(
+                    selected = showSpecBadge,
+                    onClick = { showSpecBadge = !showSpecBadge },
+                    label = { Text(stringResource(R.string.share_toggle_spec), fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Outlined.HighQuality, null, Modifier.size(15.dp)) }
+                )
+            }
+            if (mode == ShareCardMode.LYRICS && hasAnyTranslation) {
+                FilterChip(
+                    selected = showTranslation,
+                    onClick = { showTranslation = !showTranslation },
+                    label = { Text(stringResource(R.string.share_toggle_translation), fontSize = 12.sp) }
+                )
+            }
+        }
+
+        // 歌词挑选与字号调节（仅在「歌词金句」模式下显示）
+        if (mode == ShareCardMode.LYRICS && hasLyrics) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.share_lyric_font_size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${(lyricFontScale * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(10.dp))
+                Slider(
+                    value = lyricFontScale,
+                    onValueChange = { lyricFontScale = it },
+                    valueRange = 0.75f..1.35f,
+                    modifier = Modifier.weight(1f).height(28.dp)
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringResource(R.string.share_pick_lyrics_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            val lyricListState = rememberLazyListState()
+            LaunchedEffect(mode) {
+                val target = nonBlankLyrics.indexOfFirst { it.first >= currentLyricIndex }.coerceAtLeast(0)
+                lyricListState.scrollToItem((target - 1).coerceAtLeast(0))
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color.White.copy(alpha = 0.05f),
+                border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.10f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 124.dp)
+            ) {
+                LazyColumn(
+                    state = lyricListState,
+                    contentPadding = PaddingValues(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    itemsIndexed(nonBlankLyrics) { _, (origIndex, line) ->
+                        val isPicked = origIndex in selectedIndices
+                        Surface(
+                            onClick = {
+                                selectedIndices = when {
+                                    isPicked && selectedIndices.size > 1 -> selectedIndices - origIndex
+                                    !isPicked && selectedIndices.size < 4 -> selectedIndices + origIndex
+                                    !isPicked -> selectedIndices.drop(1) + origIndex
+                                    else -> selectedIndices
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isPicked) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            else Color.Transparent
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    if (isPicked) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (isPicked) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    line.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (isPicked) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // 底部操作栏：复制文本 + 系统图片分享
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val infoText = buildShareCopyText(
+                        title = title,
+                        artist = artist,
+                        specLabel = if (showSpecBadge) specLabel else null,
+                        selectedLyrics = if (mode == ShareCardMode.LYRICS) selectedLines else emptyList(),
+                        includeTranslation = showTranslation
+                    )
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Auralis Song", infoText))
+                    Toast.makeText(context, context.getString(R.string.share_copied_toast), Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.share_action_copy), maxLines = 1)
+            }
+
+            Button(
+                enabled = previewBitmap != null && !isExporting,
+                onClick = {
+                    val bmp = previewBitmap ?: return@Button
+                    isExporting = true
+                    scope.launch {
+                        val sharedUri = withContext(Dispatchers.IO) {
+                            saveShareCardAndGetUri(context, bmp)
+                        }
+                        isExporting = false
+                        if (sharedUri != null) {
+                            val captionText = buildShareCopyText(
+                                title = title,
+                                artist = artist,
+                                specLabel = if (showSpecBadge) specLabel else null,
+                                selectedLyrics = if (mode == ShareCardMode.LYRICS) selectedLines else emptyList(),
+                                includeTranslation = showTranslation
+                            )
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/png"
+                                putExtra(Intent.EXTRA_STREAM, sharedUri)
+                                putExtra(Intent.EXTRA_TITLE, "《$title》- $artist")
+                                putExtra(Intent.EXTRA_SUBJECT, "《$title》- $artist")
+                                putExtra(Intent.EXTRA_TEXT, captionText)
+                                clipData = ClipData.newRawUri("AURALIS Share Card", sharedUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(
+                                Intent.createChooser(sendIntent, context.getString(R.string.action_share_song))
+                            )
+                            onClose()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.share_generate_failed),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1.25f)
+            ) {
+                if (isExporting) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Share, null, Modifier.size(16.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.share_action_image), maxLines = 1)
+            }
+        }
+    }
+}
+
+private fun buildShareSpecLabel(spec: AudioSpec?, audioPath: String): String? {
+    val ext = File(audioPath).extension.uppercase()
+    if (spec == null) return ext.takeIf { it.isNotBlank() }
+    val parts = mutableListOf<String>()
+    if (ext.isNotBlank()) parts += ext else parts += spec.level.label
+    if (spec.sampleRate > 0) {
+        val khz = if (spec.sampleRate % 1000 == 0) "${spec.sampleRate / 1000}kHz"
+        else String.format(java.util.Locale.US, "%.1fkHz", spec.sampleRate / 1000.0)
+        parts += khz
+    }
+    if (spec.bitDepth > 0) parts += "${spec.bitDepth}-bit"
+    else if (spec.bitRate > 0) parts += "${spec.bitRate / 1000}kbps"
+    return parts.joinToString(" · ").takeIf { it.isNotBlank() }
+}
+
+private fun buildShareCopyText(
+    title: String,
+    artist: String,
+    specLabel: String?,
+    selectedLyrics: List<LrcLine>,
+    includeTranslation: Boolean
+): String = buildString {
+    append("《").append(title).append("》- ").append(artist)
+    if (!specLabel.isNullOrBlank()) {
+        append(" · [").append(specLabel).append("]")
+    }
+    if (selectedLyrics.isNotEmpty()) {
+        append("\n\n")
+        selectedLyrics.forEachIndexed { idx, line ->
+            if (idx > 0) append("\n")
+            append(line.text)
+            if (includeTranslation && !line.translation.isNullOrBlank()) {
+                append("\n").append(line.translation)
+            }
+        }
+    }
+}
+
+private fun saveShareCardAndGetUri(context: Context, bmp: Bitmap): android.net.Uri? = try {
+    val dir = File(context.cacheDir, "share_cards").apply { mkdirs() }
+    dir.listFiles()?.forEach { old -> old.delete() }
+    val outFile = File(dir, "auralis_card_${System.currentTimeMillis()}.png")
+    FileOutputStream(outFile).use { fos ->
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+    }
+    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+} catch (_: Exception) {
+    null
+}
+
+/** 离屏渲染 1080×1440 高清分享卡片 PNG。 */
+private fun renderShareCardBitmap(
+    context: Context,
+    title: String,
+    artist: String,
+    album: String,
+    cover: Bitmap?,
+    palette: AlbumPalette?,
+    seedPath: String,
+    mode: ShareCardMode,
+    bgStyle: ShareCardBgStyle,
+    specLabel: String?,
+    selectedLyrics: List<LrcLine>,
+    includeTranslation: Boolean,
+    lyricFontScale: Float = 1.0f
+): Bitmap {
+    val w = 1080
+    val h = 1440
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+
+    val rawAccent = palette?.primary ?: Color(0xFF7EB8F7)
+    val readableAccent = rawAccent.ensureReadableOnDark(0.68f).toArgb()
+    val secondaryColor = (palette?.secondary ?: Color(0xFF1A2848)).toArgb()
+
+    // 1. 背景层
+    if (bgStyle == ShareCardBgStyle.COVER_GLOW) {
+        val topTint = darkenColor(rawAccent.toArgb(), 0.24f)
+        val midTint = darkenColor(secondaryColor, 0.16f)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                intArrayOf(topTint, midTint, 0xFF07090F.toInt()),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+
+        // 柔光径向光斑
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                w * 0.28f, h * 0.24f, w * 0.85f,
+                intArrayOf(withAlpha(readableAccent, 0.26f), 0x00000000),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), glowPaint)
+    } else {
+        canvas.drawColor(0xFF090B11.toInt())
+        val subtleGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                w * 0.5f, h * 0.22f, w * 0.75f,
+                intArrayOf(withAlpha(readableAccent, 0.12f), 0x00000000),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), subtleGlow)
+    }
+
+    val padX = 92f
+    val contentW = w - padX * 2f
+
+    if (mode == ShareCardMode.COVER) {
+        // 封面海报模式：大尺寸居中圆角封面 + 曲目信息
+        val artSize = 720f
+        val artLeft = (w - artSize) / 2f
+        val artTop = 128f
+        drawRoundedCover(canvas, cover, seedPath, artLeft, artTop, artSize, 42f)
+
+        val titleY = artTop + artSize + 64f
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF5F7FA.toInt()
+            textSize = 54f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val titleLayout = StaticLayout.Builder.obtain(title, 0, title.length, titlePaint, contentW.toInt())
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setMaxLines(2)
+            .build()
+        canvas.save()
+        canvas.translate(padX, titleY)
+        titleLayout.draw(canvas)
+        canvas.restore()
+
+        val artistY = titleY + titleLayout.height + 18f
+        val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(0xFFE6ECF5.toInt(), 0.78f)
+            textSize = 34f
+        }
+        val artistLine = if (album.isNotBlank() && album != "<unknown>") "$artist · $album" else artist
+        val artistLayout = StaticLayout.Builder.obtain(artistLine, 0, artistLine.length, artistPaint, contentW.toInt())
+            .setMaxLines(2)
+            .build()
+        canvas.save()
+        canvas.translate(padX, artistY)
+        artistLayout.draw(canvas)
+        canvas.restore()
+    } else {
+        // 歌词金句模式：顶部曲目栏 + 大号引导引号 + 歌词正文
+        val thumbSize = 152f
+        val thumbTop = 112f
+        drawRoundedCover(canvas, cover, seedPath, padX, thumbTop, thumbSize, 24f)
+
+        val metaLeft = padX + thumbSize + 30f
+        val metaW = (w - padX - metaLeft).toInt().coerceAtLeast(100)
+        val headerTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF5F7FA.toInt()
+            textSize = 38f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val headerTitle = StaticLayout.Builder.obtain(title, 0, title.length, headerTitlePaint, metaW)
+            .setMaxLines(2).build()
+        canvas.save()
+        canvas.translate(metaLeft, thumbTop + 18f)
+        headerTitle.draw(canvas)
+        canvas.restore()
+
+        val headerArtistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(0xFFE6ECF5.toInt(), 0.72f)
+            textSize = 27f
+        }
+        val headerArtist = StaticLayout.Builder.obtain(artist, 0, artist.length, headerArtistPaint, metaW)
+            .setMaxLines(1).build()
+        canvas.save()
+        canvas.translate(metaLeft, thumbTop + 26f + headerTitle.height)
+        headerArtist.draw(canvas)
+        canvas.restore()
+
+        // 装饰引号
+        val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(readableAccent, 0.72f)
+            textSize = 128f
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        }
+        canvas.drawText("“", padX - 6f, 430f, quotePaint)
+
+        // 歌词正文区
+        var cursorY = 475f
+        val baseLyricSize = when {
+            selectedLyrics.size <= 2 -> 50f
+            selectedLyrics.size == 3 -> 43f
+            else -> 38f
+        }
+        val lyricSize = (baseLyricSize * lyricFontScale).coerceIn(26f, 70f)
+        val lyricPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF7F9FC.toInt()
+            textSize = lyricSize
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val transPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(0xFFD8E0EE.toInt(), 0.70f)
+            textSize = lyricSize * 0.66f
+        }
+        val maxLyricsBottom = 1170f
+        selectedLyrics.forEach { line ->
+            if (cursorY > maxLyricsBottom) return@forEach
+            val lLayout = StaticLayout.Builder.obtain(line.text, 0, line.text.length, lyricPaint, contentW.toInt())
+                .setLineSpacing(6f, 1.15f)
+                .setMaxLines(3)
+                .build()
+            canvas.save()
+            canvas.translate(padX, cursorY)
+            lLayout.draw(canvas)
+            canvas.restore()
+            cursorY += lLayout.height + 10f
+
+            if (includeTranslation && !line.translation.isNullOrBlank() && cursorY < maxLyricsBottom) {
+                val tText = line.translation
+                val tLayout = StaticLayout.Builder.obtain(tText, 0, tText.length, transPaint, contentW.toInt())
+                    .setLineSpacing(4f, 1.1f)
+                    .setMaxLines(2)
+                    .build()
+                canvas.save()
+                canvas.translate(padX, cursorY)
+                tLayout.draw(canvas)
+                canvas.restore()
+                cursorY += tLayout.height + 24f
+            } else {
+                cursorY += 20f
+            }
+        }
+    }
+
+    // 底部 Footer：分隔线 + 音质徽章 + Auralis Logo 水印
+    val footerTop = 1246f
+    val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = withAlpha(0xFFFFFFFF.toInt(), 0.14f)
+        strokeWidth = 2f
+    }
+    canvas.drawLine(padX, footerTop, w - padX, footerTop, dividerPaint)
+
+    if (!specLabel.isNullOrBlank()) {
+        val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = readableAccent
+            textSize = 24f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val badgeW = badgePaint.measureText(specLabel) + 40f
+        val badgeRect = RectF(padX, footerTop + 42f, padX + badgeW, footerTop + 98f)
+        val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(readableAccent, 0.14f)
+        }
+        val badgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.8f
+            color = withAlpha(readableAccent, 0.42f)
+        }
+        canvas.drawRoundRect(badgeRect, 28f, 28f, badgeFill)
+        canvas.drawRoundRect(badgeRect, 28f, 28f, badgeStroke)
+        canvas.drawText(specLabel, padX + 20f, footerTop + 78f, badgePaint)
+    }
+
+    // 右下角 Auralis Logo + 文字品牌标识
+    val logoSize = 62f
+    val logoRight = w - padX
+    val logoTop = footerTop + 39f
+    val logoBmp = try {
+        BitmapFactory.decodeResource(context.resources, R.drawable.auralis_logo)
+    } catch (_: Exception) {
+        null
+    }
+    val brandTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF2F5FA.toInt()
+        textSize = 29f
+        letterSpacing = 0.08f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val subBrandPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = withAlpha(0xFFDCE4F2.toInt(), 0.56f)
+        textSize = 20f
+    }
+    val brandName = "AURALIS"
+    val subText = "Hi-Res Audio"
+    val brandTextW = maxOf(brandTextPaint.measureText(brandName), subBrandPaint.measureText(subText))
+
+    if (logoBmp != null) {
+        val logoStartX = logoRight - brandTextW - 18f - logoSize
+        val logoRect = RectF(logoStartX, logoTop, logoStartX + logoSize, logoTop + logoSize)
+        val save = canvas.save()
+        val path = Path().apply { addRoundRect(logoRect, 16f, 16f, Path.Direction.CW) }
+        canvas.clipPath(path)
+        canvas.drawBitmap(logoBmp, null, logoRect, Paint(Paint.FILTER_BITMAP_FLAG))
+        canvas.restoreToCount(save)
+        val textX = logoStartX + logoSize + 16f
+        canvas.drawText(brandName, textX, logoTop + 30f, brandTextPaint)
+        canvas.drawText(subText, textX, logoTop + 55f, subBrandPaint)
+    } else {
+        canvas.drawText(brandName, logoRight - brandTextPaint.measureText(brandName), logoTop + 40f, brandTextPaint)
+    }
+
+    return bmp
+}
+
+private fun drawRoundedCover(
+    canvas: Canvas,
+    cover: Bitmap?,
+    seedPath: String,
+    left: Float,
+    top: Float,
+    size: Float,
+    radius: Float
+) {
+    val rect = RectF(left, top, left + size, top + size)
+    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x70000000
+        maskFilter = BlurMaskFilter(26f, BlurMaskFilter.Blur.NORMAL)
+    }
+    canvas.drawRoundRect(
+        RectF(left, top + 14f, left + size, top + size + 14f),
+        radius, radius, shadowPaint
+    )
+
+    val save = canvas.save()
+    val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+    canvas.clipPath(clip)
+    if (cover != null) {
+        // CenterCrop 比例裁剪，避免非正方形封面被拉伸变形
+        val scale = maxOf(size / cover.width.toFloat(), size / cover.height.toFloat())
+        val drawW = cover.width * scale
+        val drawH = cover.height * scale
+        val dx = left + (size - drawW) / 2f
+        val dy = top + (size - drawH) / 2f
+        val dst = RectF(dx, dy, dx + drawW, dy + drawH)
+        canvas.drawBitmap(cover, null, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+    } else {
+        val fallback = generateElegantColors(seedPath)
+        val grad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                left, top, left + size, top + size,
+                intArrayOf(fallback[0].toArgb(), fallback[1].toArgb(), fallback[2].toArgb()),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(rect, grad)
+    }
+    canvas.restoreToCount(save)
+
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
+        color = withAlpha(0xFFFFFFFF.toInt(), 0.16f)
+    }
+    canvas.drawRoundRect(rect, radius, radius, borderPaint)
+}
+
+private fun withAlpha(argb: Int, alphaFraction: Float): Int {
+    val a = (alphaFraction.coerceIn(0f, 1f) * 255f).toInt()
+    return (argb and 0x00FFFFFF) or (a shl 24)
+}
+
+private fun darkenColor(argb: Int, factor: Float): Int {
+    val r = (((argb shr 16) and 0xFF) * factor).toInt().coerceIn(0, 255)
+    val g = (((argb shr 8) and 0xFF) * factor).toInt().coerceIn(0, 255)
+    val b = ((argb and 0xFF) * factor).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}

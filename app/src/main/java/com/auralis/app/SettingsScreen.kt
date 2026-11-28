@@ -13,7 +13,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -478,6 +477,8 @@ fun SettingsScreen(
                                             Text(
                                                 when {
                                                     offloadHw || diag.offloadHardwareActive -> stringResource(R.string.audio_diag_offload_hw)
+                                                    (enableOffload || diag.offloadRequested) && diag.offloadCodecSupported == false ->
+                                                        stringResource(R.string.audio_diag_offload_route_unsupported)
                                                     enableOffload || diag.offloadRequested -> stringResource(R.string.audio_diag_offload_fallback)
                                                     else -> stringResource(R.string.audio_diag_offload_off)
                                                 },
@@ -635,26 +636,6 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-
-                                Spacer(Modifier.height(10.dp))
-                                Text(stringResource(R.string.dark_light_mode_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
-                                Spacer(Modifier.height(8.dp))
-                                val forceDark by ThemeManager.forceDark.collectAsState()
-                                Row(modifier = Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(
-                                        null to stringResource(R.string.follow_system),
-                                        true to stringResource(R.string.dark_mode),
-                                        false to stringResource(R.string.light_mode)
-                                    ).forEach { (value, label) ->
-                                        val selected = forceDark == value
-                                        FilterChip(
-                                            selected = selected,
-                                            onClick = { ThemeManager.setForceDark(value, context) },
-                                            label = { Text(label, fontSize = 12.sp) },
-                                            leadingIcon = if (selected) { { Icon(Icons.Filled.Check, null, modifier = Modifier.size(14.dp)) } } else null
-                                        )
-                                    }
-                                }
                             }
                         }
 
@@ -728,20 +709,6 @@ fun SettingsScreen(
                                 }
 
                                 Spacer(Modifier.height(10.dp))
-                                var progressStyleSel by remember { mutableStateOf(prefs.getString("progress_style", "classic") ?: "classic") }
-                                Text(stringResource(R.string.progress_style_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("classic" to stringResource(R.string.progress_style_classic), "thin" to stringResource(R.string.progress_style_thin)).forEach { (key, label) ->
-                                        FilterChip(
-                                            selected = progressStyleSel == key,
-                                            onClick = { progressStyleSel = key; prefs.edit().putString("progress_style", key).apply() },
-                                            label = { Text(label, fontSize = 12.sp) }
-                                        )
-                                    }
-                                }
-
-                                Spacer(Modifier.height(10.dp))
                                 var tabletPanelSel by remember { mutableStateOf(prefs.getString("tablet_side_panel", "minimal") ?: "minimal") }
                                 Text(stringResource(R.string.tablet_side_panel_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(6.dp))
@@ -777,7 +744,10 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(enabled = !tutorialReset) {
-                                        prefs.edit().putBoolean("player_tutorial_seen_v1", false).apply()
+                                        prefs.edit()
+                                            .putBoolean("home_tutorial_seen_v1", false)
+                                            .putBoolean("player_tutorial_seen_v1", false)
+                                            .apply()
                                         tutorialReset = true
                                     }
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -796,7 +766,7 @@ fun SettingsScreen(
 
                     SettingsPage.LYRICS -> {
                         SettingsSection(stringResource(R.string.lyrics_overlay_title), Icons.Outlined.Subtitles, accent) {
-                            var enableLyricsOverlay by remember { mutableStateOf(prefs.getBoolean("lyrics_overlay_enabled", true)) }
+                            var enableLyricsOverlay by remember { mutableStateOf(prefs.getBoolean("lyrics_overlay_enabled", false)) }
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.Subtitles,
@@ -976,6 +946,21 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                            SettingsDivider()
+                            var splitArtistsOn by remember { mutableStateOf(prefs.getBoolean("split_multi_artists", true)) }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.People,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.split_multi_artists_title),
+                                    subtitle = stringResource(R.string.split_multi_artists_subtitle),
+                                    checked = splitArtistsOn,
+                                    onToggle = {
+                                        splitArtistsOn = it
+                                        prefs.edit().putBoolean("split_multi_artists", it).apply()
+                                    }
+                                )
+                            )
                             SettingsDivider()
                             SettingsClickRow(
                                 icon = Icons.Outlined.CreateNewFolder,
@@ -1278,13 +1263,11 @@ fun ThemePickerGrid(context: Context) {
     val currentPreset by ThemeManager.preset.collectAsState()
     val artworkPrimary by ThemeManager.artworkPrimary.collectAsState()
     val customHue by ThemeManager.customHue.collectAsState()
-    val forceDark by ThemeManager.forceDark.collectAsState()
-    val isDark = forceDark ?: isSystemInDarkTheme()
 
     val presets = buildList {
         add(Triple(AuralisPreset.DYNAMIC, artworkPrimary, stringResource(R.string.theme_dynamic_cover)))
         if (ThemeManager.isMaterialYouSupported()) {
-            val materialYouAccent = ThemeManager.buildScheme(AuralisPreset.MATERIAL_YOU, artworkPrimary, customHue, isDark, context).primary
+            val materialYouAccent = ThemeManager.buildScheme(AuralisPreset.MATERIAL_YOU, artworkPrimary, customHue, context).primary
             add(Triple(AuralisPreset.MATERIAL_YOU, materialYouAccent, stringResource(R.string.theme_material_you)))
         }
         add(Triple(AuralisPreset.OBSIDIAN, Color(0xFFE2E2E2), stringResource(R.string.theme_obsidian)))
@@ -1310,7 +1293,6 @@ fun ThemePickerGrid(context: Context) {
                 subtitle = subtitle,
                 artworkPrimary = artworkPrimary,
                 customHue = customHue,
-                isDark = isDark,
                 previewContext = context,
                 isSelected = currentPreset == preset,
                 onSelect = { ThemeManager.setPreset(preset, context) },
@@ -1353,7 +1335,6 @@ private fun ThemePresetCard(
     subtitle: String,
     artworkPrimary: Color,
     customHue: Float,
-    isDark: Boolean,
     isSelected: Boolean,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1378,7 +1359,7 @@ private fun ThemePresetCard(
         Column(modifier = Modifier.padding(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(accentColor))
-                val bgPreview = ThemeManager.buildScheme(preset, artworkPrimary, customHue, isDark, previewContext).background
+                val bgPreview = ThemeManager.buildScheme(preset, artworkPrimary, customHue, previewContext).background
                 Box(modifier = Modifier.weight(1f).height(22.dp).clip(RoundedCornerShape(4.dp)).background(bgPreview))
                 if (isSelected) { Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp), tint = accentColor) }
             }

@@ -14,7 +14,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 
 /**
  * 全屏播放器的控件风格（胶囊、切换条、工具按钮、歌手标签……共用同一套）：
@@ -84,23 +83,12 @@ data class GlassSurfaceStyle(
 
 @Composable
 fun rememberGlassSurfaceStyle(strong: Boolean = false): GlassSurfaceStyle {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val vivid = LocalVividBackground.current
-    val surface = MaterialTheme.colorScheme.surface
-    return remember(isDark, vivid, strong, surface) {
-        if (isDark || vivid) {
-            GlassSurfaceStyle(
-                fill = if (strong) Color(0xFF141822).copy(alpha = 0.62f) else Color.White.copy(alpha = 0.10f),
-                border = Color.White.copy(alpha = if (strong) 0.20f else 0.15f),
-                highlight = Color.White.copy(alpha = if (strong) 0.14f else 0.08f)
-            )
-        } else {
-            GlassSurfaceStyle(
-                fill = if (strong) Color(0xFFF8FAFF).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.56f),
-                border = Color.Black.copy(alpha = if (strong) 0.10f else 0.07f),
-                highlight = Color.White.copy(alpha = if (strong) 0.72f else 0.48f)
-            )
-        }
+    return remember(strong) {
+        GlassSurfaceStyle(
+            fill = if (strong) Color(0xFF141822).copy(alpha = 0.62f) else Color.White.copy(alpha = 0.10f),
+            border = Color.White.copy(alpha = if (strong) 0.20f else 0.15f),
+            highlight = Color.White.copy(alpha = if (strong) 0.14f else 0.08f)
+        )
     }
 }
 
@@ -125,9 +113,8 @@ fun controlColors(): ControlColors {
     val onSurface = cs.onSurface
     val onSurfaceVariant = cs.onSurfaceVariant
     val onPrimary = cs.onPrimary
-    val isDark = cs.background.luminance() < 0.5f
-    val readableAccent = if (isDark) primary.ensureReadableOnDark() else primary
-    return remember(style, vivid, primary, onSurface, onSurfaceVariant, onPrimary, isDark) {
+    val readableAccent = primary.ensureReadableOnDark()
+    return remember(style, vivid, primary, onSurface, onSurfaceVariant, onPrimary, readableAccent) {
         if (vivid) {
             when (style) {
                 ControlStyle.GLASS -> ControlColors(

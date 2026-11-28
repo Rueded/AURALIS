@@ -73,3 +73,10 @@ data class DayCount(
     val day: String,    // "01" ~ "31"
     val count: Int
 )
+
+data class PeriodTopSong(
+    @androidx.room.Embedded val song: Song,
+    val periodPlays: Int,
+    val periodDurationMs: Long,
+    val lastPlayedInPeriod: Long
+)
