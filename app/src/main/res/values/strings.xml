@@ -101,11 +101,7 @@
     <string name="action_select_lyrics">选择歌词</string>
     <string name="action_delete_lyrics_cover">删除歌词与封面</string>
     <string name="action_select_cover">选择封面</string>
-    <string name="refreshing_covers_start">开始批量刷新网络封面…</string>
-    <string name="refreshed_covers_count">已刷新 %1$d 首无内嵌封面的歌曲</string>
-    <string name="action_refresh_all_covers">刷新全部网络封面</string>
     <string name="added_to_favorites">已加入红心收藏 ❤️</string>
-    <string name="action_refresh_cover">刷新封面</string>
     <string name="song_details_title">歌曲详情</string>
     <string name="acoustic_audit_title">声学高频真伪鉴定 (Acoustic Quality Audit)</string>
     <string name="decoding_pcm_fft">正在解码PCM并计算FFT频谱图...</string>
@@ -314,12 +310,6 @@
     <string name="preset_name_custom">自定义</string>
 
     <!-- 频谱声学鉴定结论 -->
-    <string name="verdict_true_lossless">🌟 纯正高清母带 / 真无损 (True Lossless)</string>
-    <string name="verdict_true_lossless_detail">高频上限达到 %1$s kHz，声学特征完全符合高保真/真无损规格。</string>
-    <string name="verdict_upscaled_lossy">⚠️ 疑似 MP3-320kbps 转制 (Upscaled Lossy)</string>
-    <string name="verdict_upscaled_lossy_detail">高频上限在 %1$s kHz 处出现衰减，表现出典型的 320kbps 高频截断特征。</string>
-    <string name="verdict_fake_lossless">❌ 极高嫌疑高频欺诈 / MP3-128kbps 转制 (Fake Lossless)</string>
-    <string name="verdict_fake_lossless_detail">高频上限严重锁死在 %1$s kHz，有极高嫌疑是低码率 MP3 强行扩容或假无损。</string>
     <string name="verdict_lossy_format">ℹ️ 有损压缩格式（%1$s）</string>
     <string name="verdict_lossy_format_detail">这个文件本身就是 %1$s 编码，不是无损格式。码率：%2$s。%3$s</string>
     <string name="verdict_bitrate_approx">约 %1$d kbps</string>
@@ -357,7 +347,6 @@
     <string name="completing_lyrics">%1$s 正在补全歌词: %2$s</string>
     <string name="sync_all_done">🎉 全部处理完成！</string>
     <string name="sync_error_prefix">❌ 错误: %1$s</string>
-    <string name="preparing_download">准备下载...</string>
     <string name="music_sync_progress_title">音乐同步进度</string>
     <string name="sync_complete_celebration">🎉 同步大功告成！</string>
     <string name="lan_music_sync_channel">局域网音乐同步</string>
@@ -382,7 +371,6 @@
     <string name="bind_device_title">绑定设备？</string>
     <string name="bind_device_body">将「%1$s」添加到绑定列表后，下次无需重新扫描，直接出现在顶部。</string>
     <string name="action_not_now">暂不</string>
-    <string name="transfer_complete">✅ 传输完成！</string>
     <string name="transfer_failed_maybe_not_receiving">❌ 传输失败，对方可能未开启接收</string>
     <string name="online_bound_label">在线 · 已绑定</string>
     <string name="offline_bound_label">离线 · 已绑定</string>
@@ -464,7 +452,6 @@
     <string name="has_lyrics_badge">📄 含歌词</string>
     <string name="action_receive_now">立即接收</string>
     <string name="action_not_now_alt">暂时不要</string>
-    <string name="currently_playing_label">当前正在播放</string>
     <string name="no_nearby_devices_detail">附近没有在线的 Auralis 设备\n请确保对方在同一 WiFi 且已开启应用</string>
     <string name="pushed_to_device">✅ 已推送给 %1$s</string>
     <string name="push_failed">❌ 推送失败</string>
@@ -592,7 +579,6 @@
     <string name="never_backed_up">从未备份过</string>
     <string name="last_backup_at">上次备份：%1$s</string>
     <string name="backup_in_progress">正在备份…</string>
-    <string name="restore_in_progress">正在恢复…</string>
     <string name="backup_success">备份成功 ✅</string>
     <string name="restore_success">恢复成功 ✅，部分内容可能需要重新扫描曲库后才会显示</string>
     <string name="confirm_restore_title">确定要从云端恢复吗？</string>
@@ -609,10 +595,7 @@
     <string name="widget_action_next">下一首</string>
     <!-- ===== v11.3 新增：全屏播放器 / 智能切歌 / 歌词匹配 ===== -->
     <string name="player_more">更多</string>
-    <string name="action_search_lyrics_online">在线搜索歌词</string>
     <string name="detail_format">格式</string>
-    <string name="up_next">接下来播放</string>
-    <string name="quality_source_estimate">来源估计</string>
     <string name="smart_cut_title">智能切歌（跳过首尾静音）</string>
     <string name="smart_cut_subtitle">跳过歌曲开头的静音，结尾出现持续静音时自动切到下一首</string>
     <string name="smart_cut_threshold_label">静音阈值</string>
@@ -649,4 +632,37 @@
     <string name="lyrics_word_note_no_yrc">网易云没有这首歌的逐字数据</string>
     <string name="lyrics_word_note_no_match">没能在网易云匹配到这首歌，无法补逐字</string>
     <string name="lyrics_word_note_error">逐字请求失败（网络或接口问题）</string>
+    <string name="lyric_settings_title">歌词设置</string>
+    <string name="lyric_font_size">歌词字号</string>
+    <string name="lyric_time_offset">时间偏移</string>
+    <string name="lyric_show_translation">显示译文</string>
+    <string name="lyric_show_words">逐字高亮</string>
+    <string name="lyric_mini_mode">迷你歌词显示</string>
+    <string name="lyric_mini_original">原文</string>
+    <string name="lyric_mini_translation">译文</string>
+    <string name="lyric_mini_both">双语</string>
+    <string name="control_style_label">控件风格（胶囊、切换条、按钮）</string>
+    <string name="control_style_glass">玻璃</string>
+    <string name="control_style_solid">实心</string>
+    <string name="cover_style_label">封面款式</string>
+    <string name="cover_style_card">圆角方块</string>
+    <string name="cover_style_vinyl">黑胶唱片</string>
+    <string name="cover_style_fade">融入背景</string>
+    <string name="tutorial_title">全屏播放器操作说明</string>
+    <string name="tutorial_cover">封面：点一下进入歌词，双击收藏，左右滑动切歌。</string>
+    <string name="tutorial_swipe_pages">封面以外的地方左右滑动，在封面和歌词页之间切换。</string>
+    <string name="tutorial_mini_lyric">封面下面的一行歌词：点一下进入全屏歌词，再点一次回到封面。</string>
+    <string name="tutorial_tools">右上角的「&lt;」展开工具；歌词的字号、时间偏移、译文、逐字都在「歌词设置」里。</string>
+    <string name="tutorial_close">点左上角的箭头，或在顶栏上向下滑动关闭，封面会飞回迷你播放器。</string>
+    <string name="tutorial_long_press">没有文字的按钮：长按可以看到它的功能说明。</string>
+    <string name="tutorial_got_it">知道了</string>
+    <string name="tutorial_reset">重新显示全屏播放器操作说明</string>
+    <string name="tutorial_reset_done">下次打开全屏播放器时会显示</string>
+    <string name="keep_screen_on">屏幕常亮</string>
+    <string name="play_mode_sequence">顺序播放</string>
+    <string name="play_mode_repeat_all">列表循环</string>
+    <string name="play_mode_repeat_one">单曲循环</string>
+    <string name="play_mode_shuffle">随机播放</string>
+    <string name="action_previous">上一首</string>
+    <string name="action_next">下一首</string>
 </resources>

@@ -566,8 +566,8 @@ private fun TopSongRow(song: Song, rank: Int, context: Context) {
     }
     LaunchedEffect(song.data) {
         withContext(Dispatchers.IO) {
-            val bmp = CoverArtCache.loadBitmapFromDisk(context, song.data)
-                ?: CoverArtCache.loadAlbumArtFromMediaStore(context, song.data)
+            val bmp = CoverArtCache.loadThumb(context, song.data)
+                ?: CoverArtCache.loadAnyLocal(context, song.data)
             if (bmp != null) bitmap = bmp.asImageBitmap()
         }
     }

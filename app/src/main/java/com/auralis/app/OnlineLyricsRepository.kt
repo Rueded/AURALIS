@@ -55,20 +55,41 @@ object OnlineLyricsRepository {
     private const val PC_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"
 
-    // ── 磁盘缓存路径 ──────────────────────────────────────────────────────────
+    // ── 磁盘存储 ──────────────────────────────────────────────────────────────
+    // 歌词放在 filesDir/lyrics_v1（不是 cacheDir）：系统清理缓存、用户点"清除缓存"都不会丢，
+    // 联网拿到的歌词只拿一次，手动选过的也一直保留。键用路径 MD5（以前是 hashCode，会撞）。
 
-    // 💡 修复2：用 context.cacheDir（internal），卸载 app 时自动清除
+    private const val NEGATIVE_TTL_MS = 12L * 3600 * 1000     // "查过没有歌词"的记录保留 12 小时
+
+    private fun storeDir(context: Context): File =
+        File(context.applicationContext.filesDir, "lyrics_v1").also { it.mkdirs() }
+
     private fun diskCacheFile(audioPath: String, context: Context): File {
-        purgeLegacyCacheOnce(context)
-        val dir = File(context.cacheDir, "lyrics_cache_v3").also { it.mkdirs() }
-        return File(dir, "${audioPath.hashCode()}.lrc")
+        val file = File(storeDir(context), "${CoverArtCache.pathToKey(audioPath)}.lrc")
+        migrateLegacy(audioPath, file, context)
+        return file
     }
 
-    // 旧版本没有做严格匹配，缓存里可能躺着别的歌的歌词；换一个目录名，旧缓存自然作废并清掉。
-    private val legacyPurged = java.util.concurrent.atomic.AtomicBoolean(false)
-    private fun purgeLegacyCacheOnce(context: Context) {
-        if (!legacyPurged.compareAndSet(false, true)) return
-        try { File(context.cacheDir, "lyrics_cache").deleteRecursively(); File(context.cacheDir, "lyrics_cache_v2").deleteRecursively() } catch (_: Exception) {}
+    private fun noneMarker(audioPath: String, context: Context) =
+        File(storeDir(context), "${CoverArtCache.pathToKey(audioPath)}.none")
+
+    /** 旧版（cacheDir/lyrics_cache_v3，以 hashCode 为名）里的歌词，第一次用到时搬过来，手动选过的也不会丢。 */
+    private fun migrateLegacy(audioPath: String, target: File, context: Context) {
+        if (target.exists()) return
+        try {
+            val old = File(File(context.cacheDir, "lyrics_cache_v3"), "${audioPath.hashCode()}.lrc")
+            if (old.exists()) { old.copyTo(target, overwrite = false); old.delete() }
+        } catch (_: Exception) {}
+    }
+
+    private fun isNegativeCached(audioPath: String, context: Context): Boolean {
+        val m = noneMarker(audioPath, context)
+        if (!m.exists()) return false
+        return System.currentTimeMillis() - m.lastModified() < NEGATIVE_TTL_MS
+    }
+
+    private fun markNegative(audioPath: String, context: Context) {
+        try { noneMarker(audioPath, context).writeText("none") } catch (_: Exception) {}
     }
 
     private fun readDiskCache(audioPath: String, context: Context): LyricsResult? {
@@ -95,6 +116,7 @@ object OnlineLyricsRepository {
             if (result.source == LyricsSource.NONE || result.rawLrc.isBlank()) return
             val file = diskCacheFile(audioPath, context)
             file.writeText("${result.source.name}\n${result.rawLrc}")
+            noneMarker(audioPath, context).delete()
         } catch (e: Exception) {
             Log.w(TAG, "写磁盘歌词缓存失败：${e.message}")
         }
@@ -148,9 +170,28 @@ object OnlineLyricsRepository {
         if (!forceOnline) {
             val disk = readDiskCache(audioPath, context)
             if (disk != null) {
-                memoryCache[audioPath] = disk
+                var res: LyricsResult = disk
+                // 旧缓存里的逐行歌词：每首歌只试一次，看看网易云有没有逐字版本（试过的会记下时间）
+                val wordOn = context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE).getBoolean("word_lyrics_enabled", true)
+                val meta = SongMetaStore.peek(context, audioPath)
+                if (wordOn && disk.lines.none { it.words != null } && disk.source != LyricsSource.NETEASE && (meta == null || meta.lyricsCheckedAt == 0L)) {
+                    val kw = buildKeyword(title, artist, context)
+                    val unknown = context.getString(R.string.unknown_artist)
+                    val hasArt = artist.isNotBlank() && artist.trim() != unknown
+                    val kws = if (hasArt) listOf(kw, title.trim()).distinct() else listOf(kw)
+                    val (up, st) = tryNeteaseWordLevel(kws, LyricsQuery(title.trim(), artist.trim(), (durationMs / 1000L).toInt()), durationMs, context)
+                    res = up ?: disk.copy(wordInfo = st)
+                    if (up != null) writeDiskCache(audioPath, up, context)
+                    try {
+                        SongMetaStore.updateByPath(context, audioPath) {
+                            it.lyricsCheckedAt = System.currentTimeMillis(); it.lyricsSource = res.source.name
+                            it.lyricsWord = res.lines.any { l -> l.words != null }; it.lyricsState = LYRICS_HAS
+                        }
+                    } catch (_: Exception) {}
+                }
+                memoryCache[audioPath] = res
                 Log.d(TAG, "使用磁盘歌词缓存：$audioPath")
-                return@withContext disk
+                return@withContext res
             }
         }
 
@@ -158,6 +199,12 @@ object OnlineLyricsRepository {
             memoryCache[audioPath]?.let {
                 if (it.source != LyricsSource.NONE) return@withContext it
             }
+        }
+
+        // 12 小时内查过确实没有：直接返回，不再每次打开都去 4 个平台重新搜（手动搜索 / 强制刷新不受影响）
+        if (!forceOnline && isNegativeCached(audioPath, context)) {
+            Log.d(TAG, "歌词负缓存命中：$audioPath")
+            return@withContext LyricsResult(emptyList(), LyricsSource.NONE)
         }
 
         val keyword = buildKeyword(title, artist, context)
@@ -214,6 +261,20 @@ object OnlineLyricsRepository {
 
         memoryCache[audioPath] = finalResult
         writeDiskCache(audioPath, finalResult, context)
+        if (finalResult.lines.isEmpty()) markNegative(audioPath, context)
+        // 把歌词状态记进元数据，列表 / 统计以后可以直接用
+        try {
+            SongMetaStore.updateByPath(context, audioPath) {
+                it.lyricsCheckedAt = System.currentTimeMillis()
+                it.lyricsSource = finalResult.source.name
+                it.lyricsWord = finalResult.lines.any { l -> l.words != null }
+                it.lyricsState = when {
+                    finalResult.lines.isEmpty() -> LYRICS_NONE
+                    LyricsMatcher.isInstrumentalPlaceholder(finalResult.lines) -> LYRICS_INSTRUMENTAL
+                    else -> LYRICS_HAS
+                }
+            }
+        } catch (_: Exception) {}
 
         finalResult
     }
@@ -222,21 +283,11 @@ object OnlineLyricsRepository {
         memoryCache.remove(audioPath)
         try {
             diskCacheFile(audioPath, context).delete()
+            noneMarker(audioPath, context).delete()
             Log.d(TAG, "已清除歌词缓存：$audioPath")
         } catch (e: Exception) {
             Log.w(TAG, "清除磁盘歌词缓存失败：${e.message}")
         }
-    }
-
-    suspend fun refreshFromNetwork(
-        audioPath: String,
-        title: String,
-        artist: String,
-        context: Context,
-        durationMs: Long = 0L
-    ): LyricsResult {
-        clearCache(audioPath, context)
-        return getLyrics(audioPath, title, artist, context, forceOnline = true, durationMs = durationMs)
     }
 
     fun updateCacheMemoryAndDisk(audioPath: String, result: LyricsResult, context: Context) {
@@ -351,22 +402,6 @@ object OnlineLyricsRepository {
     }
 
     // ── 工具 ──────────────────────────────────────────────────────────────────
-
-    private fun getJson(
-        url: String,
-        headers: Map<String, String> = emptyMap()
-    ): JSONObject? {
-        return try {
-            val req = Request.Builder().url(url).apply {
-                headers.forEach { (k, v) -> addHeader(k, v) }
-            }.build()
-            val body = client.newCall(req).execute().use { it.body?.string() }
-                ?: return null
-            JSONObject(body)
-        } catch (e: Exception) {
-            null
-        }
-    }
 
     private fun buildKeyword(title: String, artist: String, context: Context): String {
         val t = title.trim()

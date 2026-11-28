@@ -139,7 +139,14 @@ object LrcParser {
             val b = sorted.getOrNull(i + 1)
             if (b != null && isSamePair(a, b) && a.translation == null && b.words == null &&
                 a.text != b.text && !CREDIT_RE.containsMatchIn(a.text) && !CREDIT_RE.containsMatchIn(b.text)) {
-                out.add(a.copy(translation = b.text))
+                // 有些本地双语 LRC 把译文排在原文前面。系统语言是中文时，"汉字占绝大多数"的那一行当译文、
+                // 另一行（英文 / 日文 / 韩文）当原文——避免迷你歌词显示成译文。两行都带逐字信息时不对调。
+                if (a.words == null && java.util.Locale.getDefault().language == "zh" &&
+                    hanRatio(a.text) > 0.6f && hanRatio(b.text) < 0.25f && b.text.any { it.isLetter() }) {
+                    out.add(b.copy(timeMs = a.timeMs, translation = a.text))
+                } else {
+                    out.add(a.copy(translation = b.text))
+                }
                 i += 2
             } else {
                 out.add(a)
@@ -171,5 +178,12 @@ object LrcParser {
             if (best >= 0 && bestD <= 400L) { used.add(best); sb.append(ts(orig[best].timeMs)).append(t.text).append('\n') }
         }
         return sb.toString()
+    }
+
+    private fun hanRatio(t: String): Float {
+        val letters = t.count { it.isLetter() }
+        if (letters == 0) return 0f
+        val han = t.count { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
+        return han.toFloat() / letters
     }
 }

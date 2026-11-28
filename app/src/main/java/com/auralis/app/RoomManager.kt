@@ -65,9 +65,6 @@ object RoomManager {
     private val _lastAppliedUpdatedAtMs = MutableStateFlow(0L)
     val lastAppliedUpdatedAtMs: StateFlow<Long> = _lastAppliedUpdatedAtMs.asStateFlow()
 
-    fun markApplied(updatedAtMs: Long) {
-        _lastAppliedUpdatedAtMs.value = updatedAtMs
-    }
 
     fun join(device: DiscoveredDevice) {
         _joinedHost.value = device

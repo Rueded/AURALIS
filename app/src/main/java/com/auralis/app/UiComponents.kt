@@ -2,6 +2,13 @@ package com.auralis.app
 
 import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.*
@@ -20,6 +27,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.*
@@ -105,10 +115,30 @@ fun PremiumTabBar(
     modifier: Modifier = Modifier
 ) {
     val primary = MaterialTheme.colorScheme.primary
+    val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     LazyRow(
+        state = rowState,
         modifier = modifier
             .fillMaxWidth()
+            // 左右边缘渐隐：后面（或前面）还有胶囊时，边缘淡出，提示可以滑动
+            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val fade = 28.dp.toPx() / size.width
+                if (rowState.canScrollForward) {
+                    drawRect(
+                        Brush.horizontalGradient(0f to Color.Black, (1f - fade) to Color.Black, 1f to Color.Transparent),
+                        blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                    )
+                }
+                if (rowState.canScrollBackward) {
+                    drawRect(
+                        Brush.horizontalGradient(0f to Color.Transparent, fade to Color.Black, 1f to Color.Black),
+                        blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                    )
+                }
+            }
             .padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -670,15 +700,17 @@ fun GlowPlayButton(
     size: androidx.compose.ui.unit.Dp = 72.dp,
     iconSize: androidx.compose.ui.unit.Dp = 36.dp
 ) {
+    val vivid = LocalVividBackground.current
     val primary = MaterialTheme.colorScheme.primary
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val fill = if (vivid) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.95f) else primary
+    val iconTint = if (vivid) androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onPrimary
+    val glow = if (vivid) androidx.compose.ui.graphics.Color.White else primary
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    // 播放态本身的呼吸缩放，跟按压时的瞬时回弹是两套独立的动画叠在一起：
-    // 前者是"正在播放"的持续状态反馈，后者是"手指按下去那一下"的即时触觉回应
+    // 播放态的轻微"呼吸"放大，和按下去那一下的回弹，是两套独立的动画叠在一起
     val playScale by animateFloatAsState(
-        targetValue = if (isPlaying) 1.04f else 1f,
+        targetValue = if (isPlaying) 1.03f else 1f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
         label = "playScale"
     )
@@ -687,34 +719,48 @@ fun GlowPlayButton(
         animationSpec = com.auralis.app.ui.theme.AuralisMotion.snappy,
         label = "pressScale"
     )
+    // 外圈光环：播放时扩大并变亮，暂停时收回，比以前常驻的一圈半透明色块更克制
+    val ringScale by animateFloatAsState(if (isPlaying) 1.22f else 1.10f, spring(dampingRatio = 0.7f, stiffness = 260f), label = "ringScale")
+    val ringAlpha by animateFloatAsState(if (isPlaying) 0.28f else 0.12f, tween(300), label = "ringAlpha")
     val scale = playScale * pressScale
 
     Box(
         modifier = Modifier
-            .size(size + 8.dp)
+            .size(size + 16.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale },
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .size(size + 12.dp)
-                .background(primary.copy(alpha = 0.2f), CircleShape)
+                .size(size)
+                .graphicsLayer { scaleX = ringScale; scaleY = ringScale }
+                .border(1.5.dp, glow.copy(alpha = ringAlpha), CircleShape)
         )
         Box(
             modifier = Modifier
                 .size(size)
-                .shadow(com.auralis.app.ui.theme.AuralisElevation.level4, CircleShape, spotColor = primary.copy(alpha = 0.45f))
+                .shadow(com.auralis.app.ui.theme.AuralisElevation.level3, CircleShape, spotColor = glow.copy(alpha = 0.40f))
                 .clip(CircleShape)
-                .background(Brush.radialGradient(listOf(primary.copy(0.85f), primary)))
+                .background(fill)
                 .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                stringResource(R.string.content_desc_play_pause),
-                modifier = Modifier.size(iconSize),
-                tint = onPrimary
-            )
+            // 播放 / 暂停图标：缩放 + 淡入淡出的形变，不再硬切
+            AnimatedContent(
+                targetState = isPlaying,
+                transitionSpec = {
+                    (fadeIn(tween(160)) + scaleIn(initialScale = 0.6f, animationSpec = tween(200))) togetherWith
+                        (fadeOut(tween(110)) + scaleOut(targetScale = 0.6f, animationSpec = tween(140)))
+                },
+                label = "playPauseIcon"
+            ) { playing ->
+                Icon(
+                    if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    stringResource(R.string.content_desc_play_pause),
+                    modifier = Modifier.size(iconSize),
+                    tint = iconTint
+                )
+            }
         }
     }
 }

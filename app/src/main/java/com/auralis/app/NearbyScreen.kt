@@ -125,9 +125,6 @@ fun NearbyScreen(
         }
     }
 
-    // 合并：把 discoveredDevices 按 UUID 匹配到 boundDevices
-    val onlineDeviceIds = discoveredDevices.map { it.deviceId }.toSet()
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -1202,7 +1199,7 @@ suspend fun pushSongs(
         }
 
         val first = existing.first()
-        val coverBitmap = CoverArtCache.loadBitmapFromDisk(context, first.data)
+        val coverBitmap = CoverArtCache.loadAnyLocal(context, first.data)
         val coverB64 = if (coverBitmap != null) {
             val small = Bitmap.createScaledBitmap(coverBitmap, 120, 120, true)
             val bos   = ByteArrayOutputStream()

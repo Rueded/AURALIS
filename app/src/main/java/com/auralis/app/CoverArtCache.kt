@@ -15,66 +15,151 @@ import java.io.File
 import java.security.MessageDigest
 
 /**
- * 封面磁盘/内存缓存：使用路径 MD5 作为键，避免 hashCode 冲突导致串图。
+ * 封面的持久化存储（路径 MD5 作键，避免 hashCode 冲突串图）。全部放在 filesDir/covers：
+ *   <key>_t.webp  256px 缩略图（列表用，所有歌曲都有）
+ *   <key>.webp    联网抓到 / 用户手动选的高清图（≤1200px）——内嵌封面不再重复存盘，直接从文件里读
+ * 以前统一放在 cacheDir，系统清理缓存就全没了，而且内嵌封面每次打开都会重新解码再压缩写盘。
  */
 object CoverArtCache {
     private const val TAG = "CoverArtCache"
-    private const val DIR = "audio_meta_cache"
+    private const val DIR = "covers"
+    private const val LEGACY_DIR = "audio_meta_cache"
+    const val THUMB_SIZE = 256
+    private const val HI_MAX = 1200
+    private const val NEGATIVE_TTL_MS = 7L * 24 * 3600 * 1000
 
     fun pathToKey(path: String): String {
         val md = MessageDigest.getInstance("MD5")
         return md.digest(path.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
 
-    fun imageFile(context: Context, path: String): File =
-        File(cacheDir(context), "${pathToKey(path)}.webp")
+    private fun dir(context: Context): File =
+        File(context.applicationContext.filesDir, DIR).also { if (!it.exists()) it.mkdirs() }
 
-    fun metaFile(context: Context, path: String): File =
-        File(cacheDir(context), "${pathToKey(path)}.txt")
+    private fun legacyDir(context: Context): File = File(context.applicationContext.cacheDir, LEGACY_DIR)
 
-    private fun cacheDir(context: Context): File =
-        File(context.cacheDir, DIR).also { if (!it.exists()) it.mkdirs() }
+    private fun hiFile(context: Context, path: String) = File(dir(context), "${pathToKey(path)}.webp")
+    private fun thumbFile(context: Context, path: String) = File(dir(context), "${pathToKey(path)}_t.webp")
 
-    /** 删除指定歌曲的封面缓存（含旧 hashCode 键，便于迁移） */
-    fun invalidate(context: Context, path: String) {
-        AudioCache.removeFromMemory(path)
-        imageFile(context, path).delete()
-        metaFile(context, path).delete()
-        // 清理旧版 hashCode 缓存
-        val legacy = File(cacheDir(context), "${path.hashCode()}.webp")
-        val legacyTxt = File(cacheDir(context), "${path.hashCode()}.txt")
-        legacy.delete()
-        legacyTxt.delete()
+    // ── 解码辅助 ─────────────────────────────────────────────────────────────
+
+    fun readEmbeddedPicture(path: String): ByteArray? {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            r.setDataSource(path)
+            r.embeddedPicture
+        } catch (e: Exception) {
+            null
+        } finally {
+            try { r.release() } catch (_: Exception) {}
+        }
     }
 
-    fun invalidateAll(context: Context) {
-        AudioCache.clearMemory()
-        cacheDir(context).deleteRecursively()
-        cacheDir(context).mkdirs()
+    /** 按长边不超过 [maxSide] 解码（内嵌封面经常是 3000px 的大图，没必要整张解出来）。 */
+    fun decodeSampled(bytes: ByteArray, maxSide: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            val side = maxOf(bounds.outWidth, bounds.outHeight)
+            while (side / (sample * 2) >= maxSide) sample *= 2
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            })
+        } catch (e: Throwable) { null }
     }
+
+    // ── 缩略图 ───────────────────────────────────────────────────────────────
+
+    /** 生成并保存 256px 缩略图，返回缩略图（RGB_565，省内存）。 */
+    fun saveThumb(context: Context, path: String, source: Bitmap): Bitmap {
+        val side = maxOf(source.width, source.height)
+        val scaled = if (side <= THUMB_SIZE) source else {
+            val ratio = THUMB_SIZE.toFloat() / side
+            Bitmap.createScaledBitmap(source, (source.width * ratio).toInt().coerceAtLeast(1), (source.height * ratio).toInt().coerceAtLeast(1), true)
+        }
+        try {
+            thumbFile(context, path).outputStream().use { scaled.compress(Bitmap.CompressFormat.WEBP, 82, it) }
+        } catch (e: Exception) {
+            Log.w(TAG, "保存缩略图失败: ${e.message}")
+        }
+        return scaled
+    }
+
+    fun loadThumb(context: Context, path: String): Bitmap? {
+        val f = thumbFile(context, path)
+        if (!f.exists()) return null
+        return try {
+            BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 })
+        } catch (e: Throwable) { null }
+    }
+
+    // ── 联网 / 手动选择的高清图 ──────────────────────────────────────────────
 
     fun loadBitmapFromDisk(context: Context, path: String): Bitmap? {
-        val file = imageFile(context, path)
-        if (!file.exists()) {
-            val legacy = File(cacheDir(context), "${path.hashCode()}.webp")
-            if (!legacy.exists()) return null
-            return BitmapFactory.decodeFile(legacy.absolutePath)
-        }
-        return BitmapFactory.decodeFile(file.absolutePath)
+        val f = hiFile(context, path)
+        if (f.exists()) return try { BitmapFactory.decodeFile(f.absolutePath) } catch (e: Throwable) { null }
+        // 迁移：旧版放在 cacheDir 里。只有"够大"的才当作高清图搬过来（旧版会把列表缩略图也存在同一个文件名里）
+        val legacy = File(legacyDir(context), "${pathToKey(path)}.webp")
+        if (!legacy.exists()) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(legacy.absolutePath, bounds)
+            if (maxOf(bounds.outWidth, bounds.outHeight) >= 500) {
+                legacy.copyTo(f, overwrite = true)
+                BitmapFactory.decodeFile(f.absolutePath)
+            } else null
+        } catch (e: Throwable) { null }
     }
 
     fun saveBitmap(context: Context, path: String, bitmap: Bitmap) {
         try {
-            imageFile(context, path).outputStream().use {
-                bitmap.compress(Bitmap.CompressFormat.WEBP, 90, it)
+            val side = maxOf(bitmap.width, bitmap.height)
+            val out = if (side <= HI_MAX) bitmap else {
+                val ratio = HI_MAX.toFloat() / side
+                Bitmap.createScaledBitmap(bitmap, (bitmap.width * ratio).toInt(), (bitmap.height * ratio).toInt(), true)
             }
+            hiFile(context, path).outputStream().use { out.compress(Bitmap.CompressFormat.WEBP, 90, it) }
         } catch (e: Exception) {
             Log.e(TAG, "保存封面失败: ${e.message}")
         }
     }
 
+    /** 最近查过确实没有封面：联网抓取方可以直接跳过。 */
+    fun recentlyMissed(context: Context, path: String): Boolean {
+        val m = SongMetaStore.peek(context, path) ?: return false
+        return m.coverState == COVER_NONE && System.currentTimeMillis() - m.coverCheckedAt < NEGATIVE_TTL_MS
+    }
+
+    fun markMissing(context: Context, path: String) {
+        try { SongMetaStore.updateByPath(context, path) { it.coverState = COVER_NONE; it.coverCheckedAt = System.currentTimeMillis() } } catch (_: Exception) {}
+    }
+
+    /** 删除指定歌曲的全部封面数据（缩略图、高清图、旧缓存、封面状态、主题色），下次重新获取。 */
+    fun invalidate(context: Context, path: String) {
+        AudioCache.removeFromMemory(path)
+        hiFile(context, path).delete()
+        thumbFile(context, path).delete()
+        File(legacyDir(context), "${pathToKey(path)}.webp").delete()
+        File(legacyDir(context), "${pathToKey(path)}.txt").delete()
+        try {
+            SongMetaStore.updateByPath(context, path) {
+                it.coverState = COVER_UNKNOWN; it.coverCheckedAt = 0L; it.theme = null
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun invalidateAll(context: Context) {
+        AudioCache.clearMemory()
+        dir(context).deleteRecursively()
+        dir(context).mkdirs()
+        legacyDir(context).deleteRecursively()
+    }
+
     /**
-     * 加载封面：内嵌 → 磁盘 → 网络；仅在 path 仍为当前播放时更新全局主题。
+     * 全屏 / 切歌时加载高清封面：内嵌（直接读文件）→ 之前联网存下的高清图 → 联网（带 7 天负缓存）→ 系统媒体库。
+     * 仅在 path 仍为当前播放时更新全局主题。
      */
     suspend fun loadCover(
         context: Context,
@@ -88,85 +173,57 @@ object CoverArtCache {
 
         val requestPath = path
         var bitmap: Bitmap? = null
+        var fromNetwork = false
 
         if (!forceNetwork) {
-            try {
-                val retriever = android.media.MediaMetadataRetriever()
-                retriever.setDataSource(path)
-                val pic = retriever.embeddedPicture
-                retriever.release()
-                if (pic != null) {
-                    bitmap = BitmapFactory.decodeByteArray(pic, 0, pic.size)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "读取内嵌封面失败: ${e.message}")
-            }
-
-            if (bitmap == null) {
-                bitmap = loadBitmapFromDisk(context, path)
-            }
+            readEmbeddedPicture(path)?.let { bitmap = decodeSampled(it, 2048) }
+            if (bitmap == null) bitmap = loadBitmapFromDisk(context, path)
         }
 
         if (bitmap == null || forceNetwork) {
-            // 🚨 修改这里：传入 context
-            bitmap = CoverFetcher.fetchHighResCover(context, title, artist)
-            if (bitmap == null && !forceNetwork) {
-                bitmap = loadAlbumArtFromMediaStore(context, path)
+            val meta = SongMetaStore.peek(context, path)
+            val recentlyMissed = !forceNetwork && meta?.coverState == COVER_NONE &&
+                    System.currentTimeMillis() - meta.coverCheckedAt < NEGATIVE_TTL_MS
+            if (!recentlyMissed) {
+                bitmap = CoverFetcher.fetchHighResCover(context, title, artist)
+                fromNetwork = bitmap != null
+            }
+            if (bitmap == null && !forceNetwork) bitmap = loadAlbumArtFromMediaStore(context, path)
+            if (bitmap == null && !recentlyMissed && !forceNetwork) {
+                try { SongMetaStore.updateByPath(context, path) { it.coverState = COVER_NONE; it.coverCheckedAt = System.currentTimeMillis() } } catch (_: Exception) {}
             }
         }
 
         bitmap?.let { bmp ->
-            saveBitmap(context, path, bmp)
+            // 只有联网拿到的高清图才落盘；内嵌封面本来就在音频文件里，不重复存
+            if (fromNetwork) saveBitmap(context, path, bmp)
+            if (!thumbFile(context, path).exists() || fromNetwork) saveThumb(context, path, bmp)
+            try {
+                SongMetaStore.updateByPath(context, path) {
+                    it.coverState = if (fromNetwork) COVER_NETWORK else COVER_LOCAL
+                    it.coverCheckedAt = System.currentTimeMillis()
+                }
+            } catch (_: Exception) {}
             val image = bmp.asImageBitmap()
             AudioCache.putCoverInMemory(path, image)
             if (updateGlobalTheme && requestPath == PlayerStateHolder.currentPath) {
-                PlayerStateHolder.updateFromBitmap(bmp, requestPath)
+                PlayerStateHolder.updateFromBitmap(bmp, requestPath, force = fromNetwork || forceNetwork)
             }
             return@withContext image
+        }
+        // 没有任何封面：用兜底渐变封面的颜色驱动主题色，背景才会随切歌变化
+        if (updateGlobalTheme && requestPath == PlayerStateHolder.currentPath) {
+            PlayerStateHolder.applyFallbackColors(requestPath, generateElegantColors(requestPath))
         }
         null
     }
 
-    /** 强制重新拉取当前歌曲封面 */
-    suspend fun refreshCover(
-        context: Context,
-        path: String,
-        title: String,
-        artist: String
-    ): ImageBitmap? {
-        invalidate(context, path)
-        return loadCover(context, path, title, artist, forceNetwork = true, updateGlobalTheme = true)
-    }
-
-    /** 为无内嵌封面的歌曲批量重新爬取网络封面 */
-    suspend fun refreshAllOnlineCovers(
-        context: Context,
-        songs: List<Song>,
-        onProgress: ((done: Int, total: Int) -> Unit)? = null
-    ): Int = withContext(Dispatchers.IO) {
-        var refreshed = 0
-        songs.forEachIndexed { index, song ->
-            val needsNetwork = try {
-                val r = android.media.MediaMetadataRetriever()
-                r.setDataSource(song.data)
-                val pic = r.embeddedPicture
-                r.release()
-                pic == null
-            } catch (_: Exception) {
-                true
-            }
-            if (needsNetwork) {
-                invalidate(context, song.data)
-                val bmp = loadCover(
-                    context, song.data, song.title, song.artist,
-                    forceNetwork = true,
-                    updateGlobalTheme = song.data == PlayerStateHolder.currentPath
-                )
-                if (bmp != null) refreshed++
-            }
-            onProgress?.invoke(index + 1, songs.size)
-        }
-        refreshed
+    /** 取"任何一张能拿到的本地封面"：内嵌 → 联网存下的高清图 → 缩略图 → 系统媒体库。历史页 / 分享等不关心封面来源的地方用。 */
+    suspend fun loadAnyLocal(context: Context, path: String): Bitmap? = withContext(Dispatchers.IO) {
+        readEmbeddedPicture(path)?.let { decodeSampled(it, 1024) }
+            ?: loadBitmapFromDisk(context, path)
+            ?: loadThumb(context, path)
+            ?: loadAlbumArtFromMediaStore(context, path)
     }
 
     suspend fun loadAlbumArtFromMediaStore(context: Context, path: String): Bitmap? {

@@ -100,9 +100,6 @@ interface SongDao {
 """)
     suspend fun getDailyPlayCounts(start: Long, end: Long): List<DayCount>
 
-    // 总计：历史记录总条数（用于"共听了X首次"展示）
-    @Query("SELECT COUNT(*) FROM play_history")
-    suspend fun getTotalHistoryCount(): Int
 
     // 总计：累计收听时长（毫秒）
     @Query("SELECT SUM(durationListened) FROM play_history")
@@ -140,9 +137,6 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE data = :audioPath LIMIT 1")
     suspend fun getSongByPath(audioPath: String): Song?
 
-    // 👇 建议新增：如果你想在删除文件时也同步清理歌单关联，可以加这个
-    @Query("DELETE FROM playlist_songs WHERE songPath = :songPath")
-    suspend fun removeSongFromAllPlaylists(songPath: String)
 
     // ── Google Drive 备份 / 恢复 ──
     @Query("UPDATE songs SET isFavorite = :isFavorite, playCount = :playCount, lastPlayed = :lastPlayed WHERE data = :audioPath")

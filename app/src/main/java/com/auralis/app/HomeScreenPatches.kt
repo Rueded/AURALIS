@@ -244,6 +244,15 @@ fun SongCoverThumb(
         }
     }
 
+    // 联网封面在后台抓到之后通知这里刷新（不再让列表等网络）
+    LaunchedEffect(song.data) {
+        AudioCache.coverUpdates.collect { p ->
+            if (p == song.data && !(isCurrentSong && playingPath == song.data)) {
+                AudioCache.getFromMemory(p)?.bitmap?.let { bitmap = it }
+            }
+        }
+    }
+
     LaunchedEffect(song.data) {
         if (bitmap != null) return@LaunchedEffect
         val disk = AudioCache.loadFromDisk(context, song)
@@ -304,7 +313,8 @@ fun SongItemUI(
     val scope = rememberCoroutineScope()
 
     val cachedInfo = AudioCache.getFromMemory(song.data)
-    var spec by remember(song.data) { mutableStateOf(cachedInfo?.spec) }
+    // 音质标瞬间出现：先用歌曲记录里的位深 / 采样率 / 估算码率，后台读到精确值后再更新
+    var spec by remember(song.data) { mutableStateOf(cachedInfo?.spec ?: AudioCache.quickSpec(song)) }
 
     var showButtonMenu    by remember { mutableStateOf(false) }
     var showTouchMenu     by remember { mutableStateOf(false) }
@@ -337,13 +347,12 @@ fun SongItemUI(
     }
 
     LaunchedEffect(song.data) {
-        if (spec != null) return@LaunchedEffect
         val mem = AudioCache.getFromMemory(song.data)
-        if (mem != null) { spec = mem.spec; return@LaunchedEffect }
+        if (mem?.spec != null) { spec = mem.spec; return@LaunchedEffect }
         val disk = AudioCache.loadFromDisk(context, song)
-        if (disk != null) { spec = disk.spec; return@LaunchedEffect }
+        if (disk?.spec != null) { spec = disk.spec; return@LaunchedEffect }
         delay(250)
-        spec = AudioCache.extractAndSave(context, song).spec
+        AudioCache.extractAndSave(context, song).spec?.let { spec = it }
     }
 
     val marqueeModifier =

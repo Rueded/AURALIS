@@ -19,6 +19,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableLongStateOf
@@ -271,7 +277,7 @@ fun InlineOverlayCard(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.45f))
+                .background(Color.Black.copy(alpha = 0.32f))
                 .clickable(
                     indication = null,
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
@@ -284,6 +290,12 @@ fun InlineOverlayCard(
                 visibleState = cardState,
                 enter = slideInVertically(tween(260)) { it / 2 } + fadeIn(tween(200))
             ) {
+                // 玻璃质感：半透明底 + 发丝描边 + 顶部一层淡淡的高光（和玻璃风格的胶囊同一套语言）。
+                // 注意：Compose 没有现成的"背后模糊"，这里用透明度近似，背景的颜色会隐约透出来。
+                val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                val glassFill = if (darkTheme) Color(0xFF14141C).copy(alpha = 0.62f) else Color.White.copy(alpha = 0.74f)
+                val glassBorder = if (darkTheme) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
+                val highlight = if (darkTheme) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.55f)
                 Surface(
                     modifier = modifier
                         .widthIn(max = 520.dp)
@@ -294,21 +306,171 @@ fun InlineOverlayCard(
                             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                         ) { /* 吞掉点击，别穿透到遮罩 */ },
                     shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.surfaceColorAtElevation(6.dp)
+                    color = glassFill,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, glassBorder)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp), content = content)
+                    Column(
+                        modifier = Modifier
+                            .background(Brush.verticalGradient(listOf(highlight, Color.Transparent), endY = 220f))
+                            .padding(horizontal = 22.dp, vertical = 18.dp),
+                        content = content
+                    )
                 }
             }
         }
     }
 }
 
-/** 封面圆角 + 阴影外框 */
+/** 播放控制区的幽灵图标按钮：没有底色，按下时弹簧缩放；上一首 / 下一首 / 播放模式 / 队列都用它，和播放键、胶囊同一套风格。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TransportIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String?,
+    onClick: () -> Unit,
+    size: Dp,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.82f else 1f, spring(dampingRatio = 0.55f, stiffness = 500f), label = "transportScale")
+    val body: @Composable () -> Unit = {
+        Box(
+            modifier = modifier
+                .size(size + 20.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(CircleShape)
+                .clickable(interactionSource = source, indication = null, onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, description, modifier = Modifier.size(size), tint = tint)
+        }
+    }
+    // 有说明文字的按钮（播放模式 / 上一首 / 下一首 / 队列）长按显示功能说明
+    if (description != null) {
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            tooltip = { PlainTooltip { Text(description) } },
+            state = rememberTooltipState()
+        ) { body() }
+    } else body()
+}
+
+
+/**
+ * 首次打开全屏播放器时的操作说明：一张卡片把所有手势和没有文字的按钮讲清楚，只出现一次；
+ * 设置里可以"重新显示操作说明"。画在播放器自己的窗口里（和其他面板一样不弹系统窗口）。
+ */
+@Composable
+fun PlayerTutorialCard(visible: Boolean, onDone: () -> Unit) {
+    InlineOverlayCard(visible = visible, onDismiss = onDone) {
+        Text(stringResource(R.string.tutorial_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        listOf(
+            Icons.Filled.TouchApp to R.string.tutorial_cover,
+            Icons.Filled.SwapHoriz to R.string.tutorial_swipe_pages,
+            Icons.Filled.Subtitles to R.string.tutorial_mini_lyric,
+            Icons.Filled.Tune to R.string.tutorial_tools,
+            Icons.Filled.ExpandMore to R.string.tutorial_close,
+            Icons.Filled.Info to R.string.tutorial_long_press
+        ).forEach { (icon, text) ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(
+                    modifier = Modifier.size(32.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary.ensureReadableOnDark())
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(stringResource(text), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(top = 5.dp))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(onClick = onDone, modifier = Modifier.align(Alignment.End)) {
+            Text(stringResource(R.string.tutorial_got_it))
+        }
+    }
+}
+
+
+/** 封面外框（款式由 [LocalCoverStyle] 决定：圆角方块 / 黑胶唱片 / 融入背景）。 */
 fun Modifier.playerCoverFrame(size: Dp, corner: Dp = 24.dp, glowColor: Color = Color.Black): Modifier =
     this
         .size(size)
-        .shadow(20.dp, RoundedCornerShape(corner), spotColor = glowColor.copy(alpha = 0.35f))
-        .clip(RoundedCornerShape(corner))
+        .coverStyled(corner, glowColor)
+
+/**
+ * 三种封面款式的外框。放在 composed 里读取 CompositionLocal，所以所有用到 playerCoverFrame / playerCoverFrameSquare 的地方
+ * 自动跟着设置走，不需要逐个改调用。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.coverStyled(corner: Dp, glowColor: Color): Modifier = composed {
+    val style = LocalCoverStyle.current
+    val playing = LocalCoverPlaying.current
+    when (style) {
+        CoverStyle.CARD -> Modifier
+            .shadow(20.dp, RoundedCornerShape(corner), spotColor = glowColor.copy(alpha = 0.35f))
+            .clip(RoundedCornerShape(corner))
+
+        CoverStyle.VINYL -> {
+            // 黑胶：播放时匀速旋转（约 20 秒一圈），暂停时停在当前角度，不会回到起点
+            val angle = remember { Animatable(0f) }
+            LaunchedEffect(playing) {
+                if (playing) {
+                    while (isActive) angle.animateTo(angle.value + 360f, tween(20000, easing = LinearEasing))
+                }
+            }
+            Modifier
+                .shadow(22.dp, CircleShape, spotColor = glowColor.copy(alpha = 0.40f))
+                .clip(CircleShape)
+                .drawWithContent {
+                    drawContent()
+                    // 不随唱片转动的部分：一道固定的高光 + 中心标签 + 轴孔
+                    val r = size.minDimension / 2f
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            listOf(Color.Transparent, Color.White.copy(alpha = 0.14f), Color.Transparent, Color.White.copy(alpha = 0.09f), Color.Transparent),
+                            center
+                        ),
+                        radius = r
+                    )
+                    drawCircle(Color.Black.copy(alpha = 0.88f), r * 0.13f)
+                    drawCircle(Color.White.copy(alpha = 0.45f), r * 0.13f, style = Stroke(width = 2f))
+                    drawCircle(Color.Black, r * 0.035f)
+                }
+                .graphicsLayer { rotationZ = angle.value % 360f }
+                .drawWithContent {
+                    drawContent()
+                    // 跟着唱片转动的纹路
+                    val r = size.minDimension / 2f
+                    listOf(0.32f, 0.44f, 0.56f, 0.68f, 0.80f, 0.92f).forEach { k ->
+                        drawCircle(Color.Black.copy(alpha = 0.10f), r * k, style = Stroke(width = 1.2f))
+                    }
+                }
+        }
+
+        CoverStyle.FADE -> Modifier
+            .clip(RoundedCornerShape(corner * 0.4f))
+            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                // 四边各羽化 14%，封面像从背景里"浮"出来，没有硬边
+                val f = 0.14f
+                drawRect(
+                    Brush.horizontalGradient(0f to Color.Transparent, f to Color.Black, 1f - f to Color.Black, 1f to Color.Transparent),
+                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                )
+                drawRect(
+                    Brush.verticalGradient(0f to Color.Transparent, f to Color.Black, 1f - f to Color.Black, 1f to Color.Transparent),
+                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                )
+            }
+    }
+}
 
 /**
  * 竖屏用的封面容器：边长取"可用宽度 / 可用高度 / [maxSize]"里最小的一个，永远是正方形。
@@ -325,8 +487,7 @@ fun Modifier.playerCoverFrameSquare(maxSize: Dp, corner: Dp = 24.dp, glowColor: 
             val placeable = measurable.measure(Constraints.fixed(side, side))
             layout(side, side) { placeable.place(0, 0) }
         }
-        .shadow(20.dp, RoundedCornerShape(corner), spotColor = glowColor.copy(alpha = 0.35f))
-        .clip(RoundedCornerShape(corner))
+        .coverStyled(corner, glowColor)
 
 /** 封面 / 歌词 分段切换 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -337,9 +498,9 @@ fun CoverLyricsSegmentedControl(
     onLyricsSelect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // 新设计：半透明玻璃底 + 弹簧滑动的高亮滑块 + 图标与文字，选中项颜色渐变。
+    // 半透明玻璃底 + 弹簧滑动的高亮滑块 + 图标与文字；颜色来自统一的控件风格（玻璃 / 实心）
+    val c = controlColors()
     val segW = 96.dp
-    val primary = MaterialTheme.colorScheme.primary
     val thumbX by animateDpAsState(
         targetValue = if (showLyrics) segW else 0.dp,
         animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
@@ -349,10 +510,10 @@ fun CoverLyricsSegmentedControl(
     Box(
         modifier = modifier
             .width(segW * 2 + 6.dp)
-            .height(38.dp)
+            .height(40.dp)
             .clip(shape)
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
-            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), shape)
+            .background(c.container)
+            .border(1.dp, c.border, shape)
             .padding(3.dp)
     ) {
         Box(
@@ -361,8 +522,8 @@ fun CoverLyricsSegmentedControl(
                 .width(segW)
                 .fillMaxHeight()
                 .clip(shape)
-                .background(primary.copy(alpha = 0.22f))
-                .border(1.dp, primary.copy(alpha = 0.38f), shape)
+                .background(c.selectedContainer)
+                .border(1.dp, c.selectedBorder, shape)
         )
         Row(modifier = Modifier.fillMaxSize()) {
             listOf(
@@ -371,7 +532,7 @@ fun CoverLyricsSegmentedControl(
             ).forEach { (isLyrics, icon, label) ->
                 val selected = showLyrics == isLyrics
                 val tint by animateColorAsState(
-                    if (selected) primary.ensureReadableOnDark() else MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (selected) c.selectedContent else c.content,
                     animationSpec = tween(220),
                     label = "segTint"
                 )
@@ -411,7 +572,8 @@ fun MiniLyricTicker(
     lineDurationMs: Long,
     positionProvider: () -> Long,
     modifier: Modifier = Modifier,
-    color: Color = Color.Unspecified
+    color: Color = Color.Unspecified,
+    small: Boolean = false
 ) {
     var containerW by remember { mutableIntStateOf(0) }
     var layout by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
@@ -464,7 +626,7 @@ fun MiniLyricTicker(
             maxLines = 1,
             softWrap = false,
             overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
-            style = MaterialTheme.typography.bodyMedium,
+            style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
             color = color,
             onTextLayout = { layout = it },
             modifier = Modifier
@@ -604,6 +766,7 @@ fun LyricLineItem(
     words: List<LrcWord>? = null,
     translation: String? = null,
     positionProvider: (() -> Long)? = null,
+    showTime: Boolean = true,
     onSeek: () -> Unit
 ) {
     val scale by animateFloatAsState(
@@ -625,24 +788,29 @@ fun LyricLineItem(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = formatTime(timeMs),
-            fontSize = 11.sp,
-            style = androidx.compose.ui.text.TextStyle(
-                color = if (isPausedForInteraction) Color.White.copy(alpha = 0.8f)
-                else Color.White.copy(alpha = 0.25f),
-                shadow = androidx.compose.ui.graphics.Shadow(
-                    color = Color.Black.copy(alpha = 0.8f),
-                    offset = androidx.compose.ui.geometry.Offset(1f, 1f),
-                    blurRadius = 3f
-                )
-            ),
-            modifier = Modifier.width(44.dp),
-            textAlign = TextAlign.End
-        )
-        Spacer(Modifier.width(8.dp))
+        if (showTime) {
+            Text(
+                text = formatTime(timeMs),
+                fontSize = 11.sp,
+                style = androidx.compose.ui.text.TextStyle(
+                    color = if (isPausedForInteraction) Color.White.copy(alpha = 0.8f)
+                    else Color.White.copy(alpha = 0.25f),
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = Color.Black.copy(alpha = 0.8f),
+                        offset = androidx.compose.ui.geometry.Offset(1f, 1f),
+                        blurRadius = 3f
+                    )
+                ),
+                modifier = Modifier.width(44.dp),
+                textAlign = TextAlign.End
+            )
+            Spacer(Modifier.width(8.dp))
+        }
 
+        // weight(1f, fill = false)：先给两侧的占位留出宽度，再让歌词在剩余宽度里换行并居中。
+        // 以前这里没有权重，窄屏（手机横屏）上长句会把右边的占位挤出屏幕，歌词整体偏右、后半句被裁掉。
         Surface(
+            modifier = Modifier.weight(1f, fill = false),
             onClick = onSeek,
             shape = RoundedCornerShape(14.dp),
             color = if (isCurrent) Color.White.copy(alpha = 0.12f) else Color.Transparent
@@ -682,7 +850,7 @@ fun LyricLineItem(
                 if (!translation.isNullOrBlank()) {
                     Text(
                         text = translation,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                         fontSize = (fontSizeSp * 0.78f).sp,
                         textAlign = TextAlign.Center,
                         lineHeight = (fontSizeSp * 0.78f + 6).sp,
@@ -698,58 +866,10 @@ fun LyricLineItem(
                 }
             }
         }
-        Spacer(Modifier.width(50.dp))
+        if (showTime) Spacer(Modifier.width(52.dp))
     }
 }
 
-/** 歌手气泡行（多歌手用间距分隔，无斜杠） */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ArtistChipRow(
-    artist: String,
-    onArtistClick: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false
-) {
-    val artists = artist.split("/").map { it.trim() }.filter { it.isNotEmpty() }
-    if (artists.isEmpty()) return
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(
-            8.dp,
-            Alignment.CenterHorizontally
-        ),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        artists.forEach { name ->
-            Surface(
-                onClick = { onArtistClick(name) },
-                shape = RoundedCornerShape(if (compact) 8.dp else 10.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                )
-            ) {
-                Text(
-                    name,
-                    modifier = Modifier.padding(
-                        horizontal = if (compact) 8.dp else 10.dp,
-                        vertical = if (compact) 3.dp else 4.dp
-                    ),
-                    style = if (compact) MaterialTheme.typography.labelMedium
-                    else MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary.ensureReadableOnDark(),
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
 
 val PLAYER_CHIP_HEIGHT = 24.dp
 
@@ -882,15 +1002,15 @@ fun ArtistChips(
     var expanded by remember(artist) { mutableStateOf(false) }
     val shown = if (expanded || artists.size <= maxVisible) artists else artists.take(maxVisible)
     val hidden = artists.size - shown.size
-    val primary = MaterialTheme.colorScheme.primary
+    val c = controlColors()
 
     shown.forEach { name ->
         Surface(
             onClick = { onArtistClick(name) },
             modifier = Modifier.height(PLAYER_CHIP_HEIGHT),
             shape = RoundedCornerShape(if (compact) 8.dp else 10.dp),
-            color = Color.Transparent,
-            border = androidx.compose.foundation.BorderStroke(1.dp, primary.copy(alpha = 0.35f))
+            color = if (LocalControlStyle.current == ControlStyle.SOLID) c.container else Color.Transparent,
+            border = androidx.compose.foundation.BorderStroke(1.dp, c.selectedBorder.takeIf { it.alpha > 0f } ?: c.border)
         ) {
             Row(
                 modifier = Modifier.fillMaxHeight().padding(horizontal = if (compact) 8.dp else 10.dp),
@@ -900,7 +1020,7 @@ fun ArtistChips(
                     name,
                     modifier = Modifier.widthIn(max = maxChipWidth),
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    color = primary.ensureReadableOnDark(),
+                    color = if (LocalControlStyle.current == ControlStyle.SOLID) c.content else c.selectedContent,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -908,7 +1028,7 @@ fun ArtistChips(
                 Text(
                     " ›",
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    color = primary.ensureReadableOnDark().copy(alpha = 0.7f)
+                    color = (if (LocalControlStyle.current == ControlStyle.SOLID) c.content else c.selectedContent).copy(alpha = 0.7f)
                 )
             }
         }
@@ -918,19 +1038,77 @@ fun ArtistChips(
             onClick = { expanded = true },
             modifier = Modifier.height(PLAYER_CHIP_HEIGHT),
             shape = RoundedCornerShape(if (compact) 8.dp else 10.dp),
-            color = primary.copy(alpha = 0.12f)
+            color = c.container
         ) {
             Box(modifier = Modifier.padding(horizontal = if (compact) 8.dp else 10.dp), contentAlignment = Alignment.Center) {
                 Text(
                     "+$hidden",
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    color = primary.ensureReadableOnDark(),
+                    color = c.content,
                     fontWeight = FontWeight.Medium
                 )
             }
         }
     }
 }
+
+/**
+ * 纯图标的工具按钮（圆形）：长按显示功能说明（Material 3 自带的 Tooltip），选中时用主题色高亮。
+ * 全屏播放器里不再用"收藏 / 更多"这种带文字的胶囊，省空间，也和切换条的新风格一致。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ToolIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    tint: Color? = null
+) {
+    val c = controlColors()
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(description) } },
+        state = rememberTooltipState()
+    ) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier.size(40.dp),
+            shape = CircleShape,
+            color = if (selected) c.selectedContainer else c.container,
+            border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) c.selectedBorder else c.border)
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    icon,
+                    contentDescription = description,
+                    modifier = Modifier.size(20.dp),
+                    tint = tint ?: if (selected) c.selectedContent else c.content
+                )
+            }
+        }
+    }
+}
+
+/** 带长按说明的普通图标按钮：右上角 "<" 展开区里所有没有文字的按钮都用它。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TipIconButton(
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(description) } },
+        state = rememberTooltipState()
+    ) {
+        IconButton(onClick = onClick, modifier = modifier, content = content)
+    }
+}
+
 
 /**
  * 顶栏右侧的工具图标簇：默认收成一个 "<"，点开向左展开，3.5 秒无操作由调用方自动收回。
@@ -948,7 +1126,13 @@ fun CollapsibleToolsHost(
             enter = fadeIn(tween(180)) + expandHorizontally(tween(220), expandFrom = Alignment.End),
             exit = fadeOut(tween(140)) + shrinkHorizontally(tween(200), shrinkTowards = Alignment.End)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, content = content)
+            // 展开区限制最大宽度并允许横向滑动：图标再多也只会在条里滑动，不会把顶栏挤高、让整个界面往下掉
+            val maxW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 110).dp
+            Row(
+                modifier = Modifier.widthIn(max = maxW).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content
+            )
         }
         IconButton(onClick = onToggle) {
             Icon(
@@ -1016,13 +1200,13 @@ fun PlayerToolChip(
     modifier: Modifier = Modifier,
     icon: @Composable (() -> Unit)? = null
 ) {
-    val primary = MaterialTheme.colorScheme.primary
+    val c = controlColors()
     Surface(
         onClick = onClick,
-        modifier = modifier.height(36.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = if (selected) primary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, primary.copy(0.4f)) else null
+        modifier = modifier.height(40.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = if (selected) c.selectedContainer else c.container,
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) c.selectedBorder else c.border)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp),
@@ -1035,7 +1219,7 @@ fun PlayerToolChip(
                 label,
                 fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) primary else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (selected) c.selectedContent else c.content
             )
         }
     }
@@ -1147,3 +1331,18 @@ fun PlaylistQueueRow(
         }
     }
 }
+
+
+/** 上下边缘渐隐（用 DstIn 遮罩，不管背景是什么颜色都成立）：歌词列表滚动到边缘时不会硬生生被切断。 */
+fun Modifier.verticalFadeEdges(fraction: Float = 0.14f): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Transparent, fraction to Color.Black,
+                1f - fraction to Color.Black, 1f to Color.Transparent
+            ),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+        )
+    }

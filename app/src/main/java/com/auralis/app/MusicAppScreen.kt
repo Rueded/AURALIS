@@ -649,6 +649,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                         val path = currentAudioPath
                         if (path.isEmpty()) return@launch
 
+                        // 先看存好的主题色：切歌瞬间就能换上，不用等封面解码
                         var bmp: Bitmap? = CoverArtCache.loadBitmapFromDisk(context, path)
                         if (bmp == null && mediaMetadata.artworkData != null) {
                             val bytes = mediaMetadata.artworkData!!
@@ -659,8 +660,16 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                         if (bmp != null && path == PlayerStateHolder.currentPath) {
                             PlayerStateHolder.updateFromBitmap(bmp, path)
                             AudioCache.putCoverInMemory(path, bmp.asImageBitmap())
+                        } else if (bmp == null && path == PlayerStateHolder.currentPath) {
+                            // 播放器没给出封面数据（直接点歌、没打开全屏）：自己去读内嵌封面 / 联网，同时更新主题色。
+                            // 已经存过主题色的歌在 onTrackChanged 里就换好了，这里只负责补算。
+                            CoverArtCache.loadCover(
+                                context, path,
+                                mediaMetadata.title?.toString().orEmpty(),
+                                mediaMetadata.artist?.toString().orEmpty(),
+                                updateGlobalTheme = true
+                            )
                         }
-                        // 无封面时不 clear，等待 CoverArtCache / 全屏播放器网络拉取后更新主题
                     }
                 }
 
@@ -939,8 +948,8 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                         if (index == 0 && pagerState.currentPage == 0) {
                             // 已经在"全部歌曲"页再点一次：回到当前播放的那首歌
                             val target = allSongsDisplayed.indexOfFirst { it.data == currentAudioPath }
-                            if (target >= 0) scope.launch { mainListState.animateScrollToItem(maxOf(0, target - 2)) }
-                            else scope.launch { mainListState.animateScrollToItem(0) }
+                            if (target >= 0) scope.launch { mainListState.smoothJumpTo(maxOf(0, target - 2)) }
+                            else scope.launch { mainListState.smoothJumpTo(0) }
                         } else {
                             scope.launch { pagerState.animateScrollToPage(index) }
                         }
@@ -948,7 +957,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     // 双击：回到最上面
                     onTabDoubleTap = { index ->
                         if (index == 0) {
-                            scope.launch { mainListState.animateScrollToItem(0) }
+                            scope.launch { mainListState.smoothJumpTo(0) }
                         }
                     }
                 )
@@ -2026,4 +2035,17 @@ private fun fetchRoomState(context: Context, device: DiscoveredDevice): RoomMana
     } catch (e: Exception) {
         null
     }
+}
+
+/**
+ * 长距离程序化滚动：先直接跳到目标附近，只对最后几项做平滑动画。
+ * 直接 animateScrollToItem 跨几百首歌时，会在动画期间逐帧组合 / 测量大量歌曲行（每行还要起封面和音质加载），
+ * 在高刷新率屏幕上就是"一卡一卡"。
+ */
+suspend fun androidx.compose.foundation.lazy.LazyListState.smoothJumpTo(index: Int, scrollOffset: Int = 0) {
+    val current = firstVisibleItemIndex
+    if (kotlin.math.abs(current - index) > 10) {
+        scrollToItem(if (index > current) (index - 6).coerceAtLeast(0) else index + 6)
+    }
+    animateScrollToItem(index, scrollOffset)
 }

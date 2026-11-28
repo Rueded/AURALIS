@@ -199,6 +199,47 @@ fun SettingsScreen(
                     }
 
                     Spacer(Modifier.height(12.dp))
+                    var tutorialReset by remember { mutableStateOf(false) }
+                    OutlinedButton(
+                        onClick = { prefs.edit().putBoolean("player_tutorial_seen_v1", false).apply(); tutorialReset = true },
+                        enabled = !tutorialReset
+                    ) {
+                        Text(stringResource(if (tutorialReset) R.string.tutorial_reset_done else R.string.tutorial_reset))
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    var controlStyleSel by remember { mutableStateOf(prefs.getString("control_style", "glass") ?: "glass") }
+                    Text(stringResource(R.string.control_style_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("glass" to stringResource(R.string.control_style_glass), "solid" to stringResource(R.string.control_style_solid)).forEach { (key, label) ->
+                            FilterChip(
+                                selected = controlStyleSel == key,
+                                onClick = { controlStyleSel = key; prefs.edit().putString("control_style", key).apply() },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    var coverStyleSel by remember { mutableStateOf(prefs.getString("cover_style", "card") ?: "card") }
+                    Text(stringResource(R.string.cover_style_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "card" to stringResource(R.string.cover_style_card),
+                            "vinyl" to stringResource(R.string.cover_style_vinyl),
+                            "fade" to stringResource(R.string.cover_style_fade)
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = coverStyleSel == key,
+                                onClick = { coverStyleSel = key; prefs.edit().putString("cover_style", key).apply() },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
                     var progressStyleSel by remember { mutableStateOf(prefs.getString("progress_style", "classic") ?: "classic") }
                     Text(stringResource(R.string.progress_style_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))

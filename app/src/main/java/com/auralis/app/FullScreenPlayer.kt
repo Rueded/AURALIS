@@ -48,11 +48,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -123,6 +126,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope // 确保绘图作用域
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import android.util.Log
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.nativeCanvas
@@ -178,8 +182,6 @@ fun FullScreenPlayer(
 
         // 👇 智能断点：判断当前设备是否为“高度极其受限”的手机横屏
         val isCompactLandscape = isLandscape && maxHeight < 500.dp
-        // BoxWithConstraintsScope 是 DSL 作用域，嵌套的 Column/Box 里不能再隐式访问它的 maxHeight，这里先存一份
-        val screenMaxHeight = maxHeight
 
         val prefs =
             remember { context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE) }
@@ -223,7 +225,28 @@ fun FullScreenPlayer(
         var lyricsWordInfo by remember { mutableStateOf("") }
         var sourceChipVisible by remember { mutableStateOf(false) }
         val hideInstrumental = remember { prefs.getBoolean("instrumental_as_no_lyrics", true) }
-        val showTranslation = remember { prefs.getBoolean("bilingual_lyrics_enabled", true) }
+        var showTranslation by remember { mutableStateOf(prefs.getBoolean("bilingual_lyrics_enabled", true)) }
+        var showWords by remember { mutableStateOf(prefs.getBoolean("word_lyrics_enabled", true)) }
+        // 迷你歌词显示：original 原文 / translation 译文 / both 双语两行
+        var miniLyricMode by remember { mutableStateOf(prefs.getString("mini_lyric_mode", "original") ?: "original") }
+        var showLyricSettings by remember { mutableStateOf(false) }
+        // 切歌时封面滑动的方向：1 = 下一首（新封面从右边滑入、旧封面向左滑出），-1 = 上一首（反过来）。
+        // 用户点上一首 / 下一首、滑动封面时先设置它，再切歌；自动播放下一首时保持默认 1。
+        var coverSlideDir by remember { mutableIntStateOf(1) }
+        LaunchedEffect(audioPath) { delay(900); coverSlideDir = 1 }
+        // 首次打开全屏播放器时出一次操作说明（设置里可以重新打开）
+        var showTutorial by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            if (!prefs.getBoolean("player_tutorial_seen_v1", false)) { delay(900); showTutorial = true }
+        }
+        // 点迷你歌词直接进全屏歌词时置位：全屏歌词里再点一次就直接回封面页
+        var lyricsEnteredFromMini by remember { mutableStateOf(false) }
+        var lyricsViewportPx by remember { mutableIntStateOf(0) }
+        fun onLyricsTap() {
+            if (lyricsEnteredFromMini && isFullscreenLyrics) {
+                lyricsEnteredFromMini = false; isFullscreenLyrics = false; showLyrics = false
+            } else isFullscreenLyrics = !isFullscreenLyrics
+        }
         // 每首歌各自保存的歌词时间偏移（毫秒，正数 = 歌词提前）
         val lyricOffsetKey = "lyric_offset_${audioPath.hashCode()}"
         var lyricOffsetMs by remember(audioPath) { mutableLongStateOf(prefs.getLong(lyricOffsetKey, 0L)) }
@@ -340,11 +363,18 @@ fun FullScreenPlayer(
 
         val rawDominantColor by PlayerStateHolder.dominantColor.collectAsState()
         val albumPalette by PlayerStateHolder.albumPalette.collectAsState()
-        val animatedDominantColor by animateColorAsState(
-            targetValue = rawDominantColor ?: MaterialTheme.colorScheme.primaryContainer,
-            animationSpec = tween(1500, easing = LinearEasing),
-            label = "dominantColor"
-        )
+        // 以前是 animateColorAsState(1500ms 线性)：整段时间每一帧都重组整个 4000 行的播放器，切歌时必卡。
+        // 现在只分 12 步（约 0.5 秒、每 40ms 一步）过渡：颜色变化肉眼看起来一样平滑，重组次数少了 7 倍。
+        val targetDominantColor = rawDominantColor ?: MaterialTheme.colorScheme.primaryContainer
+        var animatedDominantColor by remember { mutableStateOf(targetDominantColor) }
+        LaunchedEffect(targetDominantColor) {
+            val from = animatedDominantColor
+            val steps = 12
+            for (i in 1..steps) {
+                animatedDominantColor = androidx.compose.ui.graphics.lerp(from, targetDominantColor, i / steps.toFloat())
+                delay(40)
+            }
+        }
 
 
         val currentLyricIndex = remember(currentPosition, lrcLines, lyricOffsetMs) {
@@ -356,10 +386,11 @@ fun FullScreenPlayer(
         val currentActiveTimeMs = remember(currentLyricIndex, lrcLines) {
             lrcLines.getOrNull(currentLyricIndex)?.timeMs ?: -1L
         }
-        val centerOffset =
-            if (isFullscreenLyrics) 3 else if (isLandscape) (if (isCompactLandscape) 1 else 3) else 1
-        val lyricsVerticalPadding =
-            if (isFullscreenLyrics) 100.dp else if (isLandscape) (if (isCompactLandscape) 20.dp else 60.dp) else 40.dp
+        // 歌词列表上下各留"半个可视区高度"的空白，这样任何一行（包括第一行和最后一行）都能滚到正中间
+        val lyricsDensity = androidx.compose.ui.platform.LocalDensity.current
+        val lyricsVerticalPadding = with(lyricsDensity) { (lyricsViewportPx / 2f).toDp() - 24.dp }.coerceAtLeast(24.dp)
+        // 手机横屏的歌词区很矮，字号收小一点，长句才放得下
+        val lyricsEffectiveFont = if (isCompactLandscape && !isFullscreenLyrics) lyricsFontSize * 0.82f else lyricsFontSize
 
         val lrcPickerInPlayer =
             rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -402,10 +433,26 @@ fun FullScreenPlayer(
             isPlaying,
             isFullscreenLyrics,
             isLandscape,
-            isCompactLandscape
+            isCompactLandscape,
+            lyricsViewportPx
         ) {
-            if (!isLyricsPausedForInteraction && currentLyricIndex >= 0 && lrcLines.isNotEmpty() && !isDraggingSlider)
-                listState.animateScrollToItem(maxOf(0, currentLyricIndex - centerOffset))
+            if (isLyricsPausedForInteraction || currentLyricIndex < 0 || lrcLines.isEmpty() || isDraggingSlider || lyricsViewportPx <= 0) return@LaunchedEffect
+            // 先让目标行被测量出来（不可见就直接跳过去），再按它的真实高度精确定位：
+            //  - 放得下的行：垂直居中；
+            //  - 比可视区还高的长句：顶部对齐到 6% 处，保证句子开头完整可见，不会被控制键挡住。
+            var item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == currentLyricIndex }
+            if (item == null) {
+                listState.scrollToItem(currentLyricIndex)
+                item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == currentLyricIndex }
+            }
+            val target = item ?: return@LaunchedEffect
+            val info = listState.layoutInfo
+            val viewport = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
+            val desiredTop = if (target.size >= viewport * 0.85f) viewport * 0.06f else (viewport - target.size) / 2f
+            // item.offset 是相对"内容区起点"的；列表有上下内边距时 viewportStartOffset 是负的内边距，
+            // 所以屏幕上的真实位置要减去它。以前漏了这一步，当前行会整体偏下约半个屏幕。
+            val screenTop = (target.offset - info.viewportStartOffset).toFloat()
+            listState.animateScrollBy(screenTop - desiredTop)
         }
 
         LaunchedEffect(mediaController) {
@@ -603,14 +650,6 @@ fun FullScreenPlayer(
             }
         }
 
-        val gradientBrush = Brush.verticalGradient(
-            listOf(
-                animatedDominantColor.copy(alpha = 0.55f),
-                animatedDominantColor.copy(alpha = 0.15f),
-                MaterialTheme.colorScheme.surface
-            )
-        )
-
         // 封面（高清渐进加载 + 双击红心 + 左右滑切歌 + 单击回调），横竖屏共用同一份，不再各抄一遍
         @Composable
         fun CoverArtView(imageModifier: Modifier, transitionLabel: String, onCoverTap: (() -> Unit)? = null, innerShared: Modifier = Modifier) {
@@ -622,8 +661,18 @@ fun FullScreenPlayer(
                                 // 💡 修复：将 targetState 升级为携带 nonce 的复合 Key
                                 targetState = "$audioPath?nonce=$coverRefreshNonce",
                                 transitionSpec = {
-                                    (fadeIn(tween(500)) + scaleIn(initialScale = 0.85f, animationSpec = tween(500)))
-                                        .togetherWith(fadeOut(tween(500)) + scaleOut(targetScale = 1.15f, animationSpec = tween(500)))
+                                    val samePath = initialState.substringBefore("?nonce=") == targetState.substringBefore("?nonce=")
+                                    if (samePath) {
+                                        // 同一首歌只是刷新封面（换封面 / 重新抓取）：原地淡入淡出
+                                        fadeIn(tween(320)) togetherWith fadeOut(tween(320))
+                                    } else {
+                                        // 切歌：新封面沿切歌方向滑入，旧封面同向滑出（淡入淡出只是辅助）。
+                                        // 不再做缩放：大图缩放 + 阴影重算正是之前"一卡一卡"的主要来源之一。
+                                        val dir = coverSlideDir
+                                        val ease = androidx.compose.animation.core.FastOutSlowInEasing
+                                        (slideInHorizontally(tween(360, easing = ease)) { (it * 0.65f).toInt() * dir } + fadeIn(tween(280))) togetherWith
+                                            (slideOutHorizontally(tween(360, easing = ease)) { -(it * 0.65f).toInt() * dir } + fadeOut(tween(220)))
+                                    }
                                 },
                                 label = transitionLabel
                             ) { targetKey ->
@@ -651,21 +700,8 @@ fun FullScreenPlayer(
                                     }
                                 }
 
-                                LaunchedEffect(path, coverRefreshNonce) {
-                                    val forceNet = coverForceNetwork
-                                    coverForceNetwork = false
-                                    highResBitmap = withContext(Dispatchers.IO) {
-                                        val dbSong = AppDatabase.getDatabase(context).songDao().getSongByPath(path)
-                                        CoverArtCache.loadCover(
-                                            context = context,
-                                            path = path,
-                                            title = dbSong?.title ?: title,
-                                            artist = dbSong?.artist ?: artist,
-                                            forceNetwork = forceNet,
-                                            updateGlobalTheme = path == PlayerStateHolder.currentPath
-                                        )
-                                    }
-                                }
+                                // （这里以前还有一份一模一样的 LaunchedEffect，每次换歌会把封面加载 + 取色做两遍，
+                                //   而且第二份会用"非强制"结果覆盖掉"强制联网刷新"的结果——已删除。）
 
                                 // 🚨 核心手势：双击红心
                                 val doubleTapGesture = Modifier.pointerInput(path) {
@@ -693,9 +729,24 @@ fun FullScreenPlayer(
                                         .pointerInput(Unit) {
                                             detectHorizontalDragGestures(
                                                 onDragEnd = {
-                                                    if (dragOffset > 150) mediaController?.seekToPrevious()
-                                                    else if (dragOffset < -150) mediaController?.seekToNext()
-                                                    dragOffset = 0f
+                                                    if (dragOffset > 150 || dragOffset < -150) {
+                                                        // 保持当前位移不复位：旧封面从手指放开的位置继续往外滑，不会先弹回中间再滑走
+                                                        val toPrev = dragOffset > 0
+                                                        coverSlideDir = if (toPrev) -1 else 1
+                                                        if (toPrev) mediaController?.seekToPrevious() else mediaController?.seekToNext()
+                                                        val startPath = path
+                                                        scope.launch {
+                                                            // 若没有真的换歌（比如"上一首"只是回到本曲开头），平滑弹回原位
+                                                            delay(500)
+                                                            if (PlayerStateHolder.currentPath == startPath) {
+                                                                androidx.compose.animation.core.animate(dragOffset, 0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> dragOffset = v }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        scope.launch {
+                                                            androidx.compose.animation.core.animate(dragOffset, 0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> dragOffset = v }
+                                                        }
+                                                    }
                                                 },
                                                 onHorizontalDrag = { change, dragAmount ->
                                                     change.consume()
@@ -967,54 +1018,61 @@ fun FullScreenPlayer(
 
         }
 
-        @Composable
-        fun FavoriteChip() {
-            PlayerToolChip(
-                label = if (isFavorite) stringResource(R.string.favorite_added) else stringResource(R.string.favorite_add),
-                selected = isFavorite,
-                onClick = onFavoriteClick,
-                icon = {
-                    Icon(
-                        if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        null,
-                        modifier = Modifier.size(16.dp),
-                        tint = if (isFavorite) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            )
-        }
-
-        // 底部工具条：♡ / EQ / 更多。点"更多"不弹窗，倍速、A-B、分享、一起听、定时就在同一条上向右展开，
-        // 条放不下时可以横向滑动，因此再窄的窗口也不会把按钮挤出框外。
+        // 底部工具条。收起时：[♡] [EQ] [更多]（居中）。
+        // 点"更多"：♡ 和 EQ 向左收起消失，"更多"自然成了第一个，倍速、A-B、分享、一起听、定时依次向右展开；再点一次恢复。
+        // 放不下时可以横向滑动，右边缘渐隐提示后面还有（只做渐隐，不做任何"探一下"的动画）。
         @Composable
         fun ToolsRow() {
             val scroll = rememberScrollState()
-            LaunchedEffect(moreToolsExpanded) {
-                if (moreToolsExpanded) { delay(280); scroll.animateScrollTo(scroll.maxValue) }
-                else scroll.animateScrollTo(0)
-            }
+            LaunchedEffect(moreToolsExpanded) { scroll.animateScrollTo(0) }
             Box(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        if (scroll.canScrollForward) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(0f to Color.Black, 0.86f to Color.Black, 1f to Color.Transparent, startX = 0f, endX = size.width),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                            )
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Row(
                     modifier = Modifier.horizontalScroll(scroll).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FavoriteChip()
-                    Spacer(Modifier.width(8.dp))
-                    PlayerToolChip(label = "EQ", selected = false, onClick = { showEqDialog = true })
-                    Spacer(Modifier.width(8.dp))
-                    PlayerToolChip(
-                        label = stringResource(R.string.player_more),
+                    AnimatedVisibility(
+                        visible = !moreToolsExpanded,
+                        enter = fadeIn(tween(200)) + expandHorizontally(tween(280), expandFrom = Alignment.Start),
+                        exit = fadeOut(tween(140)) + shrinkHorizontally(tween(260), shrinkTowards = Alignment.Start)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ToolIconButton(
+                                icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                description = if (isFavorite) stringResource(R.string.favorite_added) else stringResource(R.string.favorite_add),
+                                selected = isFavorite,
+                                tint = if (isFavorite) MaterialTheme.colorScheme.error else null,
+                                onClick = onFavoriteClick
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            PlayerToolChip(label = "EQ", selected = false, onClick = { showEqDialog = true })
+                            Spacer(Modifier.width(8.dp))
+                        }
+                    }
+                    ToolIconButton(
+                        icon = if (moreToolsExpanded) Icons.Filled.ChevronLeft else Icons.Filled.MoreHoriz,
+                        description = stringResource(R.string.player_more),
                         selected = moreToolsExpanded,
-                        onClick = { moreToolsExpanded = !moreToolsExpanded },
-                        icon = { Icon(if (moreToolsExpanded) Icons.Filled.ChevronRight else Icons.Filled.MoreHoriz, null, modifier = Modifier.size(16.dp)) }
+                        onClick = { moreToolsExpanded = !moreToolsExpanded }
                     )
                     AnimatedVisibility(
                         visible = moreToolsExpanded,
-                        enter = fadeIn(tween(200)) + expandHorizontally(tween(260)),
-                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(200))
+                        enter = fadeIn(tween(220)) + expandHorizontally(tween(280), expandFrom = Alignment.Start),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(240), shrinkTowards = Alignment.Start)
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1155,56 +1213,65 @@ fun FullScreenPlayer(
         // ───────── 控制键 ─────────
         @Composable
         fun TransportRow(compact: Boolean, isLandscapeLayout: Boolean) {
+            val cc = controlColors()
+            val strong = if (LocalVividBackground.current) Color.White else MaterialTheme.colorScheme.onSurface
+            val sideSize = if (compact) 20.dp else 24.dp
+            val modeActive = !(repeatMode == Player.REPEAT_MODE_OFF && !shuffleMode)
             Row(
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = if (isLandscapeLayout) 0.dp else 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = {
-                    haptics.toggle()
-                    if (shuffleMode) {
-                        mediaController?.shuffleModeEnabled = false; mediaController?.repeatMode =
-                            Player.REPEAT_MODE_OFF
-                    } else if (repeatMode == Player.REPEAT_MODE_OFF) mediaController?.repeatMode =
-                        Player.REPEAT_MODE_ALL
-                    else if (repeatMode == Player.REPEAT_MODE_ALL) mediaController?.repeatMode =
-                        Player.REPEAT_MODE_ONE
-                    else {
-                        mediaController?.repeatMode =
-                            Player.REPEAT_MODE_ALL; mediaController?.shuffleModeEnabled = true
+                TransportIconButton(
+                    icon = when {
+                        shuffleMode -> Icons.Rounded.Shuffle
+                        repeatMode == Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne
+                        repeatMode == Player.REPEAT_MODE_ALL -> Icons.Rounded.Repeat
+                        else -> Icons.Rounded.FormatListNumbered
+                    },
+                    description = when {
+                        shuffleMode -> stringResource(R.string.play_mode_shuffle)
+                        repeatMode == Player.REPEAT_MODE_ONE -> stringResource(R.string.play_mode_repeat_one)
+                        repeatMode == Player.REPEAT_MODE_ALL -> stringResource(R.string.play_mode_repeat_all)
+                        else -> stringResource(R.string.play_mode_sequence)
+                    },
+                    size = sideSize,
+                    tint = if (modeActive) cc.selectedContent else cc.content.copy(alpha = 0.75f),
+                    onClick = {
+                        haptics.toggle()
+                        if (shuffleMode) {
+                            mediaController?.shuffleModeEnabled = false; mediaController?.repeatMode =
+                                Player.REPEAT_MODE_OFF
+                        } else if (repeatMode == Player.REPEAT_MODE_OFF) mediaController?.repeatMode =
+                            Player.REPEAT_MODE_ALL
+                        else if (repeatMode == Player.REPEAT_MODE_ALL) mediaController?.repeatMode =
+                            Player.REPEAT_MODE_ONE
+                        else {
+                            mediaController?.repeatMode =
+                                Player.REPEAT_MODE_ALL; mediaController?.shuffleModeEnabled = true
+                        }
                     }
-                }) {
-                    val modeIcon = when {
-                        shuffleMode -> Icons.Filled.Shuffle; repeatMode == Player.REPEAT_MODE_ONE -> Icons.Filled.RepeatOne; repeatMode == Player.REPEAT_MODE_ALL -> Icons.Filled.Repeat; else -> Icons.Filled.FormatListNumbered
-                    }
-                    Icon(
-                        modeIcon,
-                        "Play Mode",
-                        tint = if (repeatMode == Player.REPEAT_MODE_OFF && !shuffleMode) MaterialTheme.colorScheme.onSurface.copy(
-                            alpha = 0.5f
-                        ) else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(if (compact) 22.dp else 28.dp)
-                    )
-                }
+                )
                 Row(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = {
-                        haptics.tap()
-                        // 注意：不要用 currentMediaItemIndex - 1 手动回退！
-                        // 那是“原始列表顺序”的上一格，开启随机播放(shuffle)后
-                        // 跟真正播放过的上一首完全不是一回事，体验上就像是又跳到了下一首。
-                        // seekToPrevious() 会正确尊重 shuffle 顺序（以及三秒内回到本曲开头的标准行为）。
-                        mediaController?.seekToPrevious()
-                    }) {
-                        Icon(
-                            Icons.Filled.SkipPrevious,
-                            null,
-                            modifier = Modifier.size(if (compact) 30.dp else if (isLandscapeLayout) 40.dp else 44.dp)
-                        )
-                    }
+                    TransportIconButton(
+                        icon = Icons.Rounded.SkipPrevious,
+                        description = stringResource(R.string.action_previous),
+                        size = if (compact) 28.dp else if (isLandscapeLayout) 36.dp else 40.dp,
+                        tint = strong,
+                        onClick = {
+                            haptics.tap()
+                            // 注意：不要用 currentMediaItemIndex - 1 手动回退！
+                            // 那是"原始列表顺序"的上一格，开启随机播放(shuffle)后
+                            // 跟真正播放过的上一首完全不是一回事，体验上就像是又跳到了下一首。
+                            // seekToPrevious() 会正确尊重 shuffle 顺序（以及三秒内回到本曲开头的标准行为）。
+                            coverSlideDir = -1
+                            mediaController?.seekToPrevious()
+                        }
+                    )
                     GlowPlayButton(
                         isPlaying = isPlaying,
                         onClick = {
@@ -1217,32 +1284,52 @@ fun FullScreenPlayer(
                         size = if (compact) 46.dp else if (isLandscapeLayout) 64.dp else 72.dp,
                         iconSize = if (compact) 22.dp else if (isLandscapeLayout) 32.dp else 36.dp
                     )
-                    IconButton(onClick = { haptics.tap(); mediaController?.seekToNext() }) {
-                        Icon(
-                            Icons.Filled.SkipNext,
-                            null,
-                            modifier = Modifier.size(if (compact) 30.dp else if (isLandscapeLayout) 40.dp else 44.dp)
-                        )
-                    }
-                }
-                // 平板无歌词且侧栏已经显示完整队列时，这个键没有意义（会弹出第二份一模一样的队列），换成等宽占位，保持播放键居中
-                    val hideQueueButton = isLandscape && !isCompactLandscape && tabletNoLyrics && tabletSidePanel != "minimal" && !isFullscreenLyrics
-                    if (hideQueueButton) Spacer(Modifier.size(48.dp)) else IconButton(onClick = { queueOpen = !queueOpen }) {
-                    Icon(
-                        Icons.Filled.QueueMusic,
-                        "Playlist",
-                        modifier = Modifier.size(if (compact) 22.dp else 28.dp),
-                        tint = if (queueOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    TransportIconButton(
+                        icon = Icons.Rounded.SkipNext,
+                        description = stringResource(R.string.action_next),
+                        size = if (compact) 28.dp else if (isLandscapeLayout) 36.dp else 40.dp,
+                        tint = strong,
+                        onClick = { haptics.tap(); coverSlideDir = 1; mediaController?.seekToNext() }
                     )
                 }
+                // 平板无歌词且侧栏已经显示完整队列时，这个键没有意义（会弹出第二份一模一样的队列），换成等宽占位，保持播放键居中
+                val hideQueueButton = isLandscape && !isCompactLandscape && tabletNoLyrics && tabletSidePanel != "minimal" && !isFullscreenLyrics
+                if (hideQueueButton) Spacer(Modifier.size(sideSize + 20.dp)) else TransportIconButton(
+                    icon = Icons.Rounded.QueueMusic,
+                    description = stringResource(R.string.playback_queue_title),
+                    size = sideSize,
+                    tint = if (queueOpen) cc.selectedContent else cc.content.copy(alpha = 0.75f),
+                    onClick = { queueOpen = !queueOpen }
+                )
             }
+        }
 
+        @Composable
+        fun LyricSettingsButton() {
+            ToolIconButton(
+                icon = Icons.Filled.Tune,
+                description = stringResource(R.string.lyric_settings_title),
+                selected = showLyricSettings,
+                onClick = { showLyricSettings = true }
+            )
+            Spacer(Modifier.width(6.dp))
+        }
 
+        @Composable
+        fun LyricSwitchRow(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Switch(checked = checked, onCheckedChange = onChecked)
+            }
         }
 
         @Composable
         fun LyricImportButton() {
-            IconButton(onClick = { lrcPickerInPlayer.launch("*/*") }) {
+            TipIconButton(description = stringResource(R.string.action_import_lrc), onClick = { lrcPickerInPlayer.launch("*/*") }) {
                 Icon(Icons.Filled.FileOpen, contentDescription = stringResource(R.string.action_import_lrc), tint = MaterialTheme.colorScheme.primary)
             }
         }
@@ -1256,16 +1343,18 @@ fun FullScreenPlayer(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { setOffset(lyricOffsetMs - 500L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text("−0.5", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("−0.5", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
                 Text(
                     String.format("%+.1fs", lyricOffsetMs / 1000f),
                     fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false,
                     color = if (lyricOffsetMs != 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { setOffset(0L) }.padding(horizontal = 4.dp, vertical = 6.dp)
                 )
                 TextButton(onClick = { setOffset(lyricOffsetMs + 500L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text("+0.5", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("+0.5", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -1298,10 +1387,10 @@ fun FullScreenPlayer(
             if (lrcLines.isNotEmpty()) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().clickable(
+                    modifier = Modifier.fillMaxSize().verticalFadeEdges().onSizeChanged { lyricsViewportPx = it.height }.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
-                    ) { isFullscreenLyrics = !isFullscreenLyrics },
+                    ) { onLyricsTap() },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     contentPadding = PaddingValues(vertical = lyricsVerticalPadding)
                 ) {
@@ -1309,12 +1398,13 @@ fun FullScreenPlayer(
                         LyricLineItem(
                             text = line.text,
                             timeMs = line.timeMs,
-                            words = line.words,
+                            words = if (showWords) line.words else null,
                             translation = if (showTranslation) line.translation else null,
                             positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
                             isCurrent = lrcLines.getOrNull(index)?.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L,
                             isPausedForInteraction = isLyricsPausedForInteraction,
-                            fontSizeSp = lyricsFontSize,
+                            fontSizeSp = lyricsEffectiveFont,
+                            showTime = !isCompactLandscape,
                             onSeek = {
                                 mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
                                 currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
@@ -1363,14 +1453,28 @@ fun FullScreenPlayer(
         // 上下两条系统栏区域露出的是窗口的纯黑底，看起来像是上下多出来一块空白
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
 
-        ReactiveBackground(
+        // 控件风格 / 封面款式 / "背景是否是饱和深色大色块" 通过 CompositionLocal 传给下面所有控件
+        val lightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        val vividBg = bgModePref == BackgroundMode.AURORA && !lightTheme
+        val controlStylePref = remember { controlStyleFromKey(prefs.getString("control_style", "glass")) }
+        val coverStylePref = remember { coverStyleFromKey(prefs.getString("cover_style", "card")) }
+        CompositionLocalProvider(
+            LocalControlStyle provides controlStylePref,
+            LocalCoverStyle provides coverStylePref,
+            LocalCoverPlaying provides isPlaying,
+            LocalVividBackground provides vividBg
+        ) {
+                ReactiveBackground(
             dominantColor  = animatedDominantColor,
             palette        = albumPalette,
             mode           = bgModePref,
             isPlaying      = isPlaying,
             audioSessionId = PlaybackService.audioSessionId,
-            modifier       = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+            modifier       = Modifier.fillMaxSize()
         ) {
+            // 背景铺满整个屏幕（包括状态栏 / 导航栏下面）；内容再按安全区内缩。
+            // 以前整块背景一起内缩，露出来的上下边缘是根容器的 surface 底色，浅色模式下就是两条大白边。
+            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
 
             val volumeBarWidth by animateDpAsState(
                 targetValue = if (isDraggingVolume) 8.dp else 4.dp,
@@ -1540,7 +1644,7 @@ fun FullScreenPlayer(
                         .padding(start = 48.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().pointerInput(Unit) {
+                        modifier = Modifier.fillMaxWidth().height(52.dp).pointerInput(Unit) {
                             // 在顶栏上向下滑动关闭全屏：封面会通过共享元素飞回迷你播放器
                             var total = 0f
                             detectVerticalDragGestures(
@@ -1562,56 +1666,23 @@ fun FullScreenPlayer(
                             )
                         }
                         CollapsibleToolsHost(expanded = toolsExpanded, onToggle = { toolsExpanded = !toolsExpanded }) {
-                            TextButton(onClick = {
-                                lyricsFontSize = (lyricsFontSize - 2f).coerceAtLeast(12f)
-                            }) { Text("A-", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-                            TextButton(onClick = {
-                                lyricsFontSize = (lyricsFontSize + 2f).coerceAtMost(36f)
-                            }) { Text("A+", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-                            IconButton(onClick = {
-                                showLyricsSelectorDialog = true
-                            }) {
-                                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = MaterialTheme.colorScheme.primary)
-                            }
-                            LyricImportButton()
-                            if (lrcLines.isNotEmpty()) LyricOffsetControl()
-
-                            IconButton(onClick = {
-                                if (skipDeleteConfirm) doDeleteLyrics()
-                                else showDeleteLyricsConfirm = true
-                            }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = stringResource(R.string.action_delete_lyrics_cover), tint = MaterialTheme.colorScheme.primary)
+                            // 歌词相关的所有操作（字号、时间偏移、译文 / 逐字开关、搜索、导入、删除）合并成一个"歌词设置"入口
+                            if (lrcLines.isEmpty()) {
+                                TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }) {
+                                    Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = MaterialTheme.colorScheme.primary)
+                                }
+                                LyricImportButton()
+                            } else {
+                                LyricSettingsButton()
                             }
                             Spacer(Modifier.width(8.dp))
 
-                            // 👇 修复 1：把颜色获取放到 Canvas 外面 (Composable 作用域内)
-                            val keepScreenOnColor =
-                                if (isKeepScreenOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(
-                                    alpha = 0.3f
-                                )
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable { isKeepScreenOn = !isKeepScreenOn },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                androidx.compose.foundation.Canvas(modifier = Modifier.size(14.dp)) {
-                                    drawCircle(
-                                        color = keepScreenOnColor,
-                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
-                                    )
-                                    if (isKeepScreenOn) drawCircle(
-                                        color = keepScreenOnColor,
-                                        radius = size.width / 3.5f
-                                    )
-                                }
-                            }
+                            KeepScreenOnToggle(isKeepScreenOn) { isKeepScreenOn = !isKeepScreenOn }
 
-                            IconButton(onClick = { showCoverSelectorDialog = true }) {
+                            TipIconButton(description = stringResource(R.string.action_select_cover), onClick = { showCoverSelectorDialog = true }) {
                                 Icon(Icons.Filled.Image, stringResource(R.string.action_select_cover), tint = MaterialTheme.colorScheme.primary)
                             }
-                            IconButton(onClick = {
+                            TipIconButton(description = stringResource(R.string.action_share_song), onClick = {
                                 val shareText = context.getString(R.string.share_song_text, title, artist)
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
@@ -1621,7 +1692,7 @@ fun FullScreenPlayer(
                             }) {
                                 Icon(Icons.Filled.Share, stringResource(R.string.action_share_song), tint = MaterialTheme.colorScheme.primary)
                             }
-                            IconButton(onClick = {
+                            TipIconButton(description = stringResource(R.string.song_details_title), onClick = {
                                 showInfoDialog = true
                             }) { Icon(Icons.Filled.MoreVert, "Info") }
                         }
@@ -1636,10 +1707,10 @@ fun FullScreenPlayer(
                         ) {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.fillMaxSize().clickable(
+                                modifier = Modifier.fillMaxSize().verticalFadeEdges().onSizeChanged { lyricsViewportPx = it.height }.clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
-                                ) { isFullscreenLyrics = !isFullscreenLyrics },
+                                ) { onLyricsTap() },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 contentPadding = PaddingValues(vertical = lyricsVerticalPadding)
                             ) {
@@ -1647,12 +1718,13 @@ fun FullScreenPlayer(
                                     LyricLineItem(
                                         text = line.text,
                                         timeMs = line.timeMs,
-                                        words = line.words,
+                                        words = if (showWords) line.words else null,
                             translation = if (showTranslation) line.translation else null,
                                         positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
                                         isCurrent = lrcLines.getOrNull(index)?.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L,
                                         isPausedForInteraction = isLyricsPausedForInteraction,
-                                        fontSizeSp = lyricsFontSize,
+                                        fontSizeSp = lyricsEffectiveFont,
+                            showTime = !isCompactLandscape,
                                         onSeek = {
                                             mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
                                             currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
@@ -1838,7 +1910,7 @@ fun FullScreenPlayer(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().pointerInput(Unit) {
+                        modifier = Modifier.fillMaxWidth().height(52.dp).pointerInput(Unit) {
                             // 在顶栏上向下滑动关闭全屏：封面会通过共享元素飞回迷你播放器
                             var total = 0f
                             detectVerticalDragGestures(
@@ -1860,76 +1932,23 @@ fun FullScreenPlayer(
                             )
                         }
                         CollapsibleToolsHost(expanded = toolsExpanded, onToggle = { toolsExpanded = !toolsExpanded }) {
-                            if (lrcLines.isEmpty() && !(showLyrics || isFullscreenLyrics)) {
+                            if (lrcLines.isEmpty()) {
                                 // 没有歌词时，搜索 / 导入歌词的入口放在这里
-                                IconButton(onClick = { showLyricsSelectorDialog = true }) {
+                                TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }) {
                                     Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = MaterialTheme.colorScheme.primary)
                                 }
                                 LyricImportButton()
-                            }
-                            if (showLyrics || isFullscreenLyrics) {
-                                TextButton(onClick = {
-                                    lyricsFontSize = (lyricsFontSize - 2f).coerceAtLeast(12f)
-                                }) {
-                                    Text(
-                                        "A-",
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }; TextButton(onClick = {
-                                    lyricsFontSize = (lyricsFontSize + 2f).coerceAtMost(36f)
-                                }) {
-                                    Text(
-                                        "A+",
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }; IconButton(onClick = {
-                                    showLyricsSelectorDialog = true
-                                }) {
-                                    Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = MaterialTheme.colorScheme.primary)
-                                }
-                                LyricImportButton()
-                                if (lrcLines.isNotEmpty()) LyricOffsetControl()
-
-                                IconButton(onClick = {
-                                    if (skipDeleteConfirm) doDeleteLyrics()
-                                    else showDeleteLyricsConfirm = true
-                                }) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = stringResource(R.string.action_delete_lyrics_cover), tint = MaterialTheme.colorScheme.primary)
-                                }
-                                Spacer(Modifier.width(8.dp))
+                            } else {
+                                LyricSettingsButton()
                             }
 
-                            // 👇 修复 2：竖屏同样提取颜色
-                            val keepScreenOnColor =
-                                if (isKeepScreenOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(
-                                    alpha = 0.3f
-                                )
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable { isKeepScreenOn = !isKeepScreenOn },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                androidx.compose.foundation.Canvas(modifier = Modifier.size(14.dp)) {
-                                    drawCircle(
-                                        color = keepScreenOnColor,
-                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
-                                    )
-                                    if (isKeepScreenOn) drawCircle(
-                                        color = keepScreenOnColor,
-                                        radius = size.width / 3.5f
-                                    )
-                                }
-                            }
+                            KeepScreenOnToggle(isKeepScreenOn) { isKeepScreenOn = !isKeepScreenOn }
 
                             Spacer(Modifier.width(8.dp))
-                            IconButton(onClick = { showCoverSelectorDialog = true }) {
+                            TipIconButton(description = stringResource(R.string.action_select_cover), onClick = { showCoverSelectorDialog = true }) {
                                 Icon(Icons.Filled.Image, stringResource(R.string.action_select_cover), tint = MaterialTheme.colorScheme.primary)
                             }
-                            IconButton(onClick = {
+                            TipIconButton(description = stringResource(R.string.action_share_song), onClick = {
                                 val shareText = context.getString(R.string.share_song_text, title, artist)
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
@@ -1939,7 +1958,7 @@ fun FullScreenPlayer(
                             }) {
                                 Icon(Icons.Filled.Share, stringResource(R.string.action_share_song), tint = MaterialTheme.colorScheme.primary)
                             }
-                            IconButton(onClick = {
+                            TipIconButton(description = stringResource(R.string.song_details_title), onClick = {
                                 showInfoDialog = true
                             }) { Icon(Icons.Filled.MoreVert, "Info") }
                         }
@@ -1952,27 +1971,59 @@ fun FullScreenPlayer(
                         if (lrcLines.isNotEmpty() && !isFullscreenLyrics) {
                             CoverLyricsSegmentedControl(
                                 showLyrics = showLyrics,
-                                onCoverSelect = { showLyrics = false; isFullscreenLyrics = false },
-                                onLyricsSelect = { showLyrics = true; isFullscreenLyrics = false }
+                                onCoverSelect = { showLyrics = false; isFullscreenLyrics = false; lyricsEnteredFromMini = false; queueOpen = false },
+                                onLyricsSelect = { showLyrics = true; isFullscreenLyrics = false; lyricsEnteredFromMini = false; queueOpen = false }
                             )
                         }
                     }
 
                     Spacer(Modifier.height(8.dp))
+                    // 页面：0 封面 / 1 歌词 / 2 队列。封面以外的区域（页面区、标题区）左右滑动可以在封面 ↔ 歌词之间切换；
+                    // 封面本身左右滑动仍然是切歌。方向默认是"向左滑 → 歌词"，歌词设置里可以反转。
+                    val pageState = when { queueOpen -> 2; showLyrics || isFullscreenLyrics -> 1; else -> 0 }
+                    val pageSwipe = Modifier.pointerInput(lrcLines.isNotEmpty()) {
+                        var total = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { total = 0f },
+                            onDragCancel = { total = 0f },
+                            onDragEnd = {
+                                if (kotlin.math.abs(total) > 90f) {
+                                    val toLyrics = total < 0f      // 手指向左滑 → 歌词页；向右滑 → 封面页
+                                    lyricsEnteredFromMini = false
+                                    queueOpen = false
+                                    if (toLyrics) {
+                                        if (lrcLines.isNotEmpty()) { showLyrics = true; isFullscreenLyrics = false }
+                                    } else {
+                                        showLyrics = false; isFullscreenLyrics = false
+                                    }
+                                }
+                            }
+                        ) { _, dx -> total += dx }
+                    }
                     Box(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.weight(1f).fillMaxWidth().then(pageSwipe),
                         contentAlignment = Alignment.Center
                     ) {
-                      Crossfade(targetState = queueOpen, animationSpec = tween(280), label = "portraitQueue") { q ->
-                        if (q) {
+                      AnimatedContent(
+                        targetState = pageState,
+                        transitionSpec = {
+                            val forward = targetState > initialState
+                            val sign = if (forward) 1 else -1
+                            val s = sign      // 1 = 新页面从右边滑入
+                            (slideInHorizontally(tween(340)) { s * it / 3 } + fadeIn(tween(300))) togetherWith
+                                (slideOutHorizontally(tween(300)) { -s * it / 3 } + fadeOut(tween(220)))
+                        },
+                        label = "portraitPages"
+                      ) { page ->
+                        if (page == 2) {
                             QueueCard(Modifier.fillMaxSize())
-                        } else if ((showLyrics || isFullscreenLyrics) && lrcLines.isNotEmpty()) {
+                        } else if (page == 1 && lrcLines.isNotEmpty()) {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.fillMaxSize().clickable(
+                                modifier = Modifier.fillMaxSize().verticalFadeEdges().onSizeChanged { lyricsViewportPx = it.height }.clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
-                                ) { isFullscreenLyrics = !isFullscreenLyrics },
+                                ) { onLyricsTap() },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 contentPadding = PaddingValues(vertical = lyricsVerticalPadding)
                             ) {
@@ -1980,12 +2031,13 @@ fun FullScreenPlayer(
                                     LyricLineItem(
                                         text = line.text,
                                         timeMs = line.timeMs,
-                                        words = line.words,
+                                        words = if (showWords) line.words else null,
                             translation = if (showTranslation) line.translation else null,
                                         positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
                                         isCurrent = lrcLines.getOrNull(index)?.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L,
                                         isPausedForInteraction = isLyricsPausedForInteraction,
-                                        fontSizeSp = lyricsFontSize,
+                                        fontSizeSp = lyricsEffectiveFont,
+                            showTime = !isCompactLandscape,
                                         onSeek = {
                                             mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
                                             currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
@@ -1994,7 +2046,7 @@ fun FullScreenPlayer(
                                     )
                                 }
                             }
-                        } else if (showLyrics && lrcLines.isEmpty()) {
+                        } else if (page == 1) {
                             LyricsEmptyOrLoading()
                         } else {
                             // 封面边长 = min(可用宽度, 可用高度, 320dp)，永远是正方形，不会再被压成长方形裁掉上下
@@ -2018,28 +2070,63 @@ fun FullScreenPlayer(
                                 artist = artist,
                                 spec = spec,
                                 onArtistClick = onArtistClick,
-                                onSpecClick = { showQualitySheet = true }
+                                onSpecClick = { showQualitySheet = true },
+                                modifier = pageSwipe
                             )
                             if (!showLyrics && lrcLines.isNotEmpty()) {
-                                val curObj = lrcLines.firstOrNull { it.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L }
-                                if (curObj != null && curObj.text.isNotBlank()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    // 迷你歌词：放不下时按"这一行到下一行的时间差"（逐字歌词则按唱到的字）滚动，滚到尾端就停
-                                    val nextObj = lrcLines.firstOrNull { it.timeMs > curObj.timeMs }
-                                    MiniLyricTicker(
-                                        text = curObj.text,
-                                        words = curObj.words,
-                                        lineStartMs = curObj.timeMs,
-                                        lineDurationMs = (nextObj?.timeMs ?: (curObj.timeMs + 6000L)) - curObj.timeMs,
-                                        positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 24.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { showLyrics = true }
-                                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
+                                Spacer(Modifier.height(8.dp))
+                                // 迷你歌词：固定高度的容器，换句时旧句淡出上移、新句淡入上移，不再闪；
+                                // 默认显示原文（设置里可选 译文 / 双语）；放不下时按演唱进度滚动，滚到尾端就停；
+                                // 点一下直接进入全屏歌词，在全屏歌词里再点一次回到封面。
+                                AnimatedContent(
+                                    targetState = currentActiveTimeMs,
+                                    transitionSpec = {
+                                        (fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 2 }) togetherWith
+                                            (fadeOut(tween(150)) + slideOutVertically(tween(220)) { -it / 2 })
+                                    },
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(if (miniLyricMode == "both") 54.dp else 28.dp)
+                                        .padding(horizontal = 24.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showLyrics = true; isFullscreenLyrics = true; lyricsEnteredFromMini = true },
+                                    label = "miniLyric"
+                                ) { t ->
+                                    val line = lrcLines.firstOrNull { it.timeMs == t && t >= 0L }
+                                    if (line != null && line.text.isNotBlank()) {
+                                        val tr = line.translation?.takeIf { it.isNotBlank() }
+                                        val useTr = miniLyricMode == "translation" && tr != null
+                                        val main = if (useTr) (tr ?: line.text) else line.text
+                                        val next = lrcLines.firstOrNull { it.timeMs > line.timeMs }
+                                        val dur = (next?.timeMs ?: (line.timeMs + 6000L)) - line.timeMs
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            MiniLyricTicker(
+                                                text = main,
+                                                words = if (!useTr && showWords) line.words else null,
+                                                lineStartMs = line.timeMs,
+                                                lineDurationMs = dur,
+                                                positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            if (miniLyricMode == "both" && tr != null) {
+                                                MiniLyricTicker(
+                                                    text = tr,
+                                                    words = null,
+                                                    lineStartMs = line.timeMs,
+                                                    lineDurationMs = dur,
+                                                    positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                                                    small = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -2049,6 +2136,73 @@ fun FullScreenPlayer(
                             Spacer(Modifier.height(4.dp))
                         }
                     }
+                }
+            }
+        }
+        }
+        }
+
+        PlayerTutorialCard(visible = showTutorial, onDone = {
+            showTutorial = false
+            prefs.edit().putBoolean("player_tutorial_seen_v1", true).apply()
+        })
+
+        // 歌词设置：一个面板收纳所有歌词相关选项（画在播放器自己的窗口里，不弹系统窗口）
+        InlineOverlayCard(visible = showLyricSettings, onDismiss = { showLyricSettings = false }) {
+            Text(stringResource(R.string.lyric_settings_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.lyric_font_size), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text("${lyricsFontSize.toInt()}sp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Slider(
+                value = lyricsFontSize,
+                onValueChange = { lyricsFontSize = it.coerceIn(12f, 36f) },
+                valueRange = 12f..36f
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.lyric_time_offset), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                LyricOffsetControl()
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+            LyricSwitchRow(stringResource(R.string.lyric_show_translation), showTranslation) {
+                showTranslation = it; prefs.edit().putBoolean("bilingual_lyrics_enabled", it).apply()
+            }
+            LyricSwitchRow(stringResource(R.string.lyric_show_words), showWords) {
+                showWords = it; prefs.edit().putBoolean("word_lyrics_enabled", it).apply()
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(stringResource(R.string.lyric_mini_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "original" to stringResource(R.string.lyric_mini_original),
+                    "translation" to stringResource(R.string.lyric_mini_translation),
+                    "both" to stringResource(R.string.lyric_mini_both)
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = miniLyricMode == key,
+                        onClick = { miniLyricMode = key; prefs.edit().putString("mini_lyric_mode", key).apply() },
+                        label = { Text(label, fontSize = 12.sp) }
+                    )
+                }
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { showLyricSettings = false; showLyricsSelectorDialog = true }) {
+                    Icon(Icons.Default.Search, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.action_select_lyrics), maxLines = 1)
+                }
+                OutlinedButton(onClick = { showLyricSettings = false; lrcPickerInPlayer.launch("*/*") }) {
+                    Icon(Icons.Filled.FileOpen, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.action_import_lrc), maxLines = 1)
+                }
+                OutlinedButton(onClick = {
+                    showLyricSettings = false
+                    if (skipDeleteConfirm) doDeleteLyrics() else showDeleteLyricsConfirm = true
+                }) {
+                    Icon(Icons.Outlined.DeleteOutline, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.action_delete_lyrics_cover), maxLines = 1)
                 }
             }
         }
@@ -3103,11 +3257,12 @@ fun FullScreenPlayer(
                                                         val bitmap = CoverFetcher.downloadBitmap(candidate.imageUrl)
                                                         if (bitmap != null) {
                                                             CoverArtCache.saveBitmap(context, audioPath, bitmap)
+                                                            CoverArtCache.saveThumb(context, audioPath, bitmap)
                                                             AudioCache.putCoverInMemory(audioPath, bitmap.asImageBitmap())
                                                             withContext(Dispatchers.Main) {
                                                                 coverForceNetwork = true
                                                                 coverRefreshNonce++
-                                                                PlayerStateHolder.updateFromBitmap(bitmap, audioPath)
+                                                                PlayerStateHolder.updateFromBitmap(bitmap, audioPath, force = true)
 
                                                                 // ✨ 完美解决：利用 Media3 官方原生就地无感热替换接口
                                                                 // 清理掉会导致重缓冲和引发断音卡顿的 seekTo 与 play 方法！
@@ -3729,6 +3884,33 @@ data class SongDetailsInfo(
     val path: String
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun KeepScreenOnToggle(isOn: Boolean, onToggle: () -> Unit) {
+    val color = if (isOn) MaterialTheme.colorScheme.primary
+    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(stringResource(R.string.keep_screen_on)) } },
+        state = rememberTooltipState()
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onToggle),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(14.dp)) {
+                drawCircle(
+                    color = color,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
+                )
+                if (isOn) drawCircle(color = color, radius = size.width / 3.5f)
+            }
+        }
+    }
+}
 @Composable
 private fun DetailRow(label: String, value: String, isMono: Boolean = false) {
     Row(

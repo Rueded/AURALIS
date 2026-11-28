@@ -101,11 +101,7 @@
     <string name="action_select_lyrics">Select lyrics</string>
     <string name="action_delete_lyrics_cover">Delete lyrics &amp; cover</string>
     <string name="action_select_cover">Select cover</string>
-    <string name="refreshing_covers_start">Refreshing online covers in bulk…</string>
-    <string name="refreshed_covers_count">Refreshed %1$d songs without embedded covers</string>
-    <string name="action_refresh_all_covers">Refresh all online covers</string>
     <string name="added_to_favorites">Added to favorites ❤️</string>
-    <string name="action_refresh_cover">Refresh cover</string>
     <string name="song_details_title">Song Details</string>
     <string name="acoustic_audit_title">Acoustic Quality Audit</string>
     <string name="decoding_pcm_fft">Decoding PCM and computing FFT spectrogram...</string>
@@ -314,12 +310,6 @@
     <string name="preset_name_custom">Custom</string>
 
     <!-- Spectrogram acoustic audit verdicts -->
-    <string name="verdict_true_lossless">🌟 Genuine Hi-Res Master / True Lossless</string>
-    <string name="verdict_true_lossless_detail">Frequency cutoff reaches %1$s kHz — acoustic profile fully matches hi-fi/true-lossless specs.</string>
-    <string name="verdict_upscaled_lossy">⚠️ Likely Upscaled from MP3-320kbps</string>
-    <string name="verdict_upscaled_lossy_detail">Frequency response rolls off at %1$s kHz, a typical sign of 320kbps high-frequency cutoff.</string>
-    <string name="verdict_fake_lossless">❌ Highly Suspected Fake Lossless / MP3-128kbps</string>
-    <string name="verdict_fake_lossless_detail">Frequency cutoff is hard-capped at %1$s kHz — strongly suggests a low-bitrate MP3 forcibly upsampled as fake lossless.</string>
     <string name="verdict_lossy_format">ℹ️ Lossy format (%1$s)</string>
     <string name="verdict_lossy_format_detail">This file is encoded as %1$s, which is not a lossless format. Bitrate: %2$s. %3$s</string>
     <string name="verdict_bitrate_approx">about %1$d kbps</string>
@@ -357,7 +347,6 @@
     <string name="completing_lyrics">%1$s Fetching missing lyrics: %2$s</string>
     <string name="sync_all_done">🎉 All done!</string>
     <string name="sync_error_prefix">❌ Error: %1$s</string>
-    <string name="preparing_download">Preparing download...</string>
     <string name="music_sync_progress_title">Music sync progress</string>
     <string name="sync_complete_celebration">🎉 Sync complete!</string>
     <string name="lan_music_sync_channel">LAN Music Sync</string>
@@ -382,7 +371,6 @@
     <string name="bind_device_title">Bind device?</string>
     <string name="bind_device_body">Adding \"%1$s\" to your bound list means it\'ll show up at the top next time, no rescanning needed.</string>
     <string name="action_not_now">Not now</string>
-    <string name="transfer_complete">✅ Transfer complete!</string>
     <string name="transfer_failed_maybe_not_receiving">❌ Transfer failed, the other device may not be accepting</string>
     <string name="online_bound_label">Online · Bound</string>
     <string name="offline_bound_label">Offline · Bound</string>
@@ -464,7 +452,6 @@
     <string name="has_lyrics_badge">📄 Has lyrics</string>
     <string name="action_receive_now">Receive now</string>
     <string name="action_not_now_alt">Not now</string>
-    <string name="currently_playing_label">Currently playing</string>
     <string name="no_nearby_devices_detail">No online Auralis devices nearby\nMake sure the other device is on the same Wi-Fi and has the app open</string>
     <string name="pushed_to_device">✅ Pushed to %1$s</string>
     <string name="push_failed">❌ Push failed</string>
@@ -592,7 +579,6 @@
     <string name="never_backed_up">Never backed up</string>
     <string name="last_backup_at">Last backup: %1$s</string>
     <string name="backup_in_progress">Backing up…</string>
-    <string name="restore_in_progress">Restoring…</string>
     <string name="backup_success">Backup successful ✅</string>
     <string name="restore_success">Restore successful ✅ — some items may need a library rescan to show up</string>
     <string name="confirm_restore_title">Restore from the cloud?</string>
@@ -609,10 +595,7 @@
     <string name="widget_action_next">Next</string>
     <!-- ===== v11.3: full-screen player / smart cut / lyrics matching ===== -->
     <string name="player_more">More</string>
-    <string name="action_search_lyrics_online">Search lyrics online</string>
     <string name="detail_format">Format</string>
-    <string name="up_next">Up next</string>
-    <string name="quality_source_estimate">Source estimate</string>
     <string name="smart_cut_title">Smart cut (skip leading and trailing silence)</string>
     <string name="smart_cut_subtitle">Skip silence at the start of a song and move on when the ending is silent</string>
     <string name="smart_cut_threshold_label">Silence threshold</string>
@@ -649,4 +632,37 @@
     <string name="lyrics_word_note_no_yrc">NetEase has no word-level data for this song</string>
     <string name="lyrics_word_note_no_match">Could not match this song on NetEase for word-level lyrics</string>
     <string name="lyrics_word_note_error">Word-level request failed (network or API)</string>
+    <string name="lyric_settings_title">Lyric settings</string>
+    <string name="lyric_font_size">Lyric size</string>
+    <string name="lyric_time_offset">Time offset</string>
+    <string name="lyric_show_translation">Show translation</string>
+    <string name="lyric_show_words">Word-by-word highlight</string>
+    <string name="lyric_mini_mode">Mini lyric shows</string>
+    <string name="lyric_mini_original">Original</string>
+    <string name="lyric_mini_translation">Translation</string>
+    <string name="lyric_mini_both">Both</string>
+    <string name="control_style_label">Control style (chips, switcher, buttons)</string>
+    <string name="control_style_glass">Glass</string>
+    <string name="control_style_solid">Solid</string>
+    <string name="cover_style_label">Cover style</string>
+    <string name="cover_style_card">Rounded card</string>
+    <string name="cover_style_vinyl">Vinyl record</string>
+    <string name="cover_style_fade">Blend into background</string>
+    <string name="tutorial_title">Full-screen player guide</string>
+    <string name="tutorial_cover">Cover: tap to open lyrics, double-tap to favorite, swipe left or right to change songs.</string>
+    <string name="tutorial_swipe_pages">Swipe anywhere outside the cover to switch between the cover and lyrics pages.</string>
+    <string name="tutorial_mini_lyric">The line under the cover: tap to open full-screen lyrics, tap again to go back to the cover.</string>
+    <string name="tutorial_tools">The &lt; at the top right expands the tools; lyric size, time offset, translation and word-by-word are in Lyric settings.</string>
+    <string name="tutorial_close">Tap the arrow at the top left, or swipe down on the top bar, to close — the cover flies back to the mini player.</string>
+    <string name="tutorial_long_press">Buttons without text: long-press to see what they do.</string>
+    <string name="tutorial_got_it">Got it</string>
+    <string name="tutorial_reset">Show the full-screen player guide again</string>
+    <string name="tutorial_reset_done">It will show next time you open the full-screen player</string>
+    <string name="keep_screen_on">Keep screen on</string>
+    <string name="play_mode_sequence">Play in order</string>
+    <string name="play_mode_repeat_all">Repeat all</string>
+    <string name="play_mode_repeat_one">Repeat one</string>
+    <string name="play_mode_shuffle">Shuffle</string>
+    <string name="action_previous">Previous</string>
+    <string name="action_next">Next</string>
 </resources>

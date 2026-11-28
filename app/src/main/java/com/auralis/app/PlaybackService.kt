@@ -598,53 +598,8 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * 外部（UI 层）调用：应用 EQ 设置并持久化
-     * @param bandLevels 各频段增益，单位 milliBel，例如 [0, 300, -200, 100, 0]
-     */
-    fun applyEqSettings(enabled: Boolean, bandLevels: ShortArray) {
-        getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE).edit()
-            .putBoolean("eq_enabled", enabled)
-            .putString("eq_bands", bandLevels.joinToString(","))
-            .apply()
-        val eq = equalizer ?: return
-        eq.enabled = enabled
-        if (enabled) {
-            val numBands = eq.numberOfBands.toInt()
-            for (i in 0 until minOf(bandLevels.size, numBands)) {
-                try { eq.setBandLevel(i.toShort(), bandLevels[i]) } catch (_: Exception) {}
-            }
-        }
-    }
 
-    fun applyBassBoost(enabled: Boolean, strength: Short) {
-        getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE).edit()
-            .putBoolean("bass_boost_enabled", enabled)
-            .putInt("bass_boost_strength", strength.toInt())
-            .apply()
-        bassBoost?.enabled = enabled
-        if (enabled) try { bassBoost?.setStrength(strength) } catch (_: Exception) {}
-    }
 
-    fun applyLoudnessEnhancer(enabled: Boolean, gainMb: Int) {
-        getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE).edit()
-            .putBoolean("loudness_enabled", enabled)
-            .putInt("loudness_gain", gainMb)
-            .apply()
-        loudnessEnhancer?.enabled = enabled
-        if (enabled) try { loudnessEnhancer?.setTargetGain(gainMb) } catch (_: Exception) {}
-    }
-
-    /** 供 EQ UI 读取：频段数、当前各频段电平、频段增益范围 */
-    fun getEqualizerInfo(): Triple<Int, ShortArray, IntArray>? {
-        val eq = equalizer ?: return null
-        return try {
-            val numBands = eq.numberOfBands.toInt()
-            val levels = ShortArray(numBands) { eq.getBandLevel(it.toShort()) }
-            val range = eq.getBandLevelRange() // [min, max] in milliBel
-            Triple(numBands, levels, intArrayOf(range[0].toInt(), range[1].toInt()))
-        } catch (e: Exception) { null }
-    }
 
     // ─────────────────────────────────────────────────────────
     // Crossfade
@@ -1135,6 +1090,7 @@ class PlaybackService : MediaLibraryService() {
                 android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)
             )
 
+
         override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap>? {
             return when {
                 metadata.artworkData != null -> decodeBitmap(metadata.artworkData!!)
@@ -1192,12 +1148,15 @@ class PlaybackService : MediaLibraryService() {
                                     try {
                                         val song = AppDatabase.getDatabase(this@PlaybackService)
                                             .songDao().getSongByPath(path)
-                                        if (song != null) {
+                                        // 7 天内查过确实没有的，不再重复联网
+                                        if (song != null && !CoverArtCache.recentlyMissed(this@PlaybackService, path)) {
                                             val fetched = CoverFetcher.fetchHighResCover(this@PlaybackService, song.title, song.artist)
                                             if (fetched != null) {
                                                 finalBitmap = fetched
                                                 CoverArtCache.saveBitmap(this@PlaybackService, path, fetched)
                                                 Log.d("PlaybackService", "✅ 网络封面拉取成功")
+                                            } else {
+                                                CoverArtCache.markMissing(this@PlaybackService, path)
                                             }
                                         }
                                     } catch (e: Exception) {

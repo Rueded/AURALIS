@@ -13,12 +13,19 @@ class AuralisApp : Application() {
         private val _isInForeground = MutableStateFlow(false)
         /** 应用界面当前是否可见——系统级悬浮歌词只在不可见（在别的应用里）时显示。 */
         val isInForeground: StateFlow<Boolean> = _isInForeground.asStateFlow()
+
+        /** 全局 Application Context，给没有 Context 的单例（PlayerStateHolder 等）读写持久化数据用。 */
+        @Volatile var appContext: android.content.Context? = null
+            private set
     }
 
     private var startedActivities = 0
 
     override fun onCreate() {
         super.onCreate()
+        appContext = applicationContext
+        // 以前 ThemeManager.loadSaved 从来没人调用，主题预设 / 深浅色设置重启后都不会恢复
+        ThemeManager.loadSaved(this)
         // 用已 start 的 Activity 计数判断前后台，不用额外依赖 lifecycle-process
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
