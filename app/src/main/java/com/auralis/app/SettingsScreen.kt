@@ -70,7 +70,7 @@ fun SettingsScreen(
 
     val folderPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            // ✨ 云糯修复：调用 Android 官方的 DocumentFile 提取纯净的文件夹名称！
+            // 用 DocumentFile 提取文件夹名称
             val folderName = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name ?: return@rememberLauncherForActivityResult
             onFolderAdded(folderName)
         }
@@ -84,7 +84,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
 
-            // ── 〇 外观 (哥哥最爱的 v1.5 风格网格) ─────────────────────────────
+            // ── 〇 外观 (v1.5 风格网格) ─────────────────────────────
             SettingsSection(stringResource(R.string.settings_section_appearance), Icons.Outlined.Palette, MaterialTheme.colorScheme.primary) {
                 Column(modifier = Modifier.padding(top = 16.dp, bottom = 12.dp)) {
                     Text(stringResource(R.string.theme_color_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
@@ -101,7 +101,7 @@ fun SettingsScreen(
                     val artworkPrimary by ThemeManager.artworkPrimary.collectAsState()
                     val targetHue = if (currentPreset == AuralisPreset.CUSTOM) customHue else ThemeManager.getHue(ThemeManager.previewColor(currentPreset, artworkPrimary, customHue))
 
-                    // ✨ 修复滑块动画：加回了长达 800 毫秒的柔和滑动过渡！
+                    // 修复滑块动画：加回了长达 800 毫秒的柔和滑动过渡！
                     var isDraggingSlider by remember { mutableStateOf(false) }
                     var sliderValue by remember { mutableFloatStateOf(targetHue) }
 
@@ -110,7 +110,7 @@ fun SettingsScreen(
                             androidx.compose.animation.core.animate(
                                 initialValue = sliderValue,
                                 targetValue = targetHue,
-                                animationSpec = tween(durationMillis = 800) // ✨ 哥哥要求的长滑动效果
+                                animationSpec = tween(durationMillis = 800) // 较长的滑动过渡
                             ) { value, _ ->
                                 sliderValue = value
                             }
@@ -148,7 +148,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Text(stringResource(R.string.fullscreen_player_bg_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
-                    // 👇 加上 horizontalScroll，滑动丝滑如德芙！
+                    // 加 horizontalScroll 支持横向滑动
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
@@ -164,7 +164,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 👇 云糯新增：专属于“音频响应”的灵敏度滑块！
+                    // 音频响应灵敏度滑块
                     AnimatedVisibility(visible = bgMode == BackgroundMode.FLUID || bgMode == BackgroundMode.HORIZON || bgMode == BackgroundMode.CLASSIC_EQ || bgMode == BackgroundMode.STARDUST || bgMode == BackgroundMode.AURORA ) {
                         Column(modifier = Modifier.padding(top = 16.dp)) {
                             var sensitivity by remember { mutableFloatStateOf(prefs.getFloat("reactive_sensitivity", 1.5f)) }

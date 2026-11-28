@@ -16,11 +16,11 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE isFavorite = 1 ORDER BY title ASC")
     fun getFavoriteSongs(): Flow<List<Song>>
 
-    // 👇 优化：只有听过的才叫最近常听，且按播放次数和时间双重排序
+    // 优化：只有听过的才叫最近常听，且按播放次数和时间双重排序
     @Query("SELECT * FROM songs WHERE playCount > 0 ORDER BY playCount DESC, lastPlayed DESC LIMIT 50")
     fun getMostPlayedSongs(): Flow<List<Song>>
 
-    // 👇 新增：按“最近播放时间”排序（而不是次数），用于“最近收听”视图
+    // 新增：按“最近播放时间”排序（而不是次数），用于“最近收听”视图
     @Query("SELECT * FROM songs WHERE playCount > 0 ORDER BY lastPlayed DESC LIMIT 50")
     fun getRecentlyPlayedSongs(): Flow<List<Song>>
 
@@ -69,7 +69,7 @@ interface SongDao {
 """)
     suspend fun getTopSongsInPeriod(start: Long, end: Long, limit: Int): List<Song>
 
-    // 👇 新增：某时段内，按“最近播放时间”排序（而不是次数）
+    // 新增：某时段内，按“最近播放时间”排序（而不是次数）
     @Query("""
     SELECT songs.*, MAX(play_history.timestamp) as lastTs
     FROM play_history

@@ -116,7 +116,7 @@ fun HistoryScreen() {
         }
     }
 
-    // 👇 不再自带 Scaffold/TopAppBar/背景色，和"专辑""最近常听"等 tab 保持同一种写法，
+    // 不再自带 Scaffold/TopAppBar/背景色，和"专辑""最近常听"等 tab 保持同一种写法，
     // 直接透出外层共享的动态氛围背景，不再是一块单独盖上去的纯色板
     Box(modifier = Modifier.fillMaxSize()) {
         if (state.isLoading) {

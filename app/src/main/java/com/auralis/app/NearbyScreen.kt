@@ -109,7 +109,7 @@ fun NearbyScreen(
         boundDevices.clear()
         boundDevices.addAll(BoundDeviceStore.getAll(context))
         // 启动扫描
-        // ✅ 不重复启动，discovery 已在 MusicAppScreen 启动
+        // 不重复启动，discovery 已在 MusicAppScreen 启动
 // 只刷新一次让 UI 显示 isScanning 状态
         isScanning = true
         // mDNS 被网络拦截时（校园网/访客网络/部分路由器）扫不到设备，这里同时扫一遍本网段兜底
@@ -120,7 +120,7 @@ fun NearbyScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            // ✅ 不停止 discovery，保持后台持续扫描
+            // 不停止 discovery，保持后台持续扫描
             // 只有 app 完全退出时才停
         }
     }

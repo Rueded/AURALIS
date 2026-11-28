@@ -24,7 +24,7 @@ import androidx.compose.ui.window.DialogWindowProvider
  * }
  * ```
  *
- * ⚠️ 这里用到的 DialogWindowProvider 是 Compose 内部实现细节，不是公开稳定 API，
+ *  这里用到的 DialogWindowProvider 是 Compose 内部实现细节，不是公开稳定 API，
  * 理论上有跟着 Compose 版本升级而失效的风险——如果哪天升级 Compose 之后这个模糊效果
  * 不生效了，大概率是这个内部类的访问方式变了，不是这块逻辑本身的问题，需要对照
  * 当时的 Compose 版本重新确认一下 DialogWindowProvider 还在不在这个包路径下。

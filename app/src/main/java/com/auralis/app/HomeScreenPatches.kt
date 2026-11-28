@@ -96,7 +96,7 @@ fun HomeHeader(
                 }
             }
 
-            // 💡 修复：极具高级感的内联排序菜单
+            // 修复：极具高级感的内联排序菜单
             Box {
                 IconButton(onClick = { expandedSort = true }) {
                     Icon(
@@ -299,8 +299,8 @@ fun SongCoverThumb(
 fun SongItemUI(
     song: Song,
     index: Int,
-    isCurrentSong: Boolean, // 👈 新增参数：标记是不是“当前选中”的歌
-    isPlaying: Boolean,     // 👈 原有的，代表全局是否正在发出声音
+    isCurrentSong: Boolean,
+    isPlaying: Boolean,
     allowMarquee: Boolean,
     onClick: () -> Unit,
     onPlayNext: () -> Unit,

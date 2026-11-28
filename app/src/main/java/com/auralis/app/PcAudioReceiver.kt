@@ -48,7 +48,7 @@ object PcAudioReceiver {
                 var bindSuccess = false
                 var currentPort = startPort
 
-                // 🚀 自动探测：从 startPort 开始寻找 10 个端口，直到成功
+                // 自动探测：从 startPort 开始寻找 10 个端口，直到成功
                 while (currentPort < startPort + 10 && !bindSuccess && isReceiving) {
                     try {
                         serverSocket = ServerSocket().apply {
@@ -65,18 +65,18 @@ object PcAudioReceiver {
                 }
 
                 if (!bindSuccess) {
-                    Log.e("PcAudio", "❌ 错误：无法找到可用端口，请重启手机。")
+                    Log.e("PcAudio", "错误：无法找到可用端口，请重启手机。")
                     isReceiving = false
                     return@withContext
                 }
 
-                // 📢 这里的 Log 非常重要，你要根据这个数字去电脑端配置！
-                Log.d("PcAudio", "✅ 成功监听端口: $currentPort")
-                Log.d("PcAudio", "👉 请执行: adb -s zltkqgibu8qso7e6 reverse tcp:$currentPort tcp:$currentPort")
+                // 这里的 Log 非常重要，你要根据这个数字去电脑端配置！
+                Log.d("PcAudio", "成功监听端口: $currentPort")
+                Log.d("PcAudio", "请执行: adb reverse tcp:$currentPort tcp:$currentPort")
 
                 try {
                     clientSocket = serverSocket!!.accept()
-                    Log.d("PcAudio", "🔗 电脑已连接到端口 $currentPort！音频流开启...")
+                    Log.d("PcAudio", "电脑已连接到端口 $currentPort！音频流开启...")
 
                     val inputStream = clientSocket!!.getInputStream()
                     val buffer = ByteArray(bufferSize * 2)
@@ -127,6 +127,6 @@ object PcAudioReceiver {
         } finally {
             audioTrack = null
         }
-        Log.d("PcAudio", "📴 接收器资源已彻底释放")
+        Log.d("PcAudio", "接收器资源已彻底释放")
     }
 }

@@ -34,8 +34,8 @@ object NeteaseLyricsFetcher {
     // 跟这个文件里本来就有的"伪造 Cookie / deviceId / IP"是同一类"模拟正常网页
     // 客户端"的手法，不是绕过什么私有认证系统。
     //
-    // ⚠️ 说明：这段加密逻辑是按公开、通用的参考实现写的，但我这边的沙盒环境访问
-    // 不了 music.163.com，没法直接跑一遍验证是否真的能拿到歌词——需要哥哥编译
+    // 说明：这段加密逻辑是按公开、通用的参考实现写的，但我这边的沙盒环境访问
+    // 不了 music.163.com，没法直接跑一遍验证是否真的能拿到歌词——需要实际编译运行验证
     // 到手机上实测。如果还是不行，大概率是 csrf_token 或者参数字段（lv/tv/kv）
     // 需要跟着网易云那边的最新改动微调。
     // ============================================================
@@ -159,7 +159,7 @@ object NeteaseLyricsFetcher {
     }
 
     fun searchCandidates(context: Context, keywords: String, durationSec: Int): List<LyricCandidate> {
-        // 搜索这块哥哥反馈没问题，原样保留，没动它的请求方式
+        // 搜索部分已验证可用，请求方式保持不变
         val candidates = mutableListOf<LyricCandidate>()
         try {
             val searchUrl = "https://music.163.com/api/search/get?s=${URLEncoder.encode(keywords, "UTF-8")}&type=1&limit=10"

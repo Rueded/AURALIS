@@ -122,7 +122,7 @@ class PlaybackService : MediaLibraryService() {
                 checkSmartCut()
                 checkCrossfadeTransition()
             } catch (e: Exception) {
-                Log.e("Auralis-Fade", "🔥 轮询引擎崩溃: ${e.message}", e)
+                Log.e("Auralis-Fade", "轮询引擎崩溃: ${e.message}", e)
             } finally {
                 // 智能切歌开着、且已经接近歌尾时，轮询加快到 100ms，切得更准
                 crossfadeHandler.postDelayed(this, if (smartCutNearEnd) 100L else 500L)
@@ -179,7 +179,7 @@ class PlaybackService : MediaLibraryService() {
                 if (!isUsingPlayer2) {
                     audioSessionId = sessionId
                     _audioSessionIdState.value = sessionId
-                    initEqualizer(sessionId) // ✅ EQ 跟随 session 重绑
+                    initEqualizer(sessionId) // EQ 跟随 session 重绑
                 }
             }
 
@@ -246,7 +246,7 @@ class PlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // ✅ MediaLibrarySession（兼容 Android Auto）
+        // MediaLibrarySession（兼容 Android Auto）
         mediaSession = MediaLibrarySession.Builder(this, builtPlayer, CustomSessionCallback())
             .setSessionActivity(sessionActivityPendingIntent)
             .setBitmapLoader(LocalOnlyBitmapLoader())
@@ -562,7 +562,7 @@ class PlaybackService : MediaLibraryService() {
             loudnessEnhancer?.release()
             loudnessEnhancer = android.media.audiofx.LoudnessEnhancer(sessionId).apply { enabled = ldEnabled }
             restoreEqSettings()
-            Log.d("PlaybackService", "✅ EQ 初始化成功 sessionId=$sessionId")
+            Log.d("PlaybackService", "EQ 初始化成功 sessionId=$sessionId")
         } catch (e: Exception) {
             Log.e("PlaybackService", "EQ 初始化失败: ${e.message}")
         }
@@ -654,7 +654,7 @@ class PlaybackService : MediaLibraryService() {
         try { shadow.pause(); shadow.stop(); shadow.clearMediaItems() } catch (e: Exception) {
             Log.e(fadeTag, "清理影子播放器失败: ${e.message}")
         }
-        Log.w(fadeTag, "🚫 取消待定淡入淡出: $why")
+        Log.w(fadeTag, "取消待定淡入淡出: $why")
         setFadePhase(FadePhase.IDLE, "cancel")
     }
 
@@ -763,7 +763,7 @@ class PlaybackService : MediaLibraryService() {
         // 会话里的播放器才是"真正在播的那个"，以它为准校正 isUsingPlayer2，不让两边对不上
         val sessionPlayer = mediaSession?.player
         if (sessionPlayer != null && sessionPlayer !== mainPlayer) {
-            Log.e(fadeTag, "⚠️ 主播放器与会话播放器不一致: main=${pid(mainPlayer)} session=${pid(sessionPlayer)} usingP2=$isUsingPlayer2，按会话校正")
+            Log.e(fadeTag, "主播放器与会话播放器不一致: main=${pid(mainPlayer)} session=${pid(sessionPlayer)} usingP2=$isUsingPlayer2，按会话校正")
             isUsingPlayer2 = (sessionPlayer === player2)
             return
         }
@@ -856,7 +856,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 pendingFadeListener = null; pendingFadeShadow = null
                 setFadePhase(FadePhase.RUNNING, "commit")
-                Log.i(fadeTag, "🔀 启动 ${crossfadeSecs}s 淡入淡出 out=${pid(mainPlayer)} in=${pid(shadowPlayer)}")
+                Log.i(fadeTag, "启动 ${crossfadeSecs}s 淡入淡出 out=${pid(mainPlayer)} in=${pid(shadowPlayer)}")
                 mainPlayer.setAudioAttributes(mainPlayer.audioAttributes, false)
                 shadowPlayer.setAudioAttributes(shadowPlayer.audioAttributes, true)
                 isUsingPlayer2 = !isUsingPlayer2
@@ -867,7 +867,7 @@ class PlaybackService : MediaLibraryService() {
                 crossfadeHandler.postDelayed({
                     try {
                         mediaSession?.player = shadowPlayer
-                        Log.i(fadeTag, "🔁 会话播放器已切到 ${pid(shadowPlayer)}，新歌=${shadowPlayer.currentMediaItem?.mediaId}")
+                        Log.i(fadeTag, "会话播放器已切到 ${pid(shadowPlayer)}，新歌=${shadowPlayer.currentMediaItem?.mediaId}")
                         savePlaybackState(shadowPlayer)
                         val idx = mainPlayer.currentMediaItemIndex
                         if (idx + 1 < mainPlayer.mediaItemCount)
@@ -875,14 +875,14 @@ class PlaybackService : MediaLibraryService() {
                         mainPlayer.repeatMode = Player.REPEAT_MODE_OFF
                         startCrossfade(mainPlayer, shadowPlayer, crossfadeMs, startVolume)
                     } catch (e: Exception) {
-                        Log.e(fadeTag, "🔥 换播放器过程出错: ${e.message}", e)
+                        Log.e(fadeTag, "换播放器过程出错: ${e.message}", e)
                         setFadePhase(FadePhase.IDLE, "swap failed")
                     }
                 }, 50)
             }
 
             if (shadowPlayer.playbackState == Player.STATE_READY) {
-                Log.i(fadeTag, "⚡ 预加载命中，完美秒切")
+                Log.i(fadeTag, "预加载命中，完美秒切")
                 commit.run()
             } else {
                 if (shadowPlayer.playbackState == Player.STATE_IDLE) {
@@ -918,16 +918,16 @@ class PlaybackService : MediaLibraryService() {
         durationMs: Long, startVolume: Float
     ) {
         val startTime = System.currentTimeMillis()
-        Log.i(fadeTag, "🎚 渐变开始 out=${pid(fadeOutPlayer)} in=${pid(fadeInPlayer)} session=${pid(mediaSession?.player)} dur=${durationMs}ms")
+        Log.i(fadeTag, "渐变开始 out=${pid(fadeOutPlayer)} in=${pid(fadeInPlayer)} session=${pid(mediaSession?.player)} dur=${durationMs}ms")
 
         fun finishFade() {
-            Log.i(fadeTag, "🏁 渐变结束 out=${pid(fadeOutPlayer)} in=${pid(fadeInPlayer)} session=${pid(mediaSession?.player)}")
+            Log.i(fadeTag, "渐变结束 out=${pid(fadeOutPlayer)} in=${pid(fadeInPlayer)} session=${pid(mediaSession?.player)}")
             try {
                 fadeInPlayer.volume = targetVolume
                 fadeOutPlayer.pause()
                 // 绝不清空"会话当前的播放器"——清空它界面就会收到 title=null
                 if (fadeOutPlayer === mediaSession?.player) {
-                    Log.e(fadeTag, "❌ 淡出的播放器就是会话当前播放器，已跳过 clearMediaItems（旧版这里会让界面标题变 null 然后闪退）")
+                    Log.e(fadeTag, "淡出的播放器就是会话当前播放器，已跳过 clearMediaItems（旧版这里会让界面标题变 null 然后闪退）")
                 } else {
                     fadeOutPlayer.clearMediaItems()
                 }
@@ -952,7 +952,7 @@ class PlaybackService : MediaLibraryService() {
                     fadeInPlayer.volume  = targetVolume * smooth
                     if (progress < 1f) crossfadeHandler.postDelayed(this, 16) else finishFade()
                 } catch (e: Exception) {
-                    Log.e(fadeTag, "🔥 渐变循环出错: ${e.message}", e)
+                    Log.e(fadeTag, "渐变循环出错: ${e.message}", e)
                     setFadePhase(FadePhase.IDLE, "fade loop crashed")
                 }
             }
@@ -1128,7 +1128,7 @@ class PlaybackService : MediaLibraryService() {
                                     retriever.release()
                                     if (pic != null) {
                                         finalBitmap = android.graphics.BitmapFactory.decodeByteArray(pic, 0, pic.size)
-                                        Log.d("PlaybackService", "✅ 内嵌封面解析成功")
+                                        Log.d("PlaybackService", "内嵌封面解析成功")
                                     }
                                 } catch (e: Exception) {
                                     Log.w("PlaybackService", "内嵌封面解析失败: ${e.message}")
@@ -1136,12 +1136,12 @@ class PlaybackService : MediaLibraryService() {
                                 // 磁盘缓存
                                 if (finalBitmap == null) {
                                     finalBitmap = CoverArtCache.loadBitmapFromDisk(this@PlaybackService, path)
-                                    if (finalBitmap != null) Log.d("PlaybackService", "✅ 磁盘缓存封面命中")
+                                    if (finalBitmap != null) Log.d("PlaybackService", "磁盘缓存封面命中")
                                 }
                                 // MediaStore
                                 if (finalBitmap == null) {
                                     finalBitmap = CoverArtCache.loadAlbumArtFromMediaStore(this@PlaybackService, path)
-                                    if (finalBitmap != null) Log.d("PlaybackService", "✅ MediaStore 封面命中")
+                                    if (finalBitmap != null) Log.d("PlaybackService", "MediaStore 封面命中")
                                 }
                                 // 网络（网易云优先）
                                 if (finalBitmap == null) {
@@ -1154,7 +1154,7 @@ class PlaybackService : MediaLibraryService() {
                                             if (fetched != null) {
                                                 finalBitmap = fetched
                                                 CoverArtCache.saveBitmap(this@PlaybackService, path, fetched)
-                                                Log.d("PlaybackService", "✅ 网络封面拉取成功")
+                                                Log.d("PlaybackService", "网络封面拉取成功")
                                             } else {
                                                 CoverArtCache.markMissing(this@PlaybackService, path)
                                             }
@@ -1168,7 +1168,7 @@ class PlaybackService : MediaLibraryService() {
                         uriStr.startsWith("http://") || uriStr.startsWith("https://") -> {
                             try {
                                 finalBitmap = CoverFetcher.downloadBitmap(uriStr)
-                                if (finalBitmap != null) Log.d("PlaybackService", "✅ HTTP 直链封面下载成功")
+                                if (finalBitmap != null) Log.d("PlaybackService", "HTTP 直链封面下载成功")
                             } catch (e: Exception) {
                                 Log.w("PlaybackService", "HTTP 直链封面下载失败: ${e.message}")
                             }

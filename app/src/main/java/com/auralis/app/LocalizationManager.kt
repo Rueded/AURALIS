@@ -23,7 +23,7 @@ enum class AppLanguage(val code: String, val displayName: String) {
  * 以后要加新语言（比如日语），只需要新建一个 res/values-ja/strings.xml，
  * 把已有的 key 都翻一遍，不用碰任何 Kotlin 代码。
  *
- * ⚠️ 这里之前用的是「在 Compose 树顶层用 CompositionLocalProvider(LocalContext provides ...)
+ *  这里之前用的是「在 Compose 树顶层用 CompositionLocalProvider(LocalContext provides ...)
  * 包一层」的做法，切标签页/按钮文字没问题，但 AlertDialog / Dialog 这些控件在 Compose 内部
  * 是单独开一个 Android Window 的，它们拿 Context 有些路径不是走 LocalContext.current，
  * 而是走 View 自带的 context（也就是 Activity 最初 attachBaseContext 时那个，没被替换过）——
@@ -79,7 +79,7 @@ object LocalizationManager {
      * ActivityResultRegistryOwner、LifecycleOwner、SavedStateRegistryOwner 等的查找链路。
      * MainActivity.attachBaseContext() 和上面的 localizedContext() 都复用这同一份逻辑。
      *
-     * ⚠️ 踩过的坑：getResources() 不能在这里只算一次然后缓存住返回——
+     *  踩过的坑：getResources() 不能在这里只算一次然后缓存住返回——
      * AndroidManifest 里 Activity 声明了 configChanges="orientation|screenSize|..."，
      * 意思是横竖屏旋转时系统不会重建 Activity（也就不会重新走一遍 attachBaseContext），
      * 而是直接在原有的 Resources 上把 Configuration（包括 orientation）就地更新。

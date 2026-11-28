@@ -98,7 +98,7 @@ class SyncService : Service() {
                         }
                         updateNotification(summaryText, 0, 0, false)
 
-                        // 👇 修复 1：直接在内部写一个神级工具函数，把系统的 TreeUri 转换成真实的硬盘绝对路径
+                        // 修复 1：在内部写一个工具函数，把系统的 TreeUri 转换成真实的硬盘绝对路径
                         fun getRealPathFromTreeUri(treeUri: android.net.Uri): String {
                             try {
                                 val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
@@ -118,7 +118,7 @@ class SyncService : Service() {
                         // 只有真的成功下载过东西，才有必要去折腾 MediaScanner——一首都没成功时
                         // 直接跳过，省得系统白扫一堆压根不存在的文件路径
                         if (successCount > 0) {
-                            // 👇 修复 2 & 3：使用 getRealPathFromTreeUri 和 song 变量
+                            // 修复 2 & 3：使用 getRealPathFromTreeUri 和 song 变量
                             val filePaths = SyncTaskQueue.songsToDownload.mapNotNull { song ->
                                 val folderPath = getRealPathFromTreeUri(SyncTaskQueue.saveFolderUri!!)
                                 if (folderPath.isNotEmpty()) "$folderPath/${song.filename}" else null
@@ -127,7 +127,7 @@ class SyncService : Service() {
                             // 强迫安卓系统去扫描这些刚下载好的新文件
                             if (filePaths.isNotEmpty()) {
                                 android.media.MediaScannerConnection.scanFile(
-                                    this@SyncService, // 👈 修复 context 的问题
+                                    this@SyncService,
                                     filePaths,
                                     null
                                 ) { path, uri ->

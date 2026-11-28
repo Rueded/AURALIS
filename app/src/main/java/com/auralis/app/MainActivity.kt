@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 🎮 游戏式沉浸状态栏：默认隐藏，需要时从顶部下滑临时唤出（不占布局空间）
+        // 游戏式沉浸状态栏：默认隐藏，需要时从顶部下滑临时唤出（不占布局空间）
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.hide(WindowInsetsCompat.Type.statusBars())
@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity() {
         // 多语言：App 一启动就把上次选的语言读出来
         LocalizationManager.init(this)
 
-        // 🚨 关键：如果是从通知点击进来的，要能识别到
+        // 关键：如果是从通知点击进来的，要能识别到
         val shouldOpenPlayer = mutableStateOf(false)
         if (intent?.action == "OPEN_PLAYER" || intent?.action == "OPEN_PLAYER_FULLSCREEN") {
             shouldOpenPlayer.value = true
@@ -228,7 +228,7 @@ fun EqDialog(onDismiss: () -> Unit) {
             // 不影响对话框本身的显示，只是没有模糊这一层
             ApplyDialogBlur()
             Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                // 👇 自定义预设区域
+                // 自定义预设区域
                 if (customPresets.isNotEmpty()) {
                     Text(stringResource(R.string.my_presets_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(8.dp))

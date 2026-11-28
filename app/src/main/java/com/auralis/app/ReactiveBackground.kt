@@ -197,7 +197,7 @@ private fun AuroraWashBackground(palette: AlbumPalette?, dominantColor: Color, s
 }
 
 // ==========================================
-// 真·星云耀斑 (修复了鬼畜摇摆) —— 哥哥满意，原样保留，只是换了取值方式
+// 真·星云耀斑 (修复了鬼畜摇摆) —— 视觉效果不变，仅调整取值方式
 // ==========================================
 private data class StarParticle(
     val xRatio: Float,
@@ -344,7 +344,7 @@ private fun ClassicLineEqBackground(palette: AlbumPalette?, dominantColor: Color
 
     // 【修复 + 重做】：
     // 1) 以前只有左边三分之一会跳：采样点用的是被 1.1kHz 低通过的频谱（见 PlaybackService），
-    //    现在 FFT 吃原始信号，并改用 dB 映射 + 高频倾斜补偿后的 fftBandsDb，整条都会动。
+    // 现在 FFT 吃原始信号，并改用 dB 映射 + 高频倾斜补偿后的 fftBandsDb，整条都会动。
     // 2) 两层：后层灰色峰值保持（慢速下落，像影子），前层主题色实时跳动。
     val bars = rememberRhythmBars(isPlaying, 56)
     val backColor = MaterialTheme.colorScheme.onSurface
@@ -388,7 +388,7 @@ private fun ClassicLineEqBackground(palette: AlbumPalette?, dominantColor: Color
 }
 
 // ==========================================
-// 深邃地平线 —— 哥哥觉得还行，只修定位 bug，视觉效果不动
+// 深邃地平线 —— 仅修复定位 bug，视觉效果不变
 // ==========================================
 @Composable
 private fun PremiumHorizonBackground(palette: AlbumPalette?, dominantColor: Color, surface: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
@@ -467,7 +467,7 @@ private fun AppleFluidBackground(palette: AlbumPalette?, dominantColor: Color, s
     // 而且驱动它的是瞬态尖峰量（说变就变、说没就没），调灵敏度只是改变"多久炸一次"，
     // 炸的那一下有多突兀是不变的，所以调了也没用。
     // 现在换成 5 个小得多的光斑（sizeRatio 只有原来的 1/3～1/4），各自沿独立的椭圆轨迹
-    // 缓慢漂移——"漂移带来的流动感"这个哥哥喜欢的特质完全保留；响度改用连续包络
+    // 缓慢漂移——"漂移带来的流动感"这一特质完全保留；响度改用连续包络
     // （levels.smooth，真实跟着音乐能量连续起伏）驱动"较小范围"的亮度/半径微调，
     // 瞬态量只贡献一点点额外点缀，听感上是"跟着节奏一起收缩舒张"，不再是忽然炸开。
     val orbs = remember {

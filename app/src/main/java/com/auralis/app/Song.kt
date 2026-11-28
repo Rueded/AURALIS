@@ -18,12 +18,12 @@ data class Song(
     val albumId: Long = 0L,
     val album: String = "未知专辑",
 
-    // 👇 数据库专属：为未来的“听歌大数据”埋下伏笔！
+    // 数据库专属：为未来的“听歌大数据”埋下伏笔！
     val isFavorite: Boolean = false, // 是否红心喜欢
     val playCount: Int = 0,          // 播放总次数
     val lastPlayed: Long = 0L,        // 最后一次播放的时间戳
     val replayGain: Float = 0f,
-    // 👇 新增：存储高级音频参数
+    // 新增：存储高级音频参数
     val bitDepth: Int = 16,       // 位深度 (默认 16)
     val samplingRate: Int = 44100 // 采样率 (默认 44100)
 )
@@ -55,7 +55,7 @@ data class PlaylistSong(
     val songPath: String
 )
 
-// 👇 均衡器预设表
+// 均衡器预设表
 @Entity(tableName = "eq_presets")
 data class EqPreset(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,

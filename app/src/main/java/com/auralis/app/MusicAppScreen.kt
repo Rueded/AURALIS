@@ -151,11 +151,11 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     val recentSongs by dao.getRecentlyPlayedSongs().collectAsState(initial = emptyList())
     // 「最近常听」页的排序方式：false = 按播放次数（原本行为），true = 按最近播放时间
     var historySortByRecent by remember { mutableStateOf(false) }
-    // 👇 新增：获取所有歌单数据
+    // 新增：获取所有歌单数据
     val allPlaylists by dao.getAllPlaylists().collectAsState(initial = emptyList())
     var enableReplayGain by remember { mutableStateOf(prefs.getBoolean("enable_replay_gain", false)) }
 
-    // 👇 新增：USB Bit-perfect 开关状态
+    // 新增：USB Bit-perfect 开关状态
     var enableBitPerfect by remember { mutableStateOf(prefs.getBoolean("enable_bit_perfect", false)) }
 
     var pcServerIp by remember { mutableStateOf(prefs.getString("server_ip", "192.168.") ?: "192.168.") }
@@ -253,7 +253,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         }
     }
 
-    // 👇 修改 1：引入 PagerState，废弃原本的 selectedTab
+    // 修改 1：引入 PagerState，废弃原本的 selectedTab
     val tabs = listOf(
         stringResource(R.string.tab_all_songs),
         stringResource(R.string.tab_favorites),
@@ -296,16 +296,16 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
             pendingDeleteSong?.let { song ->
                 scope.launch(Dispatchers.IO) { db.openHelper.writableDatabase.execSQL("DELETE FROM songs WHERE data = ?", arrayOf(song.data)) }
                 Toast.makeText(context, context.getString(R.string.delete_authorized_success), Toast.LENGTH_SHORT).show()
-                // 👇 加上这行：如果是在查重页面触发了系统授权删除，删完要立刻把这首歌从查重列表里拿掉
+                // 加上这行：如果是在查重页面触发了系统授权删除，删完要立刻把这首歌从查重列表里拿掉
                 duplicatesList = duplicatesList.map { g -> g.filter { it.id != song.id } }.filter { it.size > 1 }
             }
         }
         pendingDeleteSong = null
     }
 
-    // 👇 核心重构：将点击播放、插队播放、删除原封不动提取成通用 Lambda，保证在 Pager 中一点代码都不丢失
+    // 核心重构：将点击播放、插队播放、删除原封不动提取成通用 Lambda，保证在 Pager 中一点代码都不丢失
     val onSongClickAction: (Song, Int, List<Song>) -> Unit = { song, index, currentList ->
-        // 👇 1. 核心防御：在播放前检查物理文件是否还存活！
+        // 1. 核心防御：在播放前检查物理文件是否还存活！
         val file = java.io.File(song.data)
         if (!file.exists()) {
             // 发现幽灵文件！提示用户并自动清理数据库
@@ -317,7 +317,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 dao.deletePlaylistSongsByPath(song.data)
             }
         } else {
-            // 👇 2. 文件存在，走正常的播放逻辑
+            // 2. 文件存在，走正常的播放逻辑
             if (currentAudioPath == song.data) showFullScreenPlayer = true
             else {
                 mediaController?.let { controller ->
@@ -603,13 +603,13 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
             try { NsdHelper.register(context) } catch (e: Exception) {
                 android.util.Log.e("MusicApp", "NSD 注册失败: ${e.message}")
             }
-            // ✅ 应用启动就开始扫描，而不是等打开 NearbyScreen 才扫
+            // 应用启动就开始扫描，而不是等打开 NearbyScreen 才扫
             try { NsdHelper.startDiscovery(context) } catch (e: Exception) {
                 android.util.Log.e("MusicApp", "NSD 扫描启动失败: ${e.message}")
             }
         }
 
-        // ✅ 同样的思路：历史足迹的数据也趁应用启动、用户还在看首页歌曲列表的时候
+        // 同样的思路：历史足迹的数据也趁应用启动、用户还在看首页歌曲列表的时候
         // 就在后台提前查好，不用等用户真的划到那个 tab 才开始查库、转一圈才出内容
         prefetchHistoryIfNeeded(context)
 
@@ -697,7 +697,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     currentAudioPath = newPath
                     PlayerStateHolder.onTrackChanged(currentAudioPath)
 
-                    // 👇 修复后的 ReplayGain 核心智能调音逻辑，兼容淡入淡出
+                    // 修复后的 ReplayGain 核心智能调音逻辑，兼容淡入淡出
                     scope.launch(Dispatchers.IO) {
                         val path = currentAudioPath
                         if (path.isNotEmpty() && enableReplayGain) {
@@ -710,7 +710,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
                             withContext(Dispatchers.Main) {
                                 PlaybackService.targetVolume = linearVolume
-                                // ⚠️ 只有在没有进行淡入淡出时，才允许强行干预音量，否则交给渐变动画处理
+                                // 只有在没有进行淡入淡出时，才允许强行干预音量，否则交给渐变动画处理
                                 if (!PlaybackService.isCrossfading) {
                                     mediaController?.setVolume(linearVolume)
                                 }
@@ -760,7 +760,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 val pos = mediaController?.currentPosition ?: 0L
                 if (pos >= 30_000L) {
                     dao.incrementPlayCount(currentAudioPath, System.currentTimeMillis())
-                    // 👇 新增历史记录写入，记录下精确听歌时间，方便以后做年度报表
+                    // 新增历史记录写入，记录下精确听歌时间，方便以后做年度报表
                     dao.insertHistory(PlayHistory(songPath = currentAudioPath, timestamp = System.currentTimeMillis(), durationListened = 30000L))
                     isCurrentSongCounted = true
                     break
@@ -774,7 +774,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
                 if (intent?.action == "com.auralis.app.SYNC_COMPLETED") {
-                    android.util.Log.d("MusicApp", "📢 收到同步完成广播！开始入库...") // 👈 加这行
+                    android.util.Log.d("MusicApp", "收到同步完成广播！开始入库...")
                     scope.launch {
                         ctx?.let {
                             // 因为上面已经定义了 dao 和 allowedFolders，这里就不会再报错了！
@@ -1064,7 +1064,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                     } else {
                                         val listState = if (pageIndex == 0) mainListState else rememberLazyListState()
 
-                                        // ✅ 冷启动 / 退出重开：当曲库与已保存的当前播放歌曲就绪时，自动定位滚动到该歌曲
+                                        // 冷启动 / 退出重开：当曲库与已保存的当前播放歌曲就绪时，自动定位滚动到该歌曲
                                         LaunchedEffect(currentProcessedSongs, currentAudioPath) {
                                             if (pageIndex == 0 && !hasInitialScrolledToCurrent && currentProcessedSongs.isNotEmpty() && currentAudioPath.isNotEmpty()) {
                                                 val targetIndex = currentProcessedSongs.indexOfFirst { it.data == currentAudioPath }
@@ -1075,7 +1075,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             }
                                         }
 
-                                        // ✅ 仅在用户主动改变排序条件时才回滚至顶部，避免冷启动首次合成时与自动定位冲突
+                                        // 仅在用户主动改变排序条件时才回滚至顶部，避免冷启动首次合成时与自动定位冲突
                                         LaunchedEffect(sortType, isAscending) {
                                             val newSortKey = "${sortType}_${isAscending}"
                                             if (newSortKey != lastSortKey) {
@@ -1094,7 +1094,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             itemsIndexed(items = currentProcessedSongs, key = { _, song -> song.data }) { index, song ->
                                                 val isCurrentSong = currentAudioPath == song.data
                                                 SongItemUI(
-                                                    song = song, index = index, isCurrentSong = isCurrentSong, // 👈 传给新参数
+                                                    song = song, index = index, isCurrentSong = isCurrentSong,
                                                     isPlaying = isPlaying, allowMarquee = allowMarquee,
                                                     onClick = { onSongClickAction(song, index, currentProcessedSongs) },
                                                     onPlayNext = { onSongPlayNextAction(song) },
@@ -1294,7 +1294,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             Spacer(Modifier.width(8.dp))
                                             Text(selectedPlaylist!!.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
 
-                                            // 👇 导出歌单按钮
+                                            // 导出歌单按钮
                                             IconButton(onClick = {
                                                 scope.launch {
                                                     val file = MusicUtils.exportPlaylistToM3U(context, selectedPlaylist!!.name, playlistSongs)
@@ -1325,7 +1325,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                                 itemsIndexed(items = playlistSongs, key = { _, song -> song.data }) { index, song ->
                                                     val isCurrentSong = currentAudioPath == song.data
                                                     SongItemUI(
-                                                        song = song, index = index, isCurrentSong = isCurrentSong, // 👈 传给新参数
+                                                        song = song, index = index, isCurrentSong = isCurrentSong,
                                                         isPlaying = isPlaying, allowMarquee = allowMarquee,
                                                         onClick = { onSongClickAction(song, index, playlistSongs) },
                                                         onPlayNext = { onSongPlayNextAction(song) },
@@ -1424,7 +1424,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-                    // 👇 新增：自定义分钟输入框
+                    // 新增：自定义分钟输入框
                     OutlinedTextField(
                         value = customMinutes,
                         onValueChange = {
@@ -1499,7 +1499,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 pcServerIp = pcServerIp,
                 onPcServerIpChange = { pcServerIp = it; prefs.edit().putString("server_ip", it).apply() },
 
-                // 💡 修复：补上了这两个参数！
+                // 修复：补上了这两个参数！
                 savedFolderUriStr = savedFolderUriStr,
                 onPickFolder = { folderPickerLauncher.launch(null) },
 
@@ -1527,7 +1527,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 },
                 onBatchImportLrc = { batchLrcPicker.launch(arrayOf("*/*")) },
                 onShowSleepTimer = { showSleepTimerDialog = true },
-                // 👇 把丢失的智能查重大脑补回来！
+                // 把丢失的智能查重大脑补回来！
                 onFindDuplicates = {
                     scope.launch(Dispatchers.Default) {
                         // 智能查重逻辑：按 “歌名 + 歌手” 精准归类，忽略大小写和空格！
@@ -1705,7 +1705,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                     // 高级感垃圾桶：平时是淡淡的灰色线框图标，不再是一团大红色
                                     IconButton(
                                         onClick = {
-                                            // 👇 真正的物理删除逻辑 (MediaStore API)
+                                            // 真正的物理删除逻辑 (MediaStore API)
                                             try {
                                                 val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id)
                                                 // 1. 尝试使用官方 API 删物理文件
@@ -1741,7 +1741,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                     }
                                 }
 
-                                // 👇 点按展开的底层高级属性面板 (占位，等接入 jaudiotagger 即可点亮)
+                                // 点按展开的底层高级属性面板 (占位，等接入 jaudiotagger 即可点亮)
                                 AnimatedVisibility(visible = isExpanded) {
                                     Column(
                                         modifier = Modifier
@@ -1754,7 +1754,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                         Spacer(Modifier.height(6.dp))
 
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            // 👇 检查位深度：如果还是显示“未知”，说明数据库里这列是 0
+                                            // 检查位深度：如果还是显示“未知”，说明数据库里这列是 0
                                             val bitsText = if (song.bitDepth > 0) "${song.bitDepth}-bit" else stringResource(R.string.parsing_ellipsis)
                                             Text(
                                                 text = stringResource(R.string.bit_depth_label, bitsText),
@@ -1762,7 +1762,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                                 color = if (song.bitDepth >= 24) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
 
-                                            // 👇 检查采样率
+                                            // 检查采样率
                                             val rateText = if (song.samplingRate > 0) {
                                                 String.format("%.1f kHz", song.samplingRate / 1000f)
                                             } else {
@@ -1775,7 +1775,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             )
                                         }
 
-                                        // 🔮 加一个小彩蛋：显示这首歌的音量增益，这是 jaudiotagger 是否活着的终极证据
+                                        // 加一个小彩蛋：显示这首歌的音量增益，这是 jaudiotagger 是否活着的终极证据
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = stringResource(R.string.replay_gain_label, String.format("%.2f dB", song.replayGain)),
@@ -1960,7 +1960,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         )
     }
 
-    // 🪟 弹窗：输入新歌单名字
+    // 弹窗：输入新歌单名字
     if (showNewPlaylistDialog) {
         AlertDialog(
             onDismissRequest = { showNewPlaylistDialog = false; newPlaylistName = "" },

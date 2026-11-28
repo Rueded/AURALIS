@@ -149,8 +149,8 @@ fun FullScreenPlayer(
     title: String, artist: String, isPlaying: Boolean, artwork: ByteArray?, audioPath: String,
     mediaController: MediaController?, repeatMode: Int, shuffleMode: Boolean,
     sleepTimerSeconds: Long, audioManager: AudioManager,
-    isFavorite: Boolean,                // 👇 新增
-    onFavoriteClick: () -> Unit,        // 👇 新增
+    isFavorite: Boolean,
+    onFavoriteClick: () -> Unit,
     onSleepTimerClick: () -> Unit, onBackClick: () -> Unit, onArtistClick: (String) -> Unit,
     // 封面共享元素（迷你播放器 ↔ 全屏）：由 MusicAppScreen 的 SharedTransitionLayout 传进来
     coverSharedModifier: Modifier = Modifier
@@ -158,7 +158,7 @@ fun FullScreenPlayer(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            // 👇 核心修复：添加拦截盾牌
+            // 核心修复：添加拦截盾牌
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null // 去掉点击时的涟漪效果，让背景板看起来是静态的
@@ -172,7 +172,7 @@ fun FullScreenPlayer(
         // 触感反馈统一入口——播放/暂停、切歌、收藏这些核心交互都从这里发反馈，
         // 之前整个项目一次都没用过触感，这是最先接入的几个高曝光交互点
         val haptics = rememberAuralisHaptics()
-        // 👇 之前这里用 LocalConfiguration.current.orientation 判断横竖屏，
+        // 之前这里用 LocalConfiguration.current.orientation 判断横竖屏，
         // 但这台设备上无论怎么转屏幕，读到的值好像都不会变化（不确定是哪一层没有正确
         // 传播 Configuration 更新）。直接测量 BoxWithConstraints 给出的实际可用宽高，
         // 宽度 > 高度就是横屏——这个值一定跟着真实布局尺寸走，不会有任何中间层能把它冻住。
@@ -180,7 +180,7 @@ fun FullScreenPlayer(
         val activity = LocalActivity.current
         val fallbackColors = remember(audioPath) { generateElegantColors(audioPath) }
 
-        // 👇 智能断点：判断当前设备是否为“高度极其受限”的手机横屏
+        // 智能断点：判断当前设备是否为“高度极其受限”的手机横屏
         val isCompactLandscape = isLandscape && maxHeight < 500.dp
 
         val prefs =
@@ -324,7 +324,7 @@ fun FullScreenPlayer(
 
         var lyricsFontSize by remember { mutableFloatStateOf(prefs.getFloat("lyrics_font_size", 20f)) }
 
-        // 👇 只要哥哥点击了 A- 或 A+ 改变了大小，就立刻写进本地文件里永久保存！
+        // 用户调整 A- / A+ 字号后立即持久化
         LaunchedEffect(lyricsFontSize) {
             prefs.edit().putFloat("lyrics_font_size", lyricsFontSize).apply()
         }
@@ -438,8 +438,8 @@ fun FullScreenPlayer(
         ) {
             if (isLyricsPausedForInteraction || currentLyricIndex < 0 || lrcLines.isEmpty() || isDraggingSlider || lyricsViewportPx <= 0) return@LaunchedEffect
             // 先让目标行被测量出来（不可见就直接跳过去），再按它的真实高度精确定位：
-            //  - 放得下的行：垂直居中；
-            //  - 比可视区还高的长句：顶部对齐到 6% 处，保证句子开头完整可见，不会被控制键挡住。
+            // - 放得下的行：垂直居中；
+            // - 比可视区还高的长句：顶部对齐到 6% 处，保证句子开头完整可见，不会被控制键挡住。
             var item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == currentLyricIndex }
             if (item == null) {
                 listState.scrollToItem(currentLyricIndex)
@@ -493,11 +493,11 @@ fun FullScreenPlayer(
                         lyricsLoading = false
                     }
                 } else if (enableOnlineLyrics) {
-                    // 2. 本地没有，准备联网。🚨 启动 500ms 防抖！
+                    // 2. 本地没有，准备联网。 启动 500ms 防抖！
                     // 如果快速切歌，这个 launch 就会被取消，绝对不会发错请求
                     delay(500)
 
-                    // 3. 🚨 核心修复：坚决不用外面传进来的可能过期的 title/artist！
+                    // 3.  核心修复：坚决不用外面传进来的可能过期的 title/artist！
                     // 直接去数据库里通过路径查出这首歌真正的名字！
                     val dbSong = AppDatabase.getDatabase(context).songDao().getSongByPath(audioPath)
                     val safeTitle = dbSong?.title ?: title
@@ -535,7 +535,7 @@ fun FullScreenPlayer(
                     val dbSampleRate = dbSong?.samplingRate ?: 44100
                     val dbGain = dbSong?.replayGain ?: 0f
 
-                    // 👇 提取听歌足迹数据
+                    // 提取听歌足迹数据
                     val playCount = dbSong?.playCount ?: 0
                     val lastPlayedMs = dbSong?.lastPlayed ?: 0L
 
@@ -580,7 +580,7 @@ fun FullScreenPlayer(
                         channels = if (isAudioVivid) 12 else ch
                     )
 
-                    // 👇 3. 准备格式化文件数据与时间数据
+                    // 3. 准备格式化文件数据与时间数据
                     val file = java.io.File(audioPath)
                     val sizeStr = String.format(java.util.Locale.US, "%.2f MB", file.length() / (1024.0 * 1024.0))
 
@@ -658,7 +658,7 @@ fun FullScreenPlayer(
             Box(modifier = coverSharedModifier) {
             Box(modifier = innerShared) {
             AnimatedContent(
-                                // 💡 修复：将 targetState 升级为携带 nonce 的复合 Key
+                                // 修复：将 targetState 升级为携带 nonce 的复合 Key
                                 targetState = "$audioPath?nonce=$coverRefreshNonce",
                                 transitionSpec = {
                                     val samePath = initialState.substringBefore("?nonce=") == targetState.substringBefore("?nonce=")
@@ -681,7 +681,7 @@ fun FullScreenPlayer(
                                 val lowResPlaceholder = remember(path) { AudioCache.getFromMemory(path)?.bitmap }
 
 
-                                // 💡 修复：直接挂载复合 targetKey，一旦点击刷新，高清图槽位立即清空重载
+                                // 修复：直接挂载复合 targetKey，一旦点击刷新，高清图槽位立即清空重载
                                 var highResBitmap by remember(targetKey) { mutableStateOf<ImageBitmap?>(null) }
 
                                 LaunchedEffect(targetKey) {
@@ -701,9 +701,9 @@ fun FullScreenPlayer(
                                 }
 
                                 // （这里以前还有一份一模一样的 LaunchedEffect，每次换歌会把封面加载 + 取色做两遍，
-                                //   而且第二份会用"非强制"结果覆盖掉"强制联网刷新"的结果——已删除。）
+                                // 而且第二份会用"非强制"结果覆盖掉"强制联网刷新"的结果——已删除。）
 
-                                // 🚨 核心手势：双击红心
+                                // 核心手势：双击红心
                                 val doubleTapGesture = Modifier.pointerInput(path) {
                                     detectTapGestures(
                                         onTap = { onCoverTap?.invoke() },
@@ -721,7 +721,7 @@ fun FullScreenPlayer(
                                     )
                                 }
 
-                                // 🚨 核心手势：左右滑动切歌
+                                // 核心手势：左右滑动切歌
                                 var dragOffset by remember { mutableFloatStateOf(0f) }
                                 val swipeGestureModifier = if (path == audioPath) {
                                     Modifier
@@ -772,7 +772,7 @@ fun FullScreenPlayer(
                                 } else {
                                     AdvancedFluidCover(
                                         seedString = audioPath,
-                                        customColors = fallbackColors, // 👈 传入外面 LaunchedEffect 也在用的同一组颜色
+                                        customColors = fallbackColors,
                                         iconSize = 64.dp,
                                         modifier = imageModifier
                                             .then(doubleTapGesture)
@@ -930,7 +930,7 @@ fun FullScreenPlayer(
                         playbackSpeed = if (isBitPerfectActive) 1.0f else playbackSpeed,
                         onSpeedSelected = { speed ->
                             if (isBitPerfectActive) {
-                                // 像 EQ 按钮一样弹出 Toast 警告 ⛔
+                                // 像 EQ 按钮一样弹出 Toast 警告 
                                 Toast.makeText(context, context.getString(R.string.bitperfect_speed_locked), Toast.LENGTH_SHORT).show()
                             } else {
                                 playbackSpeed = speed
@@ -1875,7 +1875,7 @@ fun FullScreenPlayer(
 
                                 Spacer(Modifier.height(if (isCompactLandscape) 16.dp else 32.dp))
 
-                                // 👇 还原：恢复固定尺寸排版。高度不足的手机强行缩小到 120dp，平板依旧保持完美的 200dp！
+                                // 还原：恢复固定尺寸排版。高度不足的手机强行缩小到 120dp，平板依旧保持完美的 200dp！
                                 val imageSize = if (isCompactLandscape) 120.dp else 200.dp
                                 val imageModifier = Modifier.playerCoverFrame(
                                     size = imageSize,
@@ -1883,7 +1883,7 @@ fun FullScreenPlayer(
                                     glowColor = animatedDominantColor
                                 )
 
-                                // 👇 高清渐进式加载 (无损画质 + 0延迟占位 + 双击红心 + 左右滑切歌)
+                                // 高清渐进式加载 (无损画质 + 0延迟占位 + 双击红心 + 左右滑切歌)
                                 CoverArtView(imageModifier = imageModifier, transitionLabel = "coverTransitionLandscape", innerShared = tabletShared)
                             }
 
@@ -2056,7 +2056,7 @@ fun FullScreenPlayer(
                                 glowColor = animatedDominantColor
                             )
 
-                            // 👇 高清渐进式加载 (无损画质 + 0延迟占位 + 双击红心 + 左右滑切歌)
+                            // 高清渐进式加载 (无损画质 + 0延迟占位 + 双击红心 + 左右滑切歌)
                             CoverArtView(imageModifier = imageModifier, transitionLabel = "coverTransitionPortrait", onCoverTap = { if (lrcLines.isNotEmpty()) { showLyrics = true; isFullscreenLyrics = false } })
                         }
                       }
@@ -3033,7 +3033,7 @@ fun FullScreenPlayer(
                                         .heightIn(max = 300.dp)
                                 ) {
                                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                                        // 🌟 Recommendation section (Top 3 highest score overall)
+                                        // Recommendation section (Top 3 highest score overall)
                                         val recommended = lyricsCandidatesGrouped.values
                                             .flatten()
                                             .filter { it.score >= LyricsMatcher.ACCEPT_THRESHOLD }
@@ -3264,7 +3264,7 @@ fun FullScreenPlayer(
                                                                 coverRefreshNonce++
                                                                 PlayerStateHolder.updateFromBitmap(bitmap, audioPath, force = true)
 
-                                                                // ✨ 完美解决：利用 Media3 官方原生就地无感热替换接口
+                                                                // 完美解决：利用 Media3 官方原生就地无感热替换接口
                                                                 // 清理掉会导致重缓冲和引发断音卡顿的 seekTo 与 play 方法！
                                                                 // 这样既清空了所有不存在的 platformSession 编译红字，又实现了 100% 丝滑不卡顿的在线换图
                                                                 mediaController?.let { controller ->
@@ -3278,7 +3278,7 @@ fun FullScreenPlayer(
                                                                             .setMediaMetadata(updatedMetadata)
                                                                             .build()
 
-                                                                        // 💡 核心：只做原位置 MediaItem 属性热更替换，底层解码流不断开，声音实现绝对无缝连续！
+                                                                        // 核心：只做原位置 MediaItem 属性热更替换，底层解码流不断开，声音实现绝对无缝连续！
                                                                         controller.replaceMediaItem(currentIndex, refreshedItem)
                                                                     }
                                                                 }
@@ -3344,7 +3344,7 @@ fun AdvancedFluidCover(
     seedString: String, // 仍然保留 seedString 用于计算随机偏移
     modifier: Modifier = Modifier,
     iconSize: Dp = 24.dp,
-    customColors: List<Color>? = null // 👈 新增：允许传入外部算好的颜色
+    customColors: List<Color>? = null
 ) {
     val seed = remember(seedString) { seedString.hashCode().toLong() }
     val random = remember(seed) { java.util.Random(seed) }

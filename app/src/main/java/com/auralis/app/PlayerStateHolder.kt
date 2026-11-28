@@ -66,7 +66,7 @@ object PlayerStateHolder {
     private val _openPlayerRequest = MutableStateFlow(false)
     val openPlayerRequest: StateFlow<Boolean> = _openPlayerRequest.asStateFlow()
 
-    // 👇 悬浮歌词 overlay 用：全局共享一份当前歌曲的歌词行，
+    // 悬浮歌词 overlay 用：全局共享一份当前歌曲的歌词行，
     // 这样不用打开全屏播放器也能在小窗里跟着走词。
     private val _lrcLines = MutableStateFlow<List<LrcLine>>(emptyList())
     val lrcLines: StateFlow<List<LrcLine>> = _lrcLines.asStateFlow()

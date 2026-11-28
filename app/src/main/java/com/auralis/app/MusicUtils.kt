@@ -72,12 +72,12 @@ object MusicUtils {
                     val albumId = cursor.getLong(albumIdCol)
 
                     // 3. 【核心修正】：如果系统给的数据不靠谱，App 自己搜身
-                    // ✅ 始终用物理文件大小，MediaStore 的值不可靠
+                    // 始终用物理文件大小，MediaStore 的值不可靠
                     size = file.length().takeIf { it > 0L } ?: size
 
                     val existingSong = songDao.getSongByPath(data)
                     // 只有当是新歌，或者文件被改动过，才走耗时的 jaudiotagger 解析
-                    // ✅ 修复：dateModified 为 0 时（MediaStore 延迟）也强制重扫，确保 size 正确
+                    // 修复：dateModified 为 0 时（MediaStore 延迟）也强制重扫，确保 size 正确
                     if (existingSong == null || existingSong.dateModified < dateModified || existingSong.size <= 0L) {
 
                         var gain = 0f
@@ -98,7 +98,7 @@ object MusicUtils {
                                 duration = (header.trackLength * 1000).toLong()
                             }
 
-                            // 👇 【关键纠正】：如果系统索引没登记好，我们从 Tag 强行扒出歌手名
+                            // 【关键纠正】：如果系统索引没登记好，我们从 Tag 强行扒出歌手名
                             if (artist == context.getString(R.string.unknown_artist) || artist.contains("unknown", true)) {
                                 artist = tag?.getFirst(org.jaudiotagger.tag.FieldKey.ARTIST) ?: context.getString(R.string.unknown_artist)
                             }
@@ -154,10 +154,10 @@ object MusicUtils {
             // 4. 入库新扫到的数据
             if (songList.isNotEmpty()) {
                 songDao.insertSongs(songList)
-                Log.d("MusicApp", "✅ 成功入库 ${songList.size} 首新解析的歌曲")
+                Log.d("MusicApp", "成功入库 ${songList.size} 首新解析的歌曲")
             }
 
-            // 👇 5. 【幽灵清道夫】：清理数据库中已不存在的物理文件
+            // 5. 【幽灵清道夫】：清理数据库中已不存在的物理文件
             try {
                 val allDbSongs = songDao.getAllSongs().first()
                 val ghostSongs = allDbSongs.filter { !File(it.data).exists() }
@@ -174,7 +174,7 @@ object MusicUtils {
                     } finally {
                         dbHelper.endTransaction()
                     }
-                    Log.d("MusicApp", "🧹 清理了 ${ghostSongs.size} 首幽灵数据")
+                    Log.d("MusicApp", "清理了 ${ghostSongs.size} 首幽灵数据")
                 }
             } catch (e: Exception) {
                 Log.e("MusicApp", "幽灵清理出错: ${e.message}")

@@ -53,7 +53,7 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation("androidx.compose.ui:ui-text-google-fonts:1.7.6")
 
-    // 👇 听哥哥的！直接上 Media3 1.10.0 满血最新版！
+    // Media3
     val media3Version = "1.10.0"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
