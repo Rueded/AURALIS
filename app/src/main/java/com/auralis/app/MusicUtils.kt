@@ -1,7 +1,12 @@
 package com.auralis.app
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -9,6 +14,9 @@ import kotlinx.coroutines.flow.first
 import java.io.File
 
 object MusicUtils {
+
+    fun hasAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
 
     // 【终极进化完全体】：同步引擎 + 幽灵清道夫 + 自动元数据纠正
     suspend fun syncLocalMusicToDatabase(
@@ -81,19 +89,32 @@ object MusicUtils {
                     if (existingSong == null || existingSong.dateModified < dateModified || existingSong.size <= 0L) {
 
                         var gain = 0f
-                        var bits = 16
-                        var sampleRate = 44100
+                        var bits = 0
+                        var sampleRate = 0
 
-                        try {
+                        if (DsdParser.isDsdPath(data)) {
+                            val dsd = DsdParser.parseHeader(data)
+                            if (dsd != null) {
+                                bits = 1
+                                sampleRate = dsd.sampleRate
+                                if (duration <= 0L) duration = dsd.durationMs
+                            }
+                            val tags = DsdParser.readTags(data)
+                            if (tags != null) {
+                                if (!tags.title.isNullOrBlank()) title = tags.title
+                                if (!tags.artist.isNullOrBlank()) artist = tags.artist
+                                if (!tags.album.isNullOrBlank()) album = tags.album
+                            }
+                        } else try {
                             // 关闭 jaudiotagger 的啰嗦日志
                             java.util.logging.Logger.getLogger("org.jaudiotagger").level = java.util.logging.Level.OFF
                             val audioFile = org.jaudiotagger.audio.AudioFileIO.read(file)
                             val header = audioFile.audioHeader
                             val tag = audioFile.tag
 
-                            // 从 Header 补全位深、采样率和时长
-                            bits = header.bitsPerSample
-                            sampleRate = header.sampleRateAsNumber
+                            // 从 Header 补全位深、采样率和时长（解析不到或有损格式返回 <= 0 时保留 0，表示位深未知）
+                            bits = header.bitsPerSample.takeIf { it > 0 } ?: 0
+                            sampleRate = header.sampleRateAsNumber.takeIf { it > 0 } ?: 0
                             if (duration <= 0L) {
                                 duration = (header.trackLength * 1000).toLong()
                             }
@@ -151,6 +172,105 @@ object MusicUtils {
                 }
             }
 
+            // 3.5. 补充扫描 DSD (.dsf / .dff)：部分安卓机型 MediaStore.Audio 不会把 DSD 标记为 IS_MUSIC
+            try {
+                val scannedPaths = songList.mapTo(HashSet()) { it.data }
+                val existingDbPaths = songDao.getAllSongs().first().mapTo(HashSet()) { it.data }
+                val filesUri = MediaStore.Files.getContentUri("external")
+                val filesProj = arrayOf(
+                    MediaStore.Files.FileColumns._ID,
+                    MediaStore.Files.FileColumns.DATA,
+                    MediaStore.Files.FileColumns.DATE_MODIFIED,
+                    MediaStore.Files.FileColumns.SIZE
+                )
+                var filesSel = "(LOWER(${MediaStore.Files.FileColumns.DATA}) LIKE '%.dsf' OR LOWER(${MediaStore.Files.FileColumns.DATA}) LIKE '%.dff')"
+                var filesArgs: Array<String>? = null
+                if (allowedFolders.isNotEmpty()) {
+                    val folderCond = allowedFolders.joinToString(" OR ") { "${MediaStore.Files.FileColumns.DATA} LIKE ?" }
+                    filesSel += " AND ($folderCond)"
+                    filesArgs = allowedFolders.map { "%/$it/%" }.toTypedArray()
+                }
+                context.contentResolver.query(filesUri, filesProj, filesSel, filesArgs, null)?.use { c ->
+                    val idCol = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                    val dataCol = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
+                    val dateCol = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
+                    while (c.moveToNext()) {
+                        val path = c.getString(dataCol) ?: continue
+                        if (path in scannedPaths || path in existingDbPaths) continue
+                        val file = File(path)
+                        if (!file.exists()) continue
+                        val dsd = DsdParser.parseHeader(path) ?: continue
+                        if (dsd.isCompressedDst) continue
+                        val tags = DsdParser.readTags(path)
+                        val title = tags?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
+                        val artist = tags?.artist?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_artist)
+                        val album = tags?.album?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_album)
+                        scannedPaths.add(path)
+                        songList.add(
+                            Song(
+                                data = path,
+                                id = c.getLong(idCol),
+                                title = title,
+                                artist = artist,
+                                album = album,
+                                duration = dsd.durationMs,
+                                size = file.length(),
+                                dateModified = c.getLong(dateCol),
+                                albumId = 0L,
+                                replayGain = 0f,
+                                bitDepth = 1,
+                                samplingRate = dsd.sampleRate
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("MusicUtils", "DSD补充扫描跳过: ${e.message}")
+            }
+
+            // 3.6. 有全部文件访问权限时：直接遍历存储目录发现 MediaStore 未索引的 DSD (.dsf / .dff) 及音频
+            if (hasAllFilesAccess()) {
+                try {
+                    val scannedPaths = songList.mapTo(HashSet()) { it.data }
+                    val existingDbPaths = songDao.getAllSongs().first().mapTo(HashSet()) { it.data }
+                    val rootDir = Environment.getExternalStorageDirectory()
+                    val rootsToScan = if (allowedFolders.isNotEmpty()) {
+                        allowedFolders.map { folder ->
+                            val direct = File(rootDir, folder)
+                            if (direct.exists()) direct else rootDir
+                        }.distinct()
+                    } else {
+                        listOf(rootDir)
+                    }
+                    val skipDirNames = setOf("android", "dcim", "pictures", "movies", ".thumbnails", ".cache", ".git")
+                    val audioExts = setOf("dsf", "dff", "flac", "wav", "ape", "alac", "mp3", "m4a", "aac", "ogg", "opus")
+
+                    for (baseDir in rootsToScan) {
+                        if (!baseDir.exists() || !baseDir.isDirectory) continue
+                        baseDir.walkTopDown()
+                            .onEnter { dir ->
+                                val name = dir.name.lowercase()
+                                !(name.startsWith(".") || name in skipDirNames)
+                            }
+                            .forEach { file ->
+                                if (!file.isFile) return@forEach
+                                val ext = file.extension.lowercase()
+                                if (ext !in audioExts) return@forEach
+                                val path = file.absolutePath
+                                if (allowedFolders.isNotEmpty() && allowedFolders.none { path.contains("/$it/") }) return@forEach
+                                if (path in scannedPaths || path in existingDbPaths) return@forEach
+                                // For non-DSD formats, MediaStore.Audio already covers standard folders unless unindexed;
+                                // still inspect DSD and any unindexed lossless/audio files cleanly.
+                                val song = buildSongFromFile(context, file) ?: return@forEach
+                                scannedPaths.add(path)
+                                songList.add(song)
+                            }
+                    }
+                } catch (e: Exception) {
+                    Log.w("MusicUtils", "全盘 DSD 扫描跳过: ${e.message}")
+                }
+            }
+
             // 4. 入库新扫到的数据
             if (songList.isNotEmpty()) {
                 songDao.insertSongs(songList)
@@ -160,7 +280,7 @@ object MusicUtils {
             // 5. 【幽灵清道夫】：清理数据库中已不存在的物理文件
             try {
                 val allDbSongs = songDao.getAllSongs().first()
-                val ghostSongs = allDbSongs.filter { !File(it.data).exists() }
+                val ghostSongs = allDbSongs.filter { !it.data.startsWith("content://") && !File(it.data).exists() }
 
                 if (ghostSongs.isNotEmpty()) {
                     val dbHelper = AppDatabase.getDatabase(context).openHelper.writableDatabase
@@ -211,5 +331,157 @@ object MusicUtils {
                 null
             }
         }
+    }
+
+    private fun buildSongFromFile(context: Context, file: File, stableId: Long = 0L): Song? {
+        if (!file.exists() || !file.canRead()) return null
+        val path = file.absolutePath
+        var title = file.nameWithoutExtension
+        var artist = context.getString(R.string.unknown_artist)
+        var album = context.getString(R.string.unknown_album)
+        var duration = 0L
+        var bits = 0
+        var sampleRate = 0
+        val id = if (stableId != 0L) stableId else (path.hashCode().toLong() and 0x7FFFFFFFL)
+
+        if (DsdParser.isDsdPath(path)) {
+            val dsd = DsdParser.parseHeader(path) ?: return null
+            if (dsd.isCompressedDst) return null
+            bits = 1
+            sampleRate = dsd.sampleRate
+            duration = dsd.durationMs
+            val tags = DsdParser.readTags(path)
+            if (tags != null) {
+                if (!tags.title.isNullOrBlank()) title = tags.title
+                if (!tags.artist.isNullOrBlank()) artist = tags.artist
+                if (!tags.album.isNullOrBlank()) album = tags.album
+            }
+        } else {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(path)
+                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { title = it }
+                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }?.let { artist = it }
+                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }?.let { album = it }
+                duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                sampleRate = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
+            } catch (_: Exception) {
+            } finally {
+                try { r.release() } catch (_: Exception) {}
+            }
+        }
+
+        return Song(
+            data = path,
+            id = id,
+            title = title,
+            artist = artist,
+            album = album,
+            duration = duration,
+            size = file.length(),
+            dateModified = file.lastModified() / 1000L,
+            albumId = 0L,
+            replayGain = 0f,
+            bitDepth = bits,
+            samplingRate = sampleRate
+        )
+    }
+
+    /**
+     * 解析从系统文件管理器「打开方式 / Open With」或文件选择器传入的 URI：
+     * 1. 能映射到真实可读路径（含 externalstorage/MediaStore）的直接入库并返回该 Song；
+     * 2. 受限的 content:// 提供者（如第三方文件管理器、聊天/浏览器下载）自动落盘到私有目录 external_open 并持久化导入，
+     *    确保 .dsf / .dff / .flac 等所有文件元数据、封面与 Seek 完整可用。
+     */
+    suspend fun resolveOrImportExternalUri(
+        context: Context,
+        uri: Uri,
+        songDao: SongDao,
+        importIntoLibrary: Boolean = true
+    ): Song? = withContext(Dispatchers.IO) {
+        try {
+            val resolvedFile = resolveReadableFileFromUri(context, uri)
+            if (resolvedFile != null && resolvedFile.exists() && resolvedFile.canRead()) {
+                val song = buildSongFromFile(context, resolvedFile) ?: return@withContext null
+                if (importIntoLibrary) {
+                    val existing = songDao.getSongByPath(song.data)
+                    if (existing == null) songDao.insertSongs(listOf(song))
+                }
+                return@withContext song
+            }
+
+            // Fallback: copy content:// stream into persistent app-private external_imports folder
+            var displayName: String? = null
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) displayName = c.getString(0)
+            }
+            val rawName = displayName?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment?.substringAfterLast('/')
+                ?: "external_${System.currentTimeMillis()}.audio"
+            val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            val extDir = File(context.filesDir, "external_imports").apply { if (!exists()) mkdirs() }
+            val destFile = File(extDir, safeName)
+
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                destFile.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 65536)
+                }
+            } ?: return@withContext null
+
+            val song = buildSongFromFile(context, destFile) ?: return@withContext null
+            if (importIntoLibrary) {
+                val existing = songDao.getSongByPath(song.data)
+                if (existing == null) songDao.insertSongs(listOf(song))
+            }
+            song
+        } catch (e: Exception) {
+            Log.e("MusicUtils", "解析外部音频 URI 失败: $uri (${e.message})", e)
+            null
+        }
+    }
+
+    private fun resolveReadableFileFromUri(context: Context, uri: Uri): File? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            return uri.path?.let { File(it) }?.takeIf { it.exists() && it.canRead() }
+        }
+        // Try querying _data column from MediaStore / FileProvider
+        try {
+            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    if (idx >= 0) {
+                        val p = c.getString(idx)
+                        if (!p.isNullOrBlank()) {
+                            val f = File(p)
+                            if (f.exists() && f.canRead()) return f
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // Handle com.android.externalstorage.documents primary:Music/foo.dsf or FileProvider /external_files/...
+        val path = uri.path ?: return null
+        val root = Environment.getExternalStorageDirectory().absolutePath
+        if (uri.authority == "com.android.externalstorage.documents") {
+            val docId = android.provider.DocumentsContract.getDocumentId(uri)
+            if (docId.startsWith("primary:", ignoreCase = true)) {
+                val rel = docId.substringAfter(":")
+                val f = File(root, rel)
+                if (f.exists() && f.canRead()) return f
+            }
+        }
+        for (marker in listOf("/storage/emulated/0/", "/sdcard/", "/external_files/", "/root/")) {
+            val idx = path.indexOf(marker)
+            if (idx >= 0) {
+                val candidate = if (marker == "/storage/emulated/0/" || marker == "/sdcard/") {
+                    File(root, path.substring(idx + marker.length))
+                } else {
+                    File(root, path.substring(idx + marker.length))
+                }
+                if (candidate.exists() && candidate.canRead()) return candidate
+            }
+        }
+        return null
     }
 }

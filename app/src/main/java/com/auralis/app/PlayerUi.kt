@@ -1,5 +1,7 @@
 package com.auralis.app
 
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.animation.*
@@ -11,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,6 +32,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -222,13 +227,19 @@ fun SidePanelCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val glass = rememberGlassSurfaceStyle()
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+        color = glass.fill,
+        border = androidx.compose.foundation.BorderStroke(1.dp, glass.border)
     ) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(glass.highlight, Color.Transparent), endY = 180f))
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
             Text(
                 title,
                 style = MaterialTheme.typography.labelLarge,
@@ -254,8 +265,14 @@ fun SongInfoPanel(spec: AudioSpec?, modifier: Modifier = Modifier) {
             ) {
                 QualityDetailRow(stringResource(R.string.detail_quality), spec.level.label)
                 if (spec.format.isNotBlank()) QualityDetailRow(stringResource(R.string.detail_format), spec.format.uppercase())
-                QualityDetailRow(stringResource(R.string.detail_sample_rate), "${spec.sampleRate / 1000.0} kHz")
-                QualityDetailRow(stringResource(R.string.detail_bit_depth), "${spec.bitDepth} bit")
+                QualityDetailRow(
+                    stringResource(R.string.detail_sample_rate),
+                    if (spec.sampleRate > 0) "${spec.sampleRate / 1000.0} kHz" else stringResource(R.string.unknown_value)
+                )
+                QualityDetailRow(
+                    stringResource(R.string.detail_bit_depth),
+                    if (spec.bitDepth > 0) "${spec.bitDepth} bit" else stringResource(R.string.bit_depth_unknown)
+                )
                 if (spec.bitRate > 0) QualityDetailRow(stringResource(R.string.detail_bitrate), "${spec.bitRate / 1000} kbps")
             }
         }
@@ -263,8 +280,8 @@ fun SongInfoPanel(spec: AudioSpec?, modifier: Modifier = Modifier) {
 }
 
 /**
- * 不弹窗的"底部面板"：直接画在播放器自己的窗口里（半透明遮罩 + 从底部滑入的圆角卡片）。
- * ModalBottomSheet / Dialog 会新开一个系统窗口，手机的状态栏会跟着闪出来，沉浸感被打断。
+ * 不弹窗的"底部面板"：直接画在播放器自己的窗口里（半透明遮罩 + 弹簧滑入的磨砂玻璃卡片）。
+ * 配合底层在 Android 12+ 的实时高斯模糊，保证与玻璃胶囊视觉语言完全统一，且不会闪出状态栏。
  */
 @Composable
 fun InlineOverlayCard(
@@ -273,49 +290,58 @@ fun InlineOverlayCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    AnimatedVisibility(visible = visible, enter = fadeIn(tween(180)), exit = fadeOut(tween(160))) {
+    val glass = rememberGlassSurfaceStyle(strong = true)
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(220, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(180, easing = FastOutSlowInEasing))
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.32f))
+                .background(Color.Black.copy(alpha = 0.34f))
                 .clickable(
                     indication = null,
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                 ) { onDismiss() },
             contentAlignment = Alignment.BottomCenter
         ) {
-            // 用 MutableTransitionState(false → true)，卡片才会真的播放"从底部滑入"的进入动画
-            val cardState = remember { MutableTransitionState(false).apply { targetState = true } }
-            AnimatedVisibility(
-                visibleState = cardState,
-                enter = slideInVertically(tween(260)) { it / 2 } + fadeIn(tween(200))
-            ) {
-                // 玻璃质感：半透明底 + 发丝描边 + 顶部一层淡淡的高光（和玻璃风格的胶囊同一套语言）。
-                // 注意：Compose 没有现成的"背后模糊"，这里用透明度近似，背景的颜色会隐约透出来。
-                val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                val glassFill = if (darkTheme) Color(0xFF14141C).copy(alpha = 0.62f) else Color.White.copy(alpha = 0.74f)
-                val glassBorder = if (darkTheme) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
-                val highlight = if (darkTheme) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.55f)
-                Surface(
-                    modifier = modifier
-                        .widthIn(max = 520.dp)
-                        .fillMaxWidth()
-                        .padding(12.dp)
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                        ) { /* 吞掉点击，别穿透到遮罩 */ },
-                    shape = RoundedCornerShape(26.dp),
-                    color = glassFill,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, glassBorder)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .background(Brush.verticalGradient(listOf(highlight, Color.Transparent), endY = 220f))
-                            .padding(horizontal = 22.dp, vertical = 18.dp),
-                        content = content
+            Surface(
+                modifier = modifier
+                    .animateEnterExit(
+                        enter = slideInVertically(
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
+                            initialOffsetY = { it / 2 }
+                        ) + scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f)
+                        ),
+                        exit = slideOutVertically(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            targetOffsetY = { it / 3 }
+                        ) + scaleOut(
+                            targetScale = 0.97f,
+                            animationSpec = tween(160)
+                        )
                     )
-                }
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                    ) { /* 吞掉点击，别穿透到遮罩 */ },
+                shape = RoundedCornerShape(26.dp),
+                color = glass.fill,
+                border = androidx.compose.foundation.BorderStroke(1.dp, glass.border),
+                shadowElevation = 16.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .background(Brush.verticalGradient(listOf(glass.highlight, Color.Transparent), endY = 240f))
+                        .padding(horizontal = 22.dp, vertical = 18.dp),
+                    content = content
+                )
             }
         }
     }
@@ -330,7 +356,8 @@ fun TransportIconButton(
     onClick: () -> Unit,
     size: Dp,
     tint: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    active: Boolean = false
 ) {
     val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -341,6 +368,10 @@ fun TransportIconButton(
                 .size(size + 20.dp)
                 .graphicsLayer { scaleX = scale; scaleY = scale }
                 .clip(CircleShape)
+                .then(
+                    if (active) Modifier.background(tint.copy(alpha = 0.16f))
+                    else Modifier
+                )
                 .clickable(interactionSource = source, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
@@ -396,6 +427,120 @@ fun PlayerTutorialCard(visible: Boolean, onDone: () -> Unit) {
     }
 }
 
+/** 睡眠定时器共享内容体：供全屏播放器 InlineOverlayCard 与首页/设置弹窗共用，保持逻辑与视觉完全一致。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SleepTimerContent(
+    sleepTimerSeconds: Long,
+    onSetSleepTimer: (Long) -> Unit,
+    onClose: () -> Unit,
+    showHeader: Boolean = true
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE) }
+    var customMinutes by remember { mutableStateOf("") }
+    var finishSong by remember { mutableStateOf(prefs.getBoolean("sleep_finish_song", false)) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+    ) {
+        if (showHeader) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(stringResource(R.string.sleep_timer_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onClose) { Text(stringResource(R.string.action_close)) }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        if (sleepTimerSeconds > 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.sleep_timer_current_status, sleepTimerSeconds / 60, sleepTimerSeconds % 60),
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                TextButton(onClick = { onSetSleepTimer(0L); onClose() }) {
+                    Text(stringResource(R.string.action_cancel_timer))
+                }
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(stringResource(R.string.sleep_finish_song), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Switch(checked = finishSong, onCheckedChange = { finishSong = it; prefs.edit().putBoolean("sleep_finish_song", it).apply() })
+        }
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+        val presets = listOf(
+            15 to stringResource(R.string.sleep_15min),
+            30 to stringResource(R.string.sleep_30min),
+            45 to stringResource(R.string.sleep_45min),
+            60 to stringResource(R.string.sleep_1hr),
+            90 to stringResource(R.string.sleep_90min)
+        )
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            presets.forEach { (minutes, label) ->
+                val isMatch = sleepTimerSeconds in ((minutes * 60L - 59)..(minutes * 60L))
+                PlayerToolChip(
+                    label = label,
+                    selected = isMatch,
+                    onClick = { onSetSleepTimer(minutes * 60L); onClose() }
+                )
+            }
+        }
+        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = customMinutes,
+                onValueChange = { if (it.isEmpty() || it.all { char -> char.isDigit() }) customMinutes = it },
+                label = { Text(stringResource(R.string.custom_minutes_label)) },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                ),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = {
+                    val mins = customMinutes.toLongOrNull()
+                    if (mins != null && mins > 0) {
+                        onSetSleepTimer(mins * 60L)
+                        onClose()
+                    } else {
+                        Toast.makeText(context, context.getString(R.string.invalid_minutes_input), Toast.LENGTH_SHORT).show()
+                    }
+                },
+                enabled = customMinutes.isNotEmpty(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(stringResource(R.string.action_confirm))
+            }
+        }
+    }
+}
+
 
 /** 封面外框（款式由 [LocalCoverStyle] 决定：圆角方块 / 黑胶唱片 / 融入背景）。 */
 fun Modifier.playerCoverFrame(size: Dp, corner: Dp = 24.dp, glowColor: Color = Color.Black): Modifier =
@@ -417,12 +562,29 @@ private fun Modifier.coverStyled(corner: Dp, glowColor: Color): Modifier = compo
             .clip(RoundedCornerShape(corner))
 
         CoverStyle.VINYL -> {
-            // 黑胶：播放时匀速旋转（约 20 秒一圈），暂停时停在当前角度，不会回到起点
-            val angle = remember { Animatable(0f) }
-            LaunchedEffect(playing) {
-                if (playing) {
-                    while (isActive) angle.animateTo(angle.value + 360f, tween(20000, easing = LinearEasing))
-                }
+            // 黑胶：播放时匀速旋转（约 20 秒一圈）；拖动进度条仅在 graphicsLayer 绘制阶段读取搓盘角度，
+            // 完全不触发封面 Image/Shadow 重组或 RenderNode 重建，彻底杜绝拖动闪烁。
+            val scrub = LocalCoverScrubState.current
+            val baseAngle = remember { Animatable(0f) }
+            LaunchedEffect(playing, scrub) {
+                var prevDragging = false
+                var lastDragDeg = 0f
+                snapshotFlow { scrub.isDragging to (if (scrub.isDragging) scrub.dragDeltaProgress * 1800f else 0f) }
+                    .collectLatest { (dragging, dragDeg) ->
+                        if (dragging) {
+                            prevDragging = true
+                            lastDragDeg = dragDeg
+                        } else {
+                            if (prevDragging) {
+                                prevDragging = false
+                                baseAngle.snapTo((baseAngle.value + lastDragDeg) % 360f)
+                                lastDragDeg = 0f
+                            }
+                            if (playing) {
+                                while (isActive) baseAngle.animateTo(baseAngle.value + 360f, tween(20000, easing = LinearEasing))
+                            }
+                        }
+                    }
             }
             Modifier
                 .shadow(22.dp, CircleShape, spotColor = glowColor.copy(alpha = 0.40f))
@@ -442,7 +604,10 @@ private fun Modifier.coverStyled(corner: Dp, glowColor: Color): Modifier = compo
                     drawCircle(Color.White.copy(alpha = 0.45f), r * 0.13f, style = Stroke(width = 2f))
                     drawCircle(Color.Black, r * 0.035f)
                 }
-                .graphicsLayer { rotationZ = angle.value % 360f }
+                .graphicsLayer {
+                    val dragDeg = if (scrub.isDragging) scrub.dragDeltaProgress * 1800f else 0f
+                    rotationZ = (baseAngle.value + dragDeg) % 360f
+                }
                 .drawWithContent {
                     drawContent()
                     // 跟着唱片转动的纹路
@@ -651,6 +816,7 @@ fun LyricsSourceChip(
     modifier: Modifier = Modifier
 ) {
     val primary = MaterialTheme.colorScheme.primary
+    val glass = rememberGlassSurfaceStyle(strong = true)
     Surface(
         modifier = modifier
             .widthIn(max = 280.dp)
@@ -659,12 +825,14 @@ fun LyricsSourceChip(
                 indication = null
             ) { onDismiss() },
         shape = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp),
-        color = MaterialTheme.colorScheme.surfaceColorAtElevation(6.dp).copy(alpha = 0.94f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-        shadowElevation = 8.dp
+        color = glass.fill,
+        border = androidx.compose.foundation.BorderStroke(1.dp, glass.border),
+        shadowElevation = 10.dp
     ) {
         Row(
-            modifier = Modifier.padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+            modifier = Modifier
+                .background(Brush.verticalGradient(listOf(glass.highlight, Color.Transparent), endY = 120f))
+                .padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -918,12 +1086,13 @@ fun AudioSpecBadges(spec: AudioSpec, modifier: Modifier = Modifier, onClick: (()
     }
 }
 
-/** 倍速芯片 + 锚定菜单（修复弹出位置） */
+/** 倍速芯片：优先使用播放器内磨砂玻璃底板（由调用方提供 onOpenSheet），不再弹出系统级白/黑块弹窗 */
 @Composable
 fun SpeedControlChip(
     playbackSpeed: Float,
     onSpeedSelected: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenSheet: (() -> Unit)? = null
 ) {
     var showDialog by remember { mutableStateOf(false) }
     val label = if (playbackSpeed == 1.0f) "1.0x" else String.format("%.2fx", playbackSpeed)
@@ -932,7 +1101,7 @@ fun SpeedControlChip(
         PlayerToolChip(
             label = label,
             selected = playbackSpeed != 1.0f,
-            onClick = { showDialog = true }
+            onClick = { if (onOpenSheet != null) onOpenSheet() else showDialog = true }
         )
 
         if (showDialog) {
@@ -940,6 +1109,9 @@ fun SpeedControlChip(
 
             AlertDialog(
                 onDismissRequest = { showDialog = false },
+                shape = RoundedCornerShape(24.dp),
+                containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                tonalElevation = 0.dp,
                 title = { Text(stringResource(R.string.playback_speed_title), fontWeight = FontWeight.Bold) },
                 text = {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1111,35 +1283,68 @@ fun TipIconButton(
 
 
 /**
- * 顶栏右侧的工具图标簇：默认收成一个 "<"，点开向左展开，3.5 秒无操作由调用方自动收回。
- * 展开时 "<" 变成 ">"，点它也可以手动收起。
+ * 顶栏右侧的工具图标簇：默认收成一个 "<"，点开向左展开成玻璃胶囊，交互 / 长按查看说明时自动暂停倒计时，
+ * 并在所有操作结束约 6.5 秒后自动优雅收回；展开时 "<" 变成 ">"，点它也可以手动收起。
  */
 @Composable
 fun CollapsibleToolsHost(
     expanded: Boolean,
     onToggle: () -> Unit,
+    onInteraction: () -> Unit = {},
+    onHoldingChange: (Boolean) -> Unit = {},
     content: @Composable RowScope.() -> Unit
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    val glass = rememberGlassSurfaceStyle()
+    val interactionModifier = Modifier.pointerInput(expanded) {
+        if (!expanded) return@pointerInput
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                val anyDown = event.changes.any { it.pressed }
+                onHoldingChange(anyDown)
+                onInteraction()
+            }
+        }
+    }
+    Row(
+        modifier = interactionModifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn(tween(180)) + expandHorizontally(tween(220), expandFrom = Alignment.End),
-            exit = fadeOut(tween(140)) + shrinkHorizontally(tween(200), shrinkTowards = Alignment.End)
-        ) {
-            // 展开区限制最大宽度并允许横向滑动：图标再多也只会在条里滑动，不会把顶栏挤高、让整个界面往下掉
-            val maxW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 110).dp
-            Row(
-                modifier = Modifier.widthIn(max = maxW).horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                content = content
+            enter = fadeIn(tween(220)) + expandHorizontally(
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 400f),
+                expandFrom = Alignment.End
+            ),
+            exit = fadeOut(tween(160)) + shrinkHorizontally(
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.End
             )
+        ) {
+            // 展开区限制最大宽度并允许横向滑动，统一采用磨砂玻璃胶囊底托
+            val maxW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 110).dp
+            Surface(
+                shape = CircleShape,
+                color = glass.fill,
+                border = androidx.compose.foundation.BorderStroke(1.dp, glass.border),
+                modifier = Modifier.padding(end = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = maxW)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content
+                )
+            }
         }
         IconButton(onClick = onToggle) {
             Icon(
                 if (expanded) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowLeft,
                 contentDescription = null,
                 modifier = Modifier.size(28.dp),
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
             )
         }
     }
@@ -1255,7 +1460,8 @@ fun NoLyricsEmptyState(
 fun PlaylistQueueHeader(
     songCount: Int,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLocateCurrent: (() -> Unit)? = null
 ) {
     Row(
         modifier = modifier
@@ -1270,6 +1476,11 @@ fun PlaylistQueueHeader(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+        if (onLocateCurrent != null) {
+            IconButton(onClick = onLocateCurrent) {
+                Icon(Icons.Filled.MyLocation, stringResource(R.string.action_locate_current), tint = MaterialTheme.colorScheme.primary)
+            }
         }
         IconButton(onClick = onDismiss) {
             Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.action_close))

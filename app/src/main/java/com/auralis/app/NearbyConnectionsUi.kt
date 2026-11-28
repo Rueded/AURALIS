@@ -89,7 +89,14 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
         onDismiss()
     }
 
-    ModalBottomSheet(onDismissRequest = close, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        tonalElevation = 0.dp
+    ) {
+        ApplyDialogBlur()
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -219,6 +226,9 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
     state.auth?.let { auth ->
         AlertDialog(
             onDismissRequest = { NearbyConnectionsTransport.rejectAuth() },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+            tonalElevation = 0.dp,
             icon = { Icon(Icons.Filled.Security, null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text(stringResource(R.string.nc_auth_title)) },
             text = {

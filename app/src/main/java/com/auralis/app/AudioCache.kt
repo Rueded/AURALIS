@@ -153,6 +153,23 @@ object AudioCache {
     }
 
     private fun computeSpec(context: Context, song: Song, meta: SongMeta): AudioSpec {
+        if (DsdParser.isDsdPath(song.data)) {
+            val dsd = DsdParser.parseHeader(song.data)
+            if (dsd != null) {
+                val spec = AudioSpec(
+                    format = song.data,
+                    bitRate = dsd.sampleRate.toLong() * dsd.channelCount,
+                    sampleRate = dsd.sampleRate,
+                    bitDepth = 1,
+                    channels = dsd.channelCount
+                )
+                SongMetaStore.update(context, song) {
+                    it.specReady = true; it.vivid = false
+                    it.bitRate = spec.bitRate; it.sampleRate = spec.sampleRate; it.bitDepth = 1; it.channels = spec.channels
+                }
+                return spec
+            }
+        }
         var bitRate = 0L
         var sampleRate = if (song.samplingRate > 0) song.samplingRate else 44100
         var bitDepth = if (song.bitDepth > 0) song.bitDepth else 16
@@ -318,7 +335,13 @@ data class AudioSpec(
         else -> AudioLevel.STANDARD
     }
 
-    val specText: String get() = "${level.label}  ${bitDepth}bit / ${sampleRate / 1000.0}kHz"
+    val specText: String get() = buildString {
+        append(level.label)
+        append("  ")
+        if (bitDepth > 0) append("${bitDepth}bit / ")
+        else if (bitRate > 0) append("${bitRate / 1000}kbps / ")
+        append(if (sampleRate > 0) "${sampleRate / 1000.0}kHz" else "—")
+    }
 }
 
 enum class AudioLevel(val label: String, val color: Color) {

@@ -4,7 +4,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.net.Uri
@@ -16,6 +18,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
@@ -23,8 +26,15 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.session.BitmapLoader
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -62,12 +72,52 @@ class PlaybackService : MediaLibraryService() {
     // Companion
     // ─────────────────────────────────────────────────────────
 
+    data class BitPerfectStatus(
+        val active: Boolean = false,
+        val deviceName: String = "",
+        val requestedSampleRate: Int = 0,
+        val requestedBitDepth: Int = 0,
+        val appliedSampleRate: Int = 0,
+        val appliedBitDepth: Int = 0,
+        val appliedEncoding: Int = AudioFormat.ENCODING_INVALID,
+        val sinkSampleRate: Int = 0,
+        val sinkEncoding: Int = C.ENCODING_INVALID,
+        val formatMatched: Boolean = true
+    )
+
+    data class OutputDiagnostics(
+        val outputDeviceName: String = "",
+        val outputDeviceTypeLabel: String = "",
+        val supportedRatesSummary: String = "",
+        val supportedBitsSummary: String = "",
+        val hasUsbDac: Boolean = false,
+        val usbBitPerfectProfilesSummary: String = "",
+        val bitPerfectApiSupported: Boolean = Build.VERSION.SDK_INT >= 34,
+        val offloadRequested: Boolean = false,
+        val offloadHardwareActive: Boolean = false,
+        val offloadCodecSupported: Boolean? = null,
+        val sinkSampleRate: Int = 0,
+        val sinkEncodingLabel: String = ""
+    )
+
     companion object {
         var audioSessionId: Int = 0
         var instance: PlaybackService? = null
 
         private val _bitPerfectState = MutableStateFlow(false)
         val bitPerfectState: StateFlow<Boolean> = _bitPerfectState.asStateFlow()
+
+        private val _bitPerfectStatus = MutableStateFlow(BitPerfectStatus())
+        val bitPerfectStatus: StateFlow<BitPerfectStatus> = _bitPerfectStatus.asStateFlow()
+
+        private val _offloadState = MutableStateFlow(false)
+        val offloadState: StateFlow<Boolean> = _offloadState.asStateFlow()
+
+        private val _offloadHardwareActive = MutableStateFlow(false)
+        val offloadHardwareActive: StateFlow<Boolean> = _offloadHardwareActive.asStateFlow()
+
+        private val _dsdRenderInfo = MutableStateFlow(DsdRenderInfo())
+        val dsdRenderInfo: StateFlow<DsdRenderInfo> = _dsdRenderInfo.asStateFlow()
 
         private val _audioSessionIdState = MutableStateFlow(0)
         val audioSessionIdState: StateFlow<Int> = _audioSessionIdState.asStateFlow()
@@ -99,7 +149,39 @@ class PlaybackService : MediaLibraryService() {
 
     private var mediaSession: MediaLibrarySession? = null
     private lateinit var audioManager: AudioManager
-    private var isCurrentlyBitPerfect: Boolean = false
+    @Volatile private var isCurrentlyBitPerfect: Boolean = false
+    @Volatile private var isCurrentlyOffload: Boolean = false
+    @Volatile private var desiredBitPerfect: Boolean = false
+    @Volatile private var activeMixerDeviceId: Int = -1
+    @Volatile private var activeMixerRate: Int = 0
+    @Volatile private var activeMixerEncoding: Int = AudioFormat.ENCODING_INVALID
+    @Volatile private var currentSinkSampleRate: Int = 0
+    @Volatile private var currentSinkEncoding: Int = C.ENCODING_INVALID
+    @Volatile private var currentTrackPath: String = ""
+    @Volatile private var activeFloatOutput: Boolean = false
+    private lateinit var sharedAudioAttributes: AudioAttributes
+
+    private val usbDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            if (!desiredBitPerfect) return
+            if (addedDevices.any { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }) {
+                Log.i("Auralis-BitPerfect", "检测到 USB DAC 接入，重新协商 Bit-perfect")
+                negotiateBitPerfectForPath(currentTrackPath, showToast = true)
+            }
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            val removedIds = removedDevices.map { it.id }.toSet()
+            if (activeMixerDeviceId in removedIds || findUsbDac() == null) {
+                isCurrentlyBitPerfect = false
+                _bitPerfectState.value = false
+                activeMixerDeviceId = -1
+                activeMixerRate = 0
+                activeMixerEncoding = AudioFormat.ENCODING_INVALID
+                _bitPerfectStatus.value = BitPerfectStatus()
+            }
+        }
+    }
 
     internal var player: ExoPlayer? = null
     internal var player2: ExoPlayer? = null
@@ -141,82 +223,28 @@ class PlaybackService : MediaLibraryService() {
         isUsingPlayer2 = false
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-        val renderersFactory = object : DefaultRenderersFactory(this) {
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioOutputPlaybackParams: Boolean
-            ): AudioSink {
-                // 彻底修复三星 S22U 等机型非 Hi-Res 歌曲音质全损/炸音/破音：
-                // 1. 关闭 Float 输出，让 16-bit 音频走原生 16-bit PCM，避免三星 AudioFlinger 浮点混音 DSP 削波失真；
-                // 2. 关闭 AudioTrack 原生变速参数，避免三星 HAL 硬件重采样器引入杂音。
-                val originalSink = DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(false)
-                    .setEnableAudioTrackPlaybackParams(false)
-                    .build()
-                return VisualizerInterceptingAudioSink(originalSink, context)
-            }
-        }
+        val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+        val wantBitPerfect = prefs.getBoolean("enable_bit_perfect", false)
+        desiredBitPerfect = wantBitPerfect
+        activeFloatOutput = resolveShouldUseFloatOutput()
 
-        val loadControl1 = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(50000, 100000, 2500, 5000).build()
-        val loadControl2 = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(50000, 100000, 2500, 5000).build()
-
-        val audioAttributes = AudioAttributes.Builder()
+        sharedAudioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .setUsage(C.USAGE_MEDIA)
             .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO)
             .build()
 
-        player  = createPlayer(renderersFactory, audioAttributes, loadControl1)
-        player2 = createPlayer(renderersFactory, audioAttributes, loadControl2)
+        val renderersFactory = createRenderersFactory(activeFloatOutput)
+        val loadControl1 = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(50000, 100000, 2500, 5000).build()
+        val loadControl2 = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(50000, 100000, 2500, 5000).build()
+
+        player  = createPlayer(renderersFactory, sharedAudioAttributes, loadControl1)
+        player2 = createPlayer(renderersFactory, sharedAudioAttributes, loadControl2)
 
         val builtPlayer = player!!
-
-        builtPlayer.addListener(object : Player.Listener {
-            override fun onAudioSessionIdChanged(sessionId: Int) {
-                if (!isUsingPlayer2) {
-                    audioSessionId = sessionId
-                    _audioSessionIdState.value = sessionId
-                    initEqualizer(sessionId) // EQ 跟随 session 重绑
-                }
-            }
-
-            // 暂停、切歌时顺手保存一次现场：onDestroy/onTaskRemoved 不一定总会被系统调用到，
-            // 只有当非淡出过渡阶段时才保存，防止淡出时的旧状态覆盖新歌
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying && !isCrossfading && !isUsingPlayer2) savePlaybackState(builtPlayer)
-                updateWidgetState()
-            }
-
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (!isCrossfading && !isUsingPlayer2) savePlaybackState(builtPlayer)
-                updateWidgetState()
-            }
-
-            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
-                updateWidgetState()
-            }
-        })
-        player2?.addListener(object : Player.Listener {
-            override fun onAudioSessionIdChanged(sessionId: Int) {
-                if (isUsingPlayer2) {
-                    audioSessionId = sessionId
-                    _audioSessionIdState.value = sessionId
-                    initEqualizer(sessionId)
-                }
-            }
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying && !isCrossfading && isUsingPlayer2) savePlaybackState(player2)
-                updateWidgetState()
-            }
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (!isCrossfading && isUsingPlayer2) savePlaybackState(player2)
-                updateWidgetState()
-            }
-            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) { updateWidgetState() }
-        })
+        attachPlayerListeners(builtPlayer, player2)
 
         // 封面异步加载完成后刷新小组件（修复切歌时小组件一直显示空封面的竞态）。
         // 必须在主线程 collect：updateWidgetState 要读 ExoPlayer，ExoPlayer 只能在创建它的
@@ -233,9 +261,17 @@ class PlaybackService : MediaLibraryService() {
         // 初始化 EQ
         initEqualizer(audioSessionId)
 
-        val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
-        applyOffloadPreference(builtPlayer, enableOffload = false)
-        applyUsbBitPerfectSetting(prefs.getBoolean("enable_bit_perfect", false))
+        val wantOffload = if (wantBitPerfect) {
+            if (prefs.getBoolean("enable_offload", false)) {
+                prefs.edit().putBoolean("enable_offload", false).apply()
+            }
+            false
+        } else {
+            prefs.getBoolean("enable_offload", false)
+        }
+        applyOffloadSetting(wantOffload)
+        applyUsbBitPerfectSetting(wantBitPerfect)
+        audioManager.registerAudioDeviceCallback(usbDeviceCallback, crossfadeHandler)
 
         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
             action = "OPEN_PLAYER_FULLSCREEN"
@@ -295,8 +331,9 @@ class PlaybackService : MediaLibraryService() {
         savePlaybackState(getActivePlayer())
         instance = null
         crossfadeHandler.removeCallbacksAndMessages(null) // 轮询 + 还没执行的延迟换播放器/渐变，一起取消
+        try { audioManager.unregisterAudioDeviceCallback(usbDeviceCallback) } catch (_: Exception) {}
         systemLyricsOverlay?.stop(); systemLyricsOverlay = null
-        tryDisableUsbBitPerfect()
+        tryDisableUsbBitPerfect(showToast = false)
         // 释放 EQ
         equalizer?.release(); equalizer = null
         bassBoost?.release(); bassBoost = null
@@ -605,15 +642,354 @@ class PlaybackService : MediaLibraryService() {
     // Crossfade
     // ─────────────────────────────────────────────────────────
 
+    private fun currentDsdOutputMode(): DsdOutputMode {
+        val pref = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+            .getString("dsd_output_mode", "auto")
+        return DsdOutputMode.fromPref(pref)
+    }
+
+    private fun resolveShouldUseFloatOutput(): Boolean {
+        val pref = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+            .getString("pcm_output_precision", "safe16")
+        return when (pref) {
+            "float32" -> true
+            "auto" -> desiredBitPerfect || findUsbDac() != null
+            else -> false
+        }
+    }
+
+    private fun isBitPerfectReadyForDoP(dopRate: Int): Boolean {
+        if (!desiredBitPerfect || !isCurrentlyBitPerfect) return false
+        if (activeMixerRate != dopRate) return false
+        return activeMixerEncoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
+            activeMixerEncoding == AudioFormat.ENCODING_PCM_32BIT
+    }
+
+    private fun ensureUnityGainForDoP() {
+        crossfadeHandler.post {
+            try {
+                targetVolume = 1.0f
+                player?.volume = 1.0f
+                player2?.volume = 1.0f
+                if (equalizer?.enabled == true) equalizer?.enabled = false
+                if (bassBoost?.enabled == true) bassBoost?.enabled = false
+                if (loudnessEnhancer?.enabled == true) loudnessEnhancer?.enabled = false
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun createExtractorsFactory(): ExtractorsFactory {
+        val base = DefaultExtractorsFactory()
+        return object : ExtractorsFactory {
+            override fun createExtractors(): Array<Extractor> =
+                base.createExtractors() + DsdExtractor()
+
+            override fun createExtractors(
+                uri: Uri,
+                responseHeaders: MutableMap<String, MutableList<String>>
+            ): Array<Extractor> = base.createExtractors(uri, responseHeaders) + DsdExtractor()
+        }
+    }
+
+    private fun createRenderersFactory(enableFloat: Boolean): DefaultRenderersFactory {
+        return object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean
+            ): AudioSink {
+                val originalSink = DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloat)
+                    .setEnableAudioTrackPlaybackParams(false)
+                    .build()
+                return VisualizerInterceptingAudioSink(originalSink, context) { sr, enc ->
+                    currentSinkSampleRate = sr
+                    currentSinkEncoding = enc
+                    val st = _bitPerfectStatus.value
+                    if (st.active) {
+                        val encBits = encodingToBitDepth(enc)
+                        val matched = (sr <= 0 || st.appliedSampleRate <= 0 || sr == st.appliedSampleRate) &&
+                            (encBits <= 0 || st.appliedBitDepth <= 0 || encBits == st.appliedBitDepth)
+                        _bitPerfectStatus.value = st.copy(
+                            sinkSampleRate = sr,
+                            sinkEncoding = enc,
+                            formatMatched = matched
+                        )
+                    }
+                    Log.i("Auralis-BitPerfect", "AudioSink.configure: sr=${sr}Hz, pcmEnc=$enc (${encodingLabel(enc)}), mixerRate=$activeMixerRate, mixerEnc=$activeMixerEncoding, float=$enableFloat")
+                }
+            }
+
+            override fun buildAudioRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                audioSink: AudioSink,
+                eventHandler: android.os.Handler,
+                eventListener: AudioRendererEventListener,
+                out: ArrayList<Renderer>
+            ) {
+                super.buildAudioRenderers(
+                    context,
+                    extensionRendererMode,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    audioSink,
+                    eventHandler,
+                    eventListener,
+                    out
+                )
+                out.add(
+                    DsdAudioRenderer(
+                        eventHandler = eventHandler,
+                        eventListener = eventListener,
+                        audioSink = audioSink,
+                        dsdModeProvider = { currentDsdOutputMode() },
+                        isBitPerfectDoPReady = { dopRate -> isBitPerfectReadyForDoP(dopRate) },
+                        onRenderInfoChanged = { info ->
+                            _dsdRenderInfo.value = info
+                            if (info.isDop) ensureUnityGainForDoP()
+                        }
+                    )
+                )
+            }
+        }.setEnableAudioFloatOutput(enableFloat)
+    }
+
+    private fun attachPlayerListeners(p1: ExoPlayer, p2: ExoPlayer?) {
+        val offloadListener1 = object : ExoPlayer.AudioOffloadListener {
+            override fun onOffloadedPlayback(isOffloadedPlayback: Boolean) {
+                if (!isUsingPlayer2) _offloadHardwareActive.value = isOffloadedPlayback
+                Log.i("Auralis-Offload", "P1 hardware offload active=$isOffloadedPlayback")
+            }
+        }
+        val offloadListener2 = object : ExoPlayer.AudioOffloadListener {
+            override fun onOffloadedPlayback(isOffloadedPlayback: Boolean) {
+                if (isUsingPlayer2) _offloadHardwareActive.value = isOffloadedPlayback
+                Log.i("Auralis-Offload", "P2 hardware offload active=$isOffloadedPlayback")
+            }
+        }
+        p1.addAudioOffloadListener(offloadListener1)
+        p2?.addAudioOffloadListener(offloadListener2)
+
+        p1.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(sessionId: Int) {
+                if (!isUsingPlayer2) {
+                    audioSessionId = sessionId
+                    _audioSessionIdState.value = sessionId
+                    initEqualizer(sessionId)
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying && !isCrossfading && !isUsingPlayer2) savePlaybackState(p1)
+                updateWidgetState()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (!isCrossfading && !isUsingPlayer2) savePlaybackState(p1)
+                val newPath = mediaItem?.mediaId ?: ""
+                if (newPath.isNotEmpty()) {
+                    currentTrackPath = newPath
+                    if (desiredBitPerfect) negotiateBitPerfectForPath(newPath, showToast = false)
+                }
+                updateWidgetState()
+            }
+
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                updateWidgetState()
+            }
+        })
+        p2?.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(sessionId: Int) {
+                if (isUsingPlayer2) {
+                    audioSessionId = sessionId
+                    _audioSessionIdState.value = sessionId
+                    initEqualizer(sessionId)
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying && !isCrossfading && isUsingPlayer2) savePlaybackState(p2)
+                updateWidgetState()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (!isCrossfading && isUsingPlayer2) savePlaybackState(p2)
+                val newPath = mediaItem?.mediaId ?: ""
+                if (newPath.isNotEmpty()) {
+                    currentTrackPath = newPath
+                    if (desiredBitPerfect) negotiateBitPerfectForPath(newPath, showToast = false)
+                }
+                updateWidgetState()
+            }
+
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) { updateWidgetState() }
+        })
+    }
+
     private fun createPlayer(
         renderersFactory: DefaultRenderersFactory,
         audioAttributes: AudioAttributes,
         loadControl: DefaultLoadControl
     ): ExoPlayer {
         return ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this, createExtractorsFactory()))
             .setAudioAttributes(audioAttributes, true)
             .setLoadControl(loadControl)
             .build()
+    }
+
+    fun applyDsdOutputMode(modePref: String) {
+        getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+            .edit().putString("dsd_output_mode", modePref).apply()
+        if (desiredBitPerfect && DsdParser.isDsdPath(currentTrackPath)) {
+            negotiateBitPerfectForPath(currentTrackPath, showToast = true)
+        }
+        val active = getActivePlayer() ?: return
+        if (DsdParser.isDsdPath(active.currentMediaItem?.mediaId)) {
+            val items = List(active.mediaItemCount) { active.getMediaItemAt(it) }
+            val idx = active.currentMediaItemIndex.coerceAtLeast(0)
+            val pos = active.currentPosition.coerceAtLeast(0L)
+            val play = active.playWhenReady
+            active.setMediaItems(items, idx, pos)
+            active.prepare()
+            active.playWhenReady = play
+        }
+    }
+
+    fun applyPcmOutputPrecision(modePref: String) {
+        getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+            .edit().putString("pcm_output_precision", modePref).apply()
+        val targetFloat = resolveShouldUseFloatOutput()
+        if (targetFloat == activeFloatOutput) return
+        crossfadeHandler.post { rebuildPlayersForPrecision(targetFloat) }
+    }
+
+    fun inspectOutputDiagnostics(): OutputDiagnostics {
+        val usbDac = findUsbDac()
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val preferredOut = usbDac ?: outputs.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+        } ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.firstOrNull()
+
+        val typeLabel = when (preferredOut?.type) {
+            AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB DAC"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth"
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired"
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Speaker"
+            else -> "Audio Out"
+        }
+        val ratesStr = preferredOut?.sampleRates
+            ?.toList()?.sorted()?.takeLast(5)?.joinToString("/") { "${it / 1000.0}k" }
+            ?.ifBlank { "Auto" } ?: "Auto"
+        val bitsStr = preferredOut?.encodings
+            ?.toList()?.mapNotNull { enc -> encodingToBitDepth(enc).takeIf { it > 0 }?.let { "${it}bit" } }
+            ?.distinct()?.joinToString("/")?.ifBlank { "16bit+" } ?: "16bit+"
+
+        var codecOffloadOk: Boolean? = null
+        val trackPath = currentTrackPath
+        if (Build.VERSION.SDK_INT >= 29 && trackPath.isNotBlank() && !DsdParser.isDsdPath(trackPath)) {
+            try {
+                val lower = trackPath.lowercase()
+                val mime = when {
+                    lower.endsWith(".mp3") -> AudioFormat.ENCODING_MP3
+                    lower.endsWith(".flac") -> if (Build.VERSION.SDK_INT >= 33) AudioFormat.ENCODING_INVALID else AudioFormat.ENCODING_INVALID
+                    else -> AudioFormat.ENCODING_INVALID
+                }
+                val sr = currentSinkSampleRate.takeIf { it > 0 } ?: 44100
+                val attr = android.media.AudioAttributes.Builder()
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
+                val fmt = if (mime != AudioFormat.ENCODING_INVALID) {
+                    AudioFormat.Builder().setEncoding(mime).setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
+                } else null
+                if (fmt != null) {
+                    codecOffloadOk = AudioManager.isOffloadedPlaybackSupported(fmt, attr)
+                }
+            } catch (_: Exception) {}
+        } else if (DsdParser.isDsdPath(trackPath)) {
+            codecOffloadOk = false // DSD uses custom software FIR / DoP pipeline, never compressed Offload
+        }
+
+        var usbBpProfiles = ""
+        if (usbDac != null && Build.VERSION.SDK_INT >= 34) {
+            try {
+                val bpMixers = audioManager.getSupportedMixerAttributes(usbDac)
+                    .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+                usbBpProfiles = bpMixers.mapNotNull { m ->
+                    val sr = m.format.sampleRate
+                    val bd = encodingToBitDepth(m.format.encoding)
+                    if (sr > 0) "${sr / 1000.0}k/${if (bd > 0) "${bd}b" else encodingLabel(m.format.encoding)}" else null
+                }.distinct().take(6).joinToString(", ")
+            } catch (_: Exception) {}
+        }
+
+        return OutputDiagnostics(
+            outputDeviceName = preferredOut?.productName?.toString()?.ifBlank { typeLabel } ?: typeLabel,
+            outputDeviceTypeLabel = typeLabel,
+            supportedRatesSummary = ratesStr,
+            supportedBitsSummary = bitsStr,
+            hasUsbDac = usbDac != null,
+            usbBitPerfectProfilesSummary = usbBpProfiles,
+            bitPerfectApiSupported = Build.VERSION.SDK_INT >= 34,
+            offloadRequested = isCurrentlyOffload,
+            offloadHardwareActive = _offloadHardwareActive.value,
+            offloadCodecSupported = codecOffloadOk,
+            sinkSampleRate = currentSinkSampleRate,
+            sinkEncodingLabel = if (currentSinkEncoding != C.ENCODING_INVALID) encodingLabel(currentSinkEncoding) else "—"
+        )
+    }
+
+    private fun rebuildPlayersForPrecision(enableFloat: Boolean) {
+        if (enableFloat == activeFloatOutput) return
+        val oldActive = getActivePlayer() ?: return
+        val items = List(oldActive.mediaItemCount) { oldActive.getMediaItemAt(it) }
+        val idx = oldActive.currentMediaItemIndex.coerceAtLeast(0)
+        val pos = oldActive.currentPosition.coerceAtLeast(0L)
+        val play = oldActive.playWhenReady
+        val shuffle = oldActive.shuffleModeEnabled
+        val repeat = oldActive.repeatMode
+        val params = oldActive.playbackParameters
+        val vol = oldActive.volume
+
+        activeFloatOutput = enableFloat
+        val rf = createRenderersFactory(enableFloat)
+        val lc1 = DefaultLoadControl.Builder().setBufferDurationsMs(50000, 100000, 2500, 5000).build()
+        val lc2 = DefaultLoadControl.Builder().setBufferDurationsMs(50000, 100000, 2500, 5000).build()
+        val newP1 = createPlayer(rf, sharedAudioAttributes, lc1)
+        val newP2 = createPlayer(rf, sharedAudioAttributes, lc2)
+
+        newP1.shuffleModeEnabled = shuffle
+        newP1.repeatMode = repeat
+        newP1.playbackParameters = params
+        newP1.volume = vol
+        applyOffloadPreference(newP1, isCurrentlyOffload)
+        applyOffloadPreference(newP2, isCurrentlyOffload)
+        attachPlayerListeners(newP1, newP2)
+
+        if (items.isNotEmpty()) {
+            newP1.setMediaItems(items, idx.coerceIn(0, items.lastIndex), pos)
+            newP1.prepare()
+            newP1.playWhenReady = play
+        }
+
+        isUsingPlayer2 = false
+        mediaSession?.player = newP1
+        val oldP1 = player
+        val oldP2 = player2
+        player = newP1
+        player2 = newP2
+        audioSessionId = newP1.audioSessionId
+        _audioSessionIdState.value = audioSessionId
+        initEqualizer(audioSessionId)
+
+        try { oldP1?.release() } catch (_: Exception) {}
+        try { oldP2?.release() } catch (_: Exception) {}
     }
 
     // ── 淡入淡出状态机 ───────────────────────────────────────
@@ -733,7 +1109,7 @@ class PlaybackService : MediaLibraryService() {
         val end = smartCutEndMs(mainPlayer, prefs)
         if (end <= 0L) return
 
-        val crossfadeOn = prefs.getFloat("crossfade_duration", 0f) > 0f && !isCurrentlyBitPerfect
+        val crossfadeOn = prefs.getFloat("crossfade_duration", 0f) > 0f && !isCurrentlyBitPerfect && !isCurrentlyOffload
         val position = mainPlayer.currentPosition
         smartCutNearEnd = end - position <= 15_000L
         if (crossfadeOn) {
@@ -751,7 +1127,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun checkCrossfadeTransition() {
         if (pauseAfterCurrentRequested) return
-        if (isCurrentlyBitPerfect) return
+        if (isCurrentlyBitPerfect || isCurrentlyOffload) return
         val mainPlayer   = if (isUsingPlayer2) player2 else player
         val shadowPlayer = if (isUsingPlayer2) player  else player2
         if (mainPlayer == null || shadowPlayer == null) return
@@ -960,7 +1336,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     // ─────────────────────────────────────────────────────────
-    // USB Bit-Perfect
+    // USB Bit-Perfect & Hardware Audio Offload
     // ─────────────────────────────────────────────────────────
 
     private fun applyOffloadPreference(targetPlayer: ExoPlayer, enableOffload: Boolean) {
@@ -978,33 +1354,144 @@ class PlaybackService : MediaLibraryService() {
             ).build()
     }
 
-    fun applyUsbBitPerfectSetting(enable: Boolean, sampleRate: Int = 0, bitDepth: Int = 0) {
-        if (Build.VERSION.SDK_INT < 34) return
+    fun applyOffloadSetting(enable: Boolean) {
         if (enable) {
-            tryEnableUsbBitPerfect(sampleRate, bitDepth)
-            player?.playbackParameters  = PlaybackParameters.DEFAULT
+            // 与 Bit-perfect 互斥：开启 Offload 时自动关闭 Bit-perfect
+            if (desiredBitPerfect || isCurrentlyBitPerfect) {
+                desiredBitPerfect = false
+                tryDisableUsbBitPerfect(showToast = false)
+            }
+            getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+                .edit().putBoolean("enable_bit_perfect", false).apply()
+            player?.playbackParameters = PlaybackParameters.DEFAULT
             player2?.playbackParameters = PlaybackParameters.DEFAULT
-        } else {
-            tryDisableUsbBitPerfect()
         }
-        player?.let { applyOffloadPreference(it, enableOffload = false) }
+        isCurrentlyOffload = enable
+        _offloadState.value = enable
+        player?.let { applyOffloadPreference(it, enableOffload = enable) }
+        player2?.let { applyOffloadPreference(it, enableOffload = enable) }
+        Log.i("Auralis-Offload", "Hardware Offload ${if (enable) "ENABLED" else "DISABLED"}")
     }
 
-    private fun tryEnableUsbBitPerfect(requestedSampleRate: Int, requestedBitDepth: Int) {
-        if (isCurrentlyBitPerfect || Build.VERSION.SDK_INT < 34) return
+    fun applyUsbBitPerfectSetting(enable: Boolean, sampleRate: Int = 0, bitDepth: Int = 0) {
+        desiredBitPerfect = enable
+        if (enable) {
+            // 与 Offload 互斥：开启 Bit-perfect 时自动关闭硬件卸载
+            if (isCurrentlyOffload) {
+                isCurrentlyOffload = false
+                _offloadState.value = false
+            }
+            getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+                .edit().putBoolean("enable_offload", false).apply()
+            player?.let { applyOffloadPreference(it, enableOffload = false) }
+            player2?.let { applyOffloadPreference(it, enableOffload = false) }
+            player?.playbackParameters  = PlaybackParameters.DEFAULT
+            player2?.playbackParameters = PlaybackParameters.DEFAULT
+
+            if (Build.VERSION.SDK_INT < 34) return
+            if (sampleRate > 0 || bitDepth > 0) {
+                tryEnableUsbBitPerfect(sampleRate, bitDepth, showToast = true)
+            } else {
+                val activePath = currentTrackPath.ifEmpty {
+                    (mediaSession?.player ?: getActivePlayer())?.currentMediaItem?.mediaId ?: ""
+                }
+                if (activePath.isNotEmpty()) {
+                    negotiateBitPerfectForPath(activePath, showToast = true)
+                } else {
+                    tryEnableUsbBitPerfect(0, 0, showToast = true)
+                }
+            }
+        } else {
+            if (Build.VERSION.SDK_INT >= 34) tryDisableUsbBitPerfect(showToast = true)
+        }
+        val wantFloat = resolveShouldUseFloatOutput()
+        if (wantFloat != activeFloatOutput && !isCrossfading) {
+            crossfadeHandler.post { rebuildPlayersForPrecision(wantFloat) }
+        }
+    }
+
+    private fun negotiateBitPerfectForPath(path: String, showToast: Boolean) {
+        if (!desiredBitPerfect || Build.VERSION.SDK_INT < 34) return
+        if (path.isBlank()) {
+            tryEnableUsbBitPerfect(0, 0, showToast = showToast)
+            return
+        }
+        if (DsdParser.isDsdPath(path)) {
+            val dsd = DsdParser.parseHeader(path)
+            if (dsd != null) {
+                val mode = currentDsdOutputMode()
+                val reqSr = if (mode != DsdOutputMode.PCM) (dsd.sampleRate / 16)
+                else if (dsd.sampleRate >= 5_644_800) 176_400 else 88_200
+                tryEnableUsbBitPerfect(reqSr, 24, showToast = showToast)
+                return
+            }
+        }
+        // 快路径：SongMetaStore 已经在内存里时同步拿到规格，避免切歌瞬间与 AudioSink.configure 竞态
+        val fastMeta = SongMetaStore.peek(this, path)
+        if (fastMeta != null && fastMeta.sampleRate > 0) {
+            tryEnableUsbBitPerfect(fastMeta.sampleRate, fastMeta.bitDepth, showToast = showToast)
+            return
+        }
+        serviceScope.launch {
+            var sr = 0
+            var bd = 0
+            try {
+                val song = AppDatabase.getDatabase(this@PlaybackService).songDao().getSongByPath(path)
+                val meta = SongMetaStore.peek(this@PlaybackService, path)
+                sr = meta?.sampleRate?.takeIf { it > 0 } ?: song?.samplingRate?.takeIf { it > 0 } ?: 0
+                bd = meta?.bitDepth?.takeIf { it > 0 } ?: song?.bitDepth?.takeIf { it > 0 } ?: 0
+            } catch (e: Exception) {
+                Log.w("Auralis-BitPerfect", "读取歌曲音频参数失败: ${e.message}")
+            }
+            tryEnableUsbBitPerfect(sr, bd, showToast = showToast)
+        }
+    }
+
+    private fun findUsbDac(): AudioDeviceInfo? =
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+
+    private fun tryEnableUsbBitPerfect(requestedSampleRate: Int, requestedBitDepth: Int, showToast: Boolean = true) {
+        if (Build.VERSION.SDK_INT < 34 || !desiredBitPerfect) return
         try {
-            val usbDac = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-            } ?: return
+            val usbDac = findUsbDac()
+            if (usbDac == null) {
+                isCurrentlyBitPerfect = false
+                _bitPerfectState.value = false
+                _bitPerfectStatus.value = BitPerfectStatus()
+                return
+            }
 
-            val targetSampleRate = resolveBestSampleRate(usbDac, requestedSampleRate)
-            val targetEncoding   = resolveBestEncoding(usbDac, requestedBitDepth)
+            val supportedBitPerfect = try {
+                audioManager.getSupportedMixerAttributes(usbDac)
+                    .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+            } catch (_: Exception) {
+                emptyList()
+            }
 
-            val mixerAttributes = AudioMixerAttributes.Builder(
-                android.media.AudioFormat.Builder()
+            val chosenMixer = pickBestBitPerfectMixer(supportedBitPerfect, requestedSampleRate, requestedBitDepth)
+            val targetSampleRate = chosenMixer?.format?.sampleRate ?: resolveBestSampleRate(usbDac, requestedSampleRate)
+            val targetEncoding   = chosenMixer?.format?.encoding ?: resolveBestEncoding(usbDac, requestedBitDepth)
+            val targetBitDepth   = encodingToBitDepth(targetEncoding)
+
+            if (isCurrentlyBitPerfect &&
+                usbDac.id == activeMixerDeviceId &&
+                targetSampleRate == activeMixerRate &&
+                targetEncoding == activeMixerEncoding
+            ) {
+                _bitPerfectStatus.value = _bitPerfectStatus.value.copy(
+                    requestedSampleRate = requestedSampleRate,
+                    requestedBitDepth = requestedBitDepth
+                )
+                return
+            }
+
+            val mixerAttributes = chosenMixer ?: AudioMixerAttributes.Builder(
+                AudioFormat.Builder()
                     .setSampleRate(targetSampleRate)
                     .setEncoding(targetEncoding)
-                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build()
             ).setMixerBehavior(AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT).build()
 
@@ -1013,66 +1500,173 @@ class PlaybackService : MediaLibraryService() {
                 .setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
 
             val ok = audioManager.setPreferredMixerAttributes(audioAttr, usbDac, mixerAttributes)
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                if (ok) {
-                    isCurrentlyBitPerfect = true; _bitPerfectState.value = true
-                    android.widget.Toast.makeText(this, getString(R.string.dac_exclusive_active, "${targetSampleRate / 1000.0}"), android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                    android.widget.Toast.makeText(this, getString(R.string.dac_exclusive_failed_unsupported), android.widget.Toast.LENGTH_SHORT).show()
+            val actualPreferred = try { audioManager.getPreferredMixerAttributes(audioAttr, usbDac) } catch (_: Exception) { null }
+            Log.i(
+                "Auralis-BitPerfect",
+                "setPreferredMixerAttributes ok=$ok supportedBpCount=${supportedBitPerfect.size} dac=${usbDac.productName} req=${requestedSampleRate}Hz/${requestedBitDepth}bit -> target=${targetSampleRate}Hz/${encodingLabel(targetEncoding)} | systemPreferred=${actualPreferred?.format?.sampleRate}Hz/${actualPreferred?.format?.encoding?.let { encodingLabel(it) }} behavior=${actualPreferred?.mixerBehavior}"
+            )
+
+            if (ok) {
+                isCurrentlyBitPerfect = true
+                _bitPerfectState.value = true
+                activeMixerDeviceId = usbDac.id
+                activeMixerRate = targetSampleRate
+                activeMixerEncoding = targetEncoding
+                val sinkSr = currentSinkSampleRate
+                val sinkEnc = currentSinkEncoding
+                val sinkBits = encodingToBitDepth(sinkEnc)
+                val matched = (sinkSr <= 0 || sinkSr == targetSampleRate) &&
+                    (sinkBits <= 0 || targetBitDepth <= 0 || sinkBits == targetBitDepth)
+                _bitPerfectStatus.value = BitPerfectStatus(
+                    active = true,
+                    deviceName = usbDac.productName?.toString().orEmpty(),
+                    requestedSampleRate = requestedSampleRate,
+                    requestedBitDepth = requestedBitDepth,
+                    appliedSampleRate = targetSampleRate,
+                    appliedBitDepth = targetBitDepth,
+                    appliedEncoding = targetEncoding,
+                    sinkSampleRate = sinkSr,
+                    sinkEncoding = sinkEnc,
+                    formatMatched = matched
+                )
+            } else {
+                isCurrentlyBitPerfect = false
+                _bitPerfectState.value = false
+                activeMixerDeviceId = -1
+                activeMixerRate = 0
+                activeMixerEncoding = AudioFormat.ENCODING_INVALID
+                _bitPerfectStatus.value = BitPerfectStatus()
+            }
+
+            if (showToast) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (ok) {
+                        android.widget.Toast.makeText(this, getString(R.string.dac_exclusive_active, "${targetSampleRate / 1000.0}"), android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        android.widget.Toast.makeText(this, getString(R.string.dac_exclusive_failed_unsupported), android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         } catch (e: Exception) {
-            Log.e("Auralis", "激活 USB Bit-perfect 失败: ${e.message}")
+            Log.e("Auralis-BitPerfect", "激活 USB Bit-perfect 失败: ${e.message}", e)
         }
     }
 
-    private fun tryDisableUsbBitPerfect() {
-        if (!isCurrentlyBitPerfect || Build.VERSION.SDK_INT < 34) return
+    private fun tryDisableUsbBitPerfect(showToast: Boolean = true) {
+        if (Build.VERSION.SDK_INT < 34) return
+        val wasActive = isCurrentlyBitPerfect
         try {
-            val usbDac = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-            }
+            val usbDac = findUsbDac()
             if (usbDac != null) {
                 val audioAttr = android.media.AudioAttributes.Builder()
                     .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                     .setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
                 audioManager.clearPreferredMixerAttributes(audioAttr, usbDac)
             }
-            isCurrentlyBitPerfect = false; _bitPerfectState.value = false
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(this, getString(R.string.android_mixing_restored), android.widget.Toast.LENGTH_SHORT).show()
+            isCurrentlyBitPerfect = false
+            _bitPerfectState.value = false
+            activeMixerDeviceId = -1
+            activeMixerRate = 0
+            activeMixerEncoding = AudioFormat.ENCODING_INVALID
+            _bitPerfectStatus.value = BitPerfectStatus()
+            if (wasActive && showToast) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(this, getString(R.string.android_mixing_restored), android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         } catch (e: Exception) {
-            Log.e("Auralis", "关闭 USB Bit-perfect 失败: ${e.message}")
+            Log.e("Auralis-BitPerfect", "关闭 USB Bit-perfect 失败: ${e.message}")
         }
+    }
+
+    private fun pickBestBitPerfectMixer(
+        mixers: List<AudioMixerAttributes>,
+        requestedSampleRate: Int,
+        requestedBitDepth: Int
+    ): AudioMixerAttributes? {
+        if (mixers.isEmpty() || Build.VERSION.SDK_INT < 34) return null
+        val stereoOrAny = mixers.filter {
+            val mask = it.format.channelMask
+            mask == AudioFormat.CHANNEL_OUT_STEREO || mask == AudioFormat.CHANNEL_INVALID
+        }.ifEmpty { mixers }
+
+        val targetBits = if (requestedBitDepth > 0) requestedBitDepth else 24
+        fun score(m: AudioMixerAttributes): Int {
+            val sr = m.format.sampleRate
+            val bd = encodingToBitDepth(m.format.encoding)
+            var s = 0
+            if (requestedSampleRate > 0) {
+                when {
+                    sr == requestedSampleRate -> s += 10_000
+                    sr > requestedSampleRate && sr % requestedSampleRate == 0 -> s += 6_000 - (sr / requestedSampleRate)
+                    sr >= requestedSampleRate -> s += 3_000 - (sr - requestedSampleRate) / 1000
+                    else -> s += sr / 1000
+                }
+            } else {
+                s += sr / 100
+            }
+            s += when {
+                bd == targetBits -> 500
+                bd > targetBits -> 400 - (bd - targetBits)
+                else -> bd * 10
+            }
+            return s
+        }
+        return stereoOrAny.maxByOrNull { score(it) }
     }
 
     private fun resolveBestSampleRate(usbDac: AudioDeviceInfo, requested: Int): Int {
         val rates = usbDac.sampleRates
         if (rates.isEmpty()) return if (requested > 0) requested else 48000
-        if (requested > 0 && rates.contains(requested)) return requested
+        if (requested > 0) {
+            if (rates.contains(requested)) return requested
+            // 优先同族整数倍升频（如 44.1k -> 88.2k -> 176.4k），其次大于等于目标的最小支持采样率
+            rates.filter { it > requested && it % requested == 0 }.minOrNull()?.let { return it }
+            rates.filter { it >= requested }.minOrNull()?.let { return it }
+        }
         return rates.maxOrNull() ?: 48000
     }
 
     private fun resolveBestEncoding(usbDac: AudioDeviceInfo, requestedBitDepth: Int): Int {
         val encodings = usbDac.encodings
         val candidates = when {
-            requestedBitDepth >= 32 -> listOf(
-                android.media.AudioFormat.ENCODING_PCM_32BIT,
-                android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED,
-                android.media.AudioFormat.ENCODING_PCM_FLOAT,
-                android.media.AudioFormat.ENCODING_PCM_16BIT)
+            // 位深不明（<= 0）或 >= 32bit：优先选 DAC 支持的最高位深，避免误降回 16bit
+            requestedBitDepth <= 0 || requestedBitDepth >= 32 -> listOf(
+                AudioFormat.ENCODING_PCM_32BIT,
+                AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                AudioFormat.ENCODING_PCM_FLOAT,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
             requestedBitDepth >= 24 -> listOf(
-                android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED,
-                android.media.AudioFormat.ENCODING_PCM_FLOAT,
-                android.media.AudioFormat.ENCODING_PCM_16BIT)
+                AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                AudioFormat.ENCODING_PCM_32BIT,
+                AudioFormat.ENCODING_PCM_FLOAT,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
             else -> listOf(
-                android.media.AudioFormat.ENCODING_PCM_16BIT,
-                android.media.AudioFormat.ENCODING_PCM_FLOAT)
+                AudioFormat.ENCODING_PCM_16BIT,
+                AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                AudioFormat.ENCODING_PCM_32BIT,
+                AudioFormat.ENCODING_PCM_FLOAT
+            )
         }
         if (encodings.isEmpty()) return candidates.first()
-        return candidates.firstOrNull { encodings.contains(it) }
-            ?: android.media.AudioFormat.ENCODING_PCM_16BIT
+        return candidates.firstOrNull { encodings.contains(it) } ?: AudioFormat.ENCODING_PCM_16BIT
+    }
+
+    private fun encodingToBitDepth(encoding: Int): Int = when (encoding) {
+        AudioFormat.ENCODING_PCM_16BIT -> 16
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+        AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
+        else -> 0
+    }
+
+    private fun encodingLabel(encoding: Int): String = when (encoding) {
+        AudioFormat.ENCODING_PCM_16BIT -> "16bit"
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> "24bit-packed"
+        AudioFormat.ENCODING_PCM_32BIT -> "32bit"
+        AudioFormat.ENCODING_PCM_FLOAT -> "float32"
+        else -> "enc($encoding)"
     }
 
     // ─────────────────────────────────────────────────────────
@@ -1228,12 +1822,14 @@ object VisualizerData {
 @UnstableApi
 class VisualizerInterceptingAudioSink(
     private val delegate: androidx.media3.exoplayer.audio.AudioSink,
-    private val context: Context
+    private val context: Context,
+    private val onFormatConfigured: ((sampleRate: Int, pcmEncoding: Int) -> Unit)? = null
 ) : androidx.media3.exoplayer.audio.AudioSink by delegate {
 
     private var currentEncoding  = C.ENCODING_INVALID
     private var currentChannels  = 2
     private var currentSampleRate = 44100
+    @Volatile private var isRawPcm = true
 
     private var filterStateL = 0f
     private var filterStateR = 0f
@@ -1252,9 +1848,18 @@ class VisualizerInterceptingAudioSink(
         specifiedBufferSize: Int,
         outputChannels: IntArray?
     ) {
-        currentEncoding   = inputFormat.pcmEncoding
+        val mime = inputFormat.sampleMimeType
+        isRawPcm = mime == null || mime == MimeTypes.AUDIO_RAW
+        currentEncoding   = if (isRawPcm) inputFormat.pcmEncoding else C.ENCODING_INVALID
         currentChannels   = inputFormat.channelCount
         currentSampleRate = if (inputFormat.sampleRate > 0) inputFormat.sampleRate else 44100
+        if (!isRawPcm) {
+            VisualizerData.amplitude = 0f
+            VisualizerData.fftBands.fill(0f)
+            VisualizerData.fftBandsDb.fill(0f)
+            VisualizerData.qualityAnalysis = null
+        }
+        onFormatConfigured?.invoke(currentSampleRate, currentEncoding)
         delegate.configure(inputFormat, specifiedBufferSize, outputChannels)
     }
 
@@ -1264,7 +1869,12 @@ class VisualizerInterceptingAudioSink(
         encodedAccessUnitCount: Int
     ): Boolean {
         val remaining = buffer.remaining()
-        if (remaining > 0 && currentChannels > 0) {
+        if (PlaybackService.dsdRenderInfo.value.isDop) {
+            VisualizerData.amplitude = 0f
+            VisualizerData.fftBandsDb.fill(0f)
+            return delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+        }
+        if (isRawPcm && remaining > 0 && currentChannels > 0) {
             val readBuffer = buffer.asReadOnlyBuffer().order(java.nio.ByteOrder.LITTLE_ENDIAN)
             var sumSq = 0f; var count = 0
             try {

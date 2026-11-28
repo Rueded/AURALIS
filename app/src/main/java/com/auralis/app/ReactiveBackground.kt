@@ -1,5 +1,6 @@
 package com.auralis.app
 
+import androidx.compose.animation.Animatable
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -35,6 +36,21 @@ enum class BackgroundMode(val label: String) {
     AURORA("封面光晕 (Aurora)")
 }
 
+/**
+ * 零重组颜色平滑过渡：仅在 drawBehind 绘制阶段读取 .value，
+ * 切歌时以原生刷新率（60/120fps）渐变颜色而完全不触发 Composable 重组。
+ */
+@Composable
+internal fun rememberSmoothColor(target: Color, durationMs: Int = 850): State<Color> {
+    val anim = remember { Animatable(target) }
+    LaunchedEffect(target) {
+        if (anim.value != target) {
+            anim.animateTo(target, tween(durationMillis = durationMs, easing = FastOutSlowInEasing))
+        }
+    }
+    return anim.asState()
+}
+
 @Composable
 fun ReactiveBackground(
     dominantColor: Color,
@@ -46,14 +62,18 @@ fun ReactiveBackground(
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
     val surface = MaterialTheme.colorScheme.surface
+    val smoothPrimary = rememberSmoothColor(dominantColor)
+    val smoothSecondary = rememberSmoothColor(palette?.secondary ?: dominantColor)
+    val smoothAccent = rememberSmoothColor(palette?.accent ?: palette?.secondary ?: dominantColor)
+    val smoothSurface = rememberSmoothColor(surface, durationMs = 500)
     when (mode) {
-        BackgroundMode.STATIC     -> StaticGradientBackground(palette, dominantColor, surface, modifier, content)
-        BackgroundMode.BREATHING  -> BreathingGradientBackground(palette, dominantColor, surface, isPlaying, modifier, content)
-        BackgroundMode.FLUID      -> AppleFluidBackground(palette, dominantColor, surface, isPlaying, modifier, content)
-        BackgroundMode.HORIZON    -> PremiumHorizonBackground(palette, dominantColor, surface, isPlaying, modifier, content)
-        BackgroundMode.CLASSIC_EQ -> ClassicLineEqBackground(palette, dominantColor, surface, isPlaying, modifier, content)
-        BackgroundMode.STARDUST   -> StardustBackground(palette, dominantColor, surface, isPlaying, modifier, content)
-        BackgroundMode.AURORA     -> AuroraWashBackground(palette, dominantColor, surface, isPlaying, modifier, content)
+        BackgroundMode.STATIC     -> StaticGradientBackground(smoothPrimary, smoothSecondary, smoothSurface, modifier, content)
+        BackgroundMode.BREATHING  -> BreathingGradientBackground(smoothPrimary, smoothSecondary, smoothSurface, isPlaying, modifier, content)
+        BackgroundMode.FLUID      -> AppleFluidBackground(palette, smoothPrimary, smoothSecondary, smoothAccent, isPlaying, modifier, content)
+        BackgroundMode.HORIZON    -> PremiumHorizonBackground(smoothPrimary, smoothSecondary, isPlaying, modifier, content)
+        BackgroundMode.CLASSIC_EQ -> ClassicLineEqBackground(smoothPrimary, smoothSecondary, isPlaying, modifier, content)
+        BackgroundMode.STARDUST   -> StardustBackground(smoothPrimary, smoothAccent, isPlaying, modifier, content)
+        BackgroundMode.AURORA     -> AuroraWashBackground(palette, dominantColor, isPlaying, modifier, content)
     }
 }
 
@@ -121,7 +141,7 @@ private fun vividOf(c: Color, value: Float = 0.78f): Color {
 }
 
 @Composable
-private fun AuroraWashBackground(palette: AlbumPalette?, dominantColor: Color, surface: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+private fun AuroraWashBackground(palette: AlbumPalette?, dominantColor: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
     val levels = rememberAudioLevels(isPlaying)
     // 每帧自增一次，仅用来让 drawBehind 订阅重绘；位置本身由"全局时钟"算出，不依赖本组件的动画状态。
     var frame by remember { mutableLongStateOf(0L) }
@@ -138,18 +158,23 @@ private fun AuroraWashBackground(palette: AlbumPalette?, dominantColor: Color, s
     // 浅色主题下用"淡彩版"：整体向白色提亮，文字用深色；深色主题保持饱和大色块，文字用白色。
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val tintToWhite = if (isLight) 0.55f else 0f
-    val base = remember(dominantColor, isLight) { lerp(vividOf(dominantColor, 0.80f), Color.White, tintToWhite) }
+    val targetBase = remember(dominantColor, isLight) { lerp(vividOf(dominantColor, 0.80f), Color.White, tintToWhite) }
     val blobA = remember(palette, dominantColor, isLight) { lerp(vividOf(palette?.primary ?: dominantColor, 0.85f), Color.White, tintToWhite * 0.6f) }
     val blobB = remember(palette, dominantColor, isLight) { lerp(vividOf(palette?.secondary ?: dominantColor, 0.70f), Color.White, tintToWhite * 0.6f) }
-    val light = remember(base) { lerp(base, Color.White, 0.28f) }
-    val deep = remember(base, isLight) { if (isLight) lerp(base, Color.White, 0.30f) else lerp(base, Color.Black, 0.55f) }
+    val light = remember(targetBase) { lerp(targetBase, Color.White, 0.28f) }
+    val targetDeep = remember(targetBase, isLight) { if (isLight) lerp(targetBase, Color.White, 0.30f) else lerp(targetBase, Color.Black, 0.55f) }
     // 取色器给出了 8 色色板时，5 个色块直接用其中不同色相的颜色（色彩更丰富）；否则退回旧的 4 色
-    val blobs = remember(palette, blobA, blobB, light, base, isLight) {
+    val targetBlobs = remember(palette, blobA, blobB, light, targetBase, isLight) {
         val sw = palette?.swatches.orEmpty()
         if (sw.size >= 5) listOf(vividOf(sw[0], 0.85f), vividOf(sw[1], 0.78f), vividOf(sw[2], 0.80f), vividOf(sw[4], 0.72f), vividOf(sw[3], 0.90f))
             .map { if (isLight) lerp(it, Color.White, 0.33f) else it }
-        else listOf(blobA, blobB, light, base, blobA)
+        else listOf(blobA, blobB, light, targetBase, blobA)
     }
+
+    // 5 个色块 + 底色均在 drawBehind 阶段平滑过渡，切歌时极光渐变流畅融合、零重组卡顿
+    val animBase = rememberSmoothColor(targetBase, 950)
+    val animDeep = rememberSmoothColor(targetDeep, 950)
+    val animBlobs = List(5) { idx -> rememberSmoothColor(targetBlobs.getOrElse(idx) { targetBase }, 950) }
 
     Box(modifier = modifier.drawBehind {
         @Suppress("UNUSED_VARIABLE") val subscribe = frame
@@ -157,17 +182,17 @@ private fun AuroraWashBackground(palette: AlbumPalette?, dominantColor: Color, s
         val t = android.os.SystemClock.elapsedRealtime() / 1000.0
         fun wave(period: Double, phase: Double) = kotlin.math.sin(2.0 * Math.PI * t / period + phase).toFloat()
 
-        drawRect(Brush.verticalGradient(listOf(base, deep)))
+        drawRect(Brush.verticalGradient(listOf(animBase.value, animDeep.value)))
 
         // 5 个大色块：每个的 x / y 周期都不同，轨迹会扫过整块屏幕（含四角），而不是只在中间晃
         val tx = doubleArrayOf(23.0, 29.0, 37.0, 31.0, 43.0)
         val ty = doubleArrayOf(17.0, 19.0, 27.0, 23.0, 33.0)
         val ph = doubleArrayOf(0.0, 1.7, 3.1, 4.4, 5.6)
-        for (k in blobs.indices) {
+        for (k in animBlobs.indices) {
             val cx = size.width * (0.5f + 0.62f * wave(tx[k], ph[k]))
             val cy = size.height * (0.5f + 0.62f * wave(ty[k], ph[k] + 0.9))
             drawRect(Brush.radialGradient(
-                listOf(blobs[k].copy(alpha = if (k % 2 == 0) 0.70f else 0.55f), Color.Transparent),
+                listOf(animBlobs[k].value.copy(alpha = if (k % 2 == 0) 0.70f else 0.55f), Color.Transparent),
                 center = Offset(cx, cy),
                 radius = size.maxDimension * (0.55f + 0.08f * k)
             ))
@@ -214,12 +239,10 @@ private data class StarParticle(
 )
 
 @Composable
-private fun StardustBackground(palette: AlbumPalette?, dominantColor: Color, surface: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+private fun StardustBackground(dominantColorState: State<Color>, accentState: State<Color>, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
     val displayAmp = rememberAudioLevels(isPlaying).burst
     val infiniteTransition = rememberInfiniteTransition(label = "stardust")
     val phase by infiniteTransition.animateFloat(0f, 1000f, infiniteRepeatable(tween(30000, easing = LinearEasing)), label = "phase")
-
-    val accent = palette?.accent ?: palette?.secondary ?: dominantColor
 
     val particles = remember {
         List(100) {
@@ -269,6 +292,8 @@ private fun StardustBackground(palette: AlbumPalette?, dominantColor: Color, sur
     }
 
     Box(modifier = modifier.drawBehind {
+        val dominantColor = dominantColorState.value
+        val accent = accentState.value
         drawRect(dominantColor.copy(alpha = 0.06f))
 
         particles.forEach { star ->
@@ -338,9 +363,8 @@ private fun StardustBackground(palette: AlbumPalette?, dominantColor: Color, sur
 // 极细 EQ —— 重新设计：真实频谱数据 + 逐柱平滑 + 统一配色
 // ==========================================
 @Composable
-private fun ClassicLineEqBackground(palette: AlbumPalette?, dominantColor: Color, surface: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+private fun ClassicLineEqBackground(dominantColorState: State<Color>, accentState: State<Color>, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
     val levels = rememberAudioLevels(isPlaying)
-    val accent = palette?.secondary ?: dominantColor
 
     // 【修复 + 重做】：
     // 1) 以前只有左边三分之一会跳：采样点用的是被 1.1kHz 低通过的频谱（见 PlaybackService），
@@ -350,6 +374,8 @@ private fun ClassicLineEqBackground(palette: AlbumPalette?, dominantColor: Color
     val backColor = MaterialTheme.colorScheme.onSurface
 
     Box(modifier = modifier.drawBehind {
+        val dominantColor = dominantColorState.value
+        val accent = accentState.value
         @Suppress("UNUSED_VARIABLE") val subscribe = bars.tick
         drawRect(dominantColor.copy(alpha = 0.05f))
         val barCount = bars.barCount
@@ -391,14 +417,14 @@ private fun ClassicLineEqBackground(palette: AlbumPalette?, dominantColor: Color
 // 深邃地平线 —— 仅修复定位 bug，视觉效果不变
 // ==========================================
 @Composable
-private fun PremiumHorizonBackground(palette: AlbumPalette?, dominantColor: Color, surface: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+private fun PremiumHorizonBackground(dominantColorState: State<Color>, accentState: State<Color>, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
     val displayAmp = rememberAudioLevels(isPlaying).burst
     val infiniteTransition = rememberInfiniteTransition(label = "wave")
     val phase by infiniteTransition.animateFloat(0f, 360f, infiniteRepeatable(tween(4000, easing = LinearEasing)), label = "phase")
 
-    val accent = palette?.secondary ?: dominantColor
-
     Box(modifier = modifier.drawBehind {
+        val dominantColor = dominantColorState.value
+        val accent = accentState.value
         drawRect(dominantColor.copy(alpha = 0.08f))
 
         // 【修复】：以前用 size.height * 0.695f 定位地平线——"画布高度的固定比例"。
@@ -443,33 +469,18 @@ private data class FluidOrb(
 )
 
 @Composable
-private fun AppleFluidBackground(palette: AlbumPalette?, dominantColor: Color, surface: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+private fun AppleFluidBackground(
+    palette: AlbumPalette?,
+    dominantColorState: State<Color>,
+    secondaryState: State<Color>,
+    accentState: State<Color>,
+    isPlaying: Boolean,
+    modifier: Modifier,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+) {
     val levels = rememberAudioLevels(isPlaying)
     val infiniteTransition = rememberInfiniteTransition(label = "fluidOrbs")
 
-    val colorLeft = palette?.secondary ?: run {
-        val hsvBuf = FloatArray(3)
-        android.graphics.Color.colorToHSV(dominantColor.toArgb(), hsvBuf)
-        val baseHue = hsvBuf[0]; val baseSat = hsvBuf[1]
-        hsvBuf[0] = (baseHue - 25f + 360f) % 360f; hsvBuf[1] = (baseSat + 0.1f).coerceAtMost(1f)
-        Color(android.graphics.Color.HSVToColor(hsvBuf))
-    }
-    val colorRight = palette?.accent ?: run {
-        val hsvBuf = FloatArray(3)
-        android.graphics.Color.colorToHSV(dominantColor.toArgb(), hsvBuf)
-        val baseHue = hsvBuf[0]; val baseSat = hsvBuf[1]
-        hsvBuf[0] = (baseHue + 25f) % 360f; hsvBuf[1] = (baseSat + 0.1f).coerceAtMost(1f)
-        Color(android.graphics.Color.HSVToColor(hsvBuf))
-    }
-
-    // 【重新设计】：以前只有 2 个巨大的光斑，覆盖屏幕相当大一片区域，响度一冲高，
-    // 半径和透明度直接乘上去，相当于全屏幅度的一大片同时"炸"一下，看起来就是打雷闪电，
-    // 而且驱动它的是瞬态尖峰量（说变就变、说没就没），调灵敏度只是改变"多久炸一次"，
-    // 炸的那一下有多突兀是不变的，所以调了也没用。
-    // 现在换成 5 个小得多的光斑（sizeRatio 只有原来的 1/3～1/4），各自沿独立的椭圆轨迹
-    // 缓慢漂移——"漂移带来的流动感"这一特质完全保留；响度改用连续包络
-    // （levels.smooth，真实跟着音乐能量连续起伏）驱动"较小范围"的亮度/半径微调，
-    // 瞬态量只贡献一点点额外点缀，听感上是"跟着节奏一起收缩舒张"，不再是忽然炸开。
     val orbs = remember {
         listOf(
             FluidOrb(0.20f, 0.25f, 0.12f, 0.08f, 14000, 0f,   0.24f, true),
@@ -484,6 +495,9 @@ private fun AppleFluidBackground(palette: AlbumPalette?, dominantColor: Color, s
     }
 
     Box(modifier = modifier.drawBehind {
+        val dominantColor = dominantColorState.value
+        val colorLeft = secondaryState.value
+        val colorRight = accentState.value
         drawRect(dominantColor.copy(alpha = 0.10f))
 
         val pulse = 0.8f + levels.smooth * 0.35f + levels.burst * 0.10f
@@ -512,15 +526,17 @@ private fun AppleFluidBackground(palette: AlbumPalette?, dominantColor: Color, s
 }
 
 @Composable
-private fun StaticGradientBackground(palette: AlbumPalette?, dominantColor: Color, surface: Color, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
-    val topColor = dominantColor
-    val midColor = palette?.secondary ?: dominantColor
-    val brush = Brush.verticalGradient(listOf(topColor.copy(alpha = 0.55f), midColor.copy(alpha = 0.25f), surface))
-    Box(modifier = modifier.background(brush)) { content() }
+private fun StaticGradientBackground(dominantColorState: State<Color>, accentState: State<Color>, surfaceState: State<Color>, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+    Box(modifier = modifier.drawBehind {
+        val topColor = dominantColorState.value
+        val midColor = accentState.value
+        val surface = surfaceState.value
+        drawRect(Brush.verticalGradient(listOf(topColor.copy(alpha = 0.55f), midColor.copy(alpha = 0.25f), surface)))
+    }) { content() }
 }
 
 @Composable
-private fun BreathingGradientBackground(palette: AlbumPalette?, dominantColor: Color, surface: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+private fun BreathingGradientBackground(dominantColorState: State<Color>, accentState: State<Color>, surfaceState: State<Color>, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
     val infiniteTransition = rememberInfiniteTransition(label = "breathing")
     val targetBreatheAlpha = infiniteTransition.animateFloat(0.20f, 0.45f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "alpha")
     val targetOffsetX = infiniteTransition.animateFloat(0.2f, 0.8f, infiniteRepeatable(tween(8500, easing = LinearEasing), RepeatMode.Reverse), label = "x")
@@ -531,9 +547,10 @@ private fun BreathingGradientBackground(palette: AlbumPalette?, dominantColor: C
     val currentOffsetX = 0.5f + (targetOffsetX.value - 0.5f) * playFraction
     val currentOffsetY = 0.5f + (targetOffsetY.value - 0.5f) * playFraction
 
-    val accent = palette?.secondary ?: dominantColor
-
     Box(modifier = modifier.drawBehind {
+        val dominantColor = dominantColorState.value
+        val accent = accentState.value
+        val surface = surfaceState.value
         val centerOffset = Offset(size.width * currentOffsetX, size.height * currentOffsetY)
         drawRect(Brush.radialGradient(listOf(dominantColor.copy(alpha = currentAlpha), accent.copy(alpha = currentAlpha * 0.6f), surface.copy(alpha = 1f)), center = centerOffset, radius = size.maxDimension * 0.85f))
     }) { content() }

@@ -91,10 +91,12 @@ class MainActivity : ComponentActivity() {
         // 多语言：App 一启动就把上次选的语言读出来
         LocalizationManager.init(this)
 
-        // 关键：如果是从通知点击进来的，要能识别到
+        // 关键：如果是从通知点击或外部文件管理器「打开方式」进来的，要能识别到
         val shouldOpenPlayer = mutableStateOf(false)
         if (intent?.action == "OPEN_PLAYER" || intent?.action == "OPEN_PLAYER_FULLSCREEN") {
             shouldOpenPlayer.value = true
+        } else if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            PlayerStateHolder.requestOpenUri(intent.data)
         }
 
         setContent {
@@ -141,12 +143,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        audioPermissionGranted.value = hasPermission()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == "OPEN_PLAYER" || intent.action == "OPEN_PLAYER_FULLSCREEN") {
             // Notify Compose via the global flag in PlayerStateHolder
             PlayerStateHolder.requestOpenPlayer()
+        } else if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
+            PlayerStateHolder.requestOpenUri(intent.data)
         }
     }
 }
@@ -164,14 +173,36 @@ fun EqDialog(onDismiss: () -> Unit) {
 
     val prefs = remember { context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE) }
     val isBitPerfect = prefs.getBoolean("enable_bit_perfect", false)
+    val isOffload = prefs.getBoolean("enable_offload", false)
 
-    if (isBitPerfect) {
+    val glassFill = rememberGlassSurfaceStyle(strong = true).fill
+
+    if (isBitPerfect || isOffload) {
         AlertDialog(
-            onDismissRequest = onDismiss, title = { Text(stringResource(R.string.equalizer_bypassed_title)) },
-            text = { Text(stringResource(R.string.equalizer_bypassed_body)) },
+            onDismissRequest = onDismiss,
+            shape = RoundedCornerShape(24.dp),
+            containerColor = glassFill,
+            tonalElevation = 0.dp,
+            title = {
+                Text(
+                    stringResource(
+                        if (isBitPerfect) R.string.equalizer_bypassed_title
+                        else R.string.equalizer_offload_bypassed_title
+                    )
+                )
+            },
+            text = {
+                Text(
+                    stringResource(
+                        if (isBitPerfect) R.string.equalizer_bypassed_body
+                        else R.string.equalizer_offload_bypassed_body
+                    )
+                )
+            },
             confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
- TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_understood)) } }
+                ApplyDialogBlur()
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_understood)) }
+            }
         )
         return
     }
@@ -193,7 +224,11 @@ fun EqDialog(onDismiss: () -> Unit) {
 
     if (eq == null) {
         AlertDialog(
-            onDismissRequest = onDismiss, title = { Text(stringResource(R.string.equalizer_unavailable_title)) },
+            onDismissRequest = onDismiss,
+            shape = RoundedCornerShape(24.dp),
+            containerColor = glassFill,
+            tonalElevation = 0.dp,
+            title = { Text(stringResource(R.string.equalizer_unavailable_title)) },
             text = { Text(eqErrorMessage ?: stringResource(R.string.unknown_error)) },
             confirmButton = {
             ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
@@ -215,6 +250,9 @@ fun EqDialog(onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = glassFill,
+        tonalElevation = 0.dp,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(stringResource(R.string.audiophile_equalizer_title), fontWeight = FontWeight.Bold)
@@ -315,6 +353,9 @@ fun EqDialog(onDismiss: () -> Unit) {
     if (showSaveNameDialog) {
         AlertDialog(
             onDismissRequest = { showSaveNameDialog = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = glassFill,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.action_save_preset)) },
             text = {
                 OutlinedTextField(

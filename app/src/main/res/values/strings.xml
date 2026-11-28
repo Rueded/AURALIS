@@ -34,6 +34,19 @@
     <string name="settings_title">设置</string>
     <string name="settings_subtitle">主题、音质、曲库与同步</string>
     <string name="settings_section_other">其他</string>
+    <string name="settings_group_experience">播放与视觉</string>
+    <string name="settings_group_media_sync">曲库与多端</string>
+    <string name="settings_hub_audio_sub">源码直通 · Offload · ReplayGain · 淡出</string>
+    <string name="settings_hub_lyrics_sub">悬浮歌词 · 在线搜词 · 双语逐字</string>
+    <string name="settings_hub_library_sub">扫描路径 · 深度扫描 · 重复清理</string>
+    <string name="settings_hub_connectivity_sub">PC 音箱 · 附近快传 · Cookie · 云备份</string>
+    <string name="settings_audio_engine_badge_bp">USB Bit-Perfect 已激活</string>
+    <string name="settings_audio_engine_badge_bp_standby">USB 源码直通待命</string>
+    <string name="settings_audio_engine_badge_offload">硬件卸载 (Offload) 已开启</string>
+    <string name="settings_audio_engine_badge_std">高保真 PCM 引擎</string>
+    <string name="settings_sub_theme_colors">主题与色彩</string>
+    <string name="settings_sub_player_visual">播放器视觉与控件</string>
+    <string name="settings_sub_nearby">附近设备快传</string>
     <string name="sleep_timer_title">睡眠定时器</string>
     <string name="sleep_timer_subtitle">定时暂停播放</string>
     <string name="language_label">语言</string>
@@ -93,7 +106,7 @@
     <string name="detail_separator">：</string>
     <string name="action_share_song">分享歌曲</string>
     <string name="share_song_text">正在听：%1$s - %2$s</string>
-    <string name="bitperfect_speed_locked">Bit-perfect 已开启，硬件直通状态下无法修改倍速哦</string>
+    <string name="bitperfect_speed_locked">Bit-perfect 已开启，直通模式下无法调整倍速</string>
     <string name="ab_point_a_set">A 点已设</string>
     <string name="ab_point_b_set">B 点已设，循环开始</string>
     <string name="ab_point_b_must_after_a">B 点必须在 A 点之后</string>
@@ -101,7 +114,7 @@
     <string name="action_select_lyrics">选择歌词</string>
     <string name="action_delete_lyrics_cover">删除歌词与封面</string>
     <string name="action_select_cover">选择封面</string>
-    <string name="added_to_favorites">已加入红心收藏 ❤️</string>
+    <string name="added_to_favorites">已加入红心收藏</string>
     <string name="song_details_title">歌曲详情</string>
     <string name="acoustic_audit_title">声学高频真伪鉴定 (Acoustic Quality Audit)</string>
     <string name="decoding_pcm_fft">正在解码PCM并计算FFT频谱图...</string>
@@ -111,7 +124,7 @@
     <string name="spectrogram_quick_mode_badge">快速抽样 (前20秒)</string>
     <string name="spectrogram_full_mode_badge">全曲深度分析</string>
     <string name="spectrogram_viewer_gesture_hint">双指缩放 · 横向拖动 · 双击还原</string>
-    <string name="spectrogram_dialog_scroll_hint">👈 左右滑动浏览全曲 · 点击全屏放大</string>
+    <string name="spectrogram_dialog_scroll_hint">左右滑动浏览全曲 · 点击全屏放大</string>
     <string name="spectrogram_dialog_tap_hint">点击全屏高精度缩放查看</string>
     <string name="spectrogram_disclaimer">※ 声学特征由 Auralis On-Demand Spectrogram 自动解码分析得出，由于静音片段或经典曲目特征可能有微弱误差，检测结果仅供参考。</string>
     <string name="action_close">关闭</string>
@@ -125,21 +138,21 @@
     <string name="action_search">搜索</string>
     <string name="fetching_multi_platform_lyrics">正在并发抓取多平台歌词...</string>
     <string name="no_matching_lyrics_found">未找到任何匹配的歌词，请更换关键词搜索</string>
-    <string name="smart_recommendation">✨ 智能综合推荐</string>
-    <string name="lyrics_applied_from">歌词成功应用自 [%1$s]！</string>
+    <string name="smart_recommendation">智能推荐</string>
+    <string name="lyrics_applied_from">已应用来自 %1$s 的歌词</string>
     <string name="lyrics_fetch_failed">歌词获取失败，请尝试其他选项</string>
     <string name="action_collapse">收起</string>
     <string name="action_expand_more">展开更多</string>
     <string name="fetching_multi_platform_covers">正在并发抓取多平台封面...</string>
     <string name="no_covers_found">未找到任何封面</string>
-    <string name="cover_applied_smoothly">封面已顺滑实时应用！❤️</string>
+    <string name="cover_applied_smoothly">封面已应用</string>
     <string name="action_drag_to_reorder">拖动排序</string>
     <string name="action_select_and_apply">选择并应用</string>
     <string name="duration_label">时长: %1$d:%2$s</string>
     <string name="spectrogram_cutoff_label">频谱频率上限：%1$s kHz (Nyquist: %2$s kHz)</string>
 
     <!-- 首页 / MusicAppScreen -->
-    <string name="sleep_timer_paused_toast">睡眠定时器：已暂停播放 💤</string>
+    <string name="sleep_timer_paused_toast">睡眠定时器：已暂停播放</string>
     <string name="delete_authorized_success">授权删除成功</string>
     <string name="file_deleted_externally_cleanup">文件已在外部被删除，正在清理列表...</string>
     <string name="already_next_song">已经是下一首啦</string>
@@ -194,10 +207,10 @@
     <string name="action_confirm_custom">确认自定义</string>
     <string name="deep_scan_started">开始深度解析...</string>
     <string name="deep_scan_done">深度解析完成！</string>
-    <string name="library_clean_no_duplicates">太棒了！你的曲库非常干净，没有重复歌曲 ✨</string>
+    <string name="library_clean_no_duplicates">未发现重复歌曲</string>
     <string name="receiving_ellipsis">接收中…</string>
-    <string name="received_song">✅ 已接收：%1$s</string>
-    <string name="download_failed">❌ 下载失败</string>
+    <string name="received_song">已接收：%1$s</string>
+    <string name="download_failed">下载失败</string>
     <string name="action_clean_duplicates">清理重复歌曲</string>
     <string name="duplicate_group_label">组 %1$d · %2$s</string>
     <string name="physical_path_label">物理路径: %1$s</string>
@@ -236,8 +249,23 @@
     <string name="replaygain_subtitle">ReplayGain · 自动平衡不同歌曲响度</string>
     <string name="usb_passthrough_title">USB 源码直通</string>
     <string name="bitperfect_subtitle_needs_android14">Bit-perfect · 需要 Android 14+</string>
-    <string name="bitperfect_subtitle_active">Bit-perfect · 已绕过系统混音器 ✓</string>
-    <string name="bitperfect_subtitle_needs_usb_dac">连接 USB DAC 生效</string>
+    <string name="bitperfect_subtitle_active">Bit-perfect · 已绕过系统混音器</string>
+    <string name="bitperfect_subtitle_needs_usb_dac">连接 USB DAC 生效 · 开启时自动关闭硬件卸载</string>
+    <string name="offload_title">硬件音频卸载 (Offload)</string>
+    <string name="offload_subtitle">交由手机音频 DSP 解码以降低功耗，与 USB 源码直通互斥。仅对芯片支持的格式有效（高采样率无损通常不支持，不支持时自动退回普通播放）；开启后均衡器、变速、淡入淡出和频谱动效可能失效。</string>
+    <string name="offload_subtitle_active">Offload 已启用 · 不支持的高规格将自动退回普通播放；均衡器、变速、淡入淡出和频谱可能失效</string>
+    <string name="offload_auto_disabled_by_bitperfect">已开启 USB 源码直通，硬件音频卸载已自动关闭</string>
+    <string name="bitperfect_auto_disabled_by_offload">已开启硬件音频卸载，USB 源码直通已自动关闭</string>
+    <string name="equalizer_offload_bypassed_title">均衡器已旁路</string>
+    <string name="equalizer_offload_bypassed_body">当前已开启硬件音频卸载 (Offload)，音频直交 DSP 芯片处理，系统 EQ 可能无法介入。</string>
+    <string name="offload_speed_locked">硬件音频卸载已开启，无法调整倍速</string>
+    <string name="bitperfect_signal_path_title">音频输出链路</string>
+    <string name="bitperfect_path_direct">Bit-perfect 直通 · %1$s</string>
+    <string name="bitperfect_path_detail">歌曲 %1$s / %2$s → DAC 协商 %3$s / %4$s</string>
+    <string name="bitperfect_path_sink">解码输出 %1$s / %2$s</string>
+    <string name="bitperfect_path_offload">硬件卸载 (Offload) · 芯片支持时直交 DSP</string>
+    <string name="bitperfect_path_mixer">Android 系统混音器（非直通）</string>
+    <string name="bit_depth_unknown">未知（优先高位深）</string>
     <string name="crossfade_title">淡入淡出 (Crossfade)</string>
     <string name="state_off">关闭</string>
     <string name="crossfade_subtitle">切歌时音频平滑过渡，消除生硬停顿</string>
@@ -345,10 +373,10 @@
     <string name="downloading_audio">%1$s 正在下载音频: %2$s</string>
     <string name="audio_exists_complete_skip">%1$s 音频已存在且完整，跳过: %2$s</string>
     <string name="completing_lyrics">%1$s 正在补全歌词: %2$s</string>
-    <string name="sync_all_done">🎉 全部处理完成！</string>
-    <string name="sync_error_prefix">❌ 错误: %1$s</string>
+    <string name="sync_all_done">同步完成</string>
+    <string name="sync_error_prefix">错误: %1$s</string>
     <string name="music_sync_progress_title">音乐同步进度</string>
-    <string name="sync_complete_celebration">🎉 同步大功告成！</string>
+    <string name="sync_complete_celebration">同步完成</string>
     <string name="lan_music_sync_channel">局域网音乐同步</string>
 
     <!-- 网易云 Cookie 授权（防 -462 屏蔽） -->
@@ -371,7 +399,7 @@
     <string name="bind_device_title">绑定设备？</string>
     <string name="bind_device_body">将「%1$s」添加到绑定列表后，下次无需重新扫描，直接出现在顶部。</string>
     <string name="action_not_now">暂不</string>
-    <string name="transfer_failed_maybe_not_receiving">❌ 传输失败，对方可能未开启接收</string>
+    <string name="transfer_failed_maybe_not_receiving">传输失败，对方可能未开启接收</string>
     <string name="online_bound_label">在线 · 已绑定</string>
     <string name="offline_bound_label">离线 · 已绑定</string>
     <string name="select_songs_to_send_title">选择要发送的歌曲</string>
@@ -430,7 +458,7 @@
     <string name="nc_err_disconnected">连接中断了</string>
     <string name="nc_err_no_files">没有可发送的文件</string>
     <string name="nc_err_generic">出错了：%1$s</string>
-    <string name="sync_perf_summary">⚡ 平均速度 %1$s MB/s（共 %2$s MB，用时 %3$d 秒）</string>
+    <string name="sync_perf_summary">平均速度 %1$s MB/s（共 %2$s MB，用时 %3$d 秒）</string>
     <string name="sync_perf_detail">时间分布：等待数据 %1$d%% · 写入存储 %2$d%%（等待占比高 = 瓶颈在网络/电脑端；写入占比高 = 瓶颈在手机存储）</string>
     <string name="nearby_manual_title">手动连接设备</string>
     <string name="nearby_manual_desc">自动发现不到时，输入对方手机的 IP 地址。对方打开这个对话框就能看到它的本机地址。</string>
@@ -443,21 +471,21 @@
     <string name="nearby_err_frozen">连上了但对方迟迟没有回应：对方的 app 可能在后台被系统冻结，或者网络（DNS）太慢。请把对方的 app 打开到前台再试</string>
     <string name="nearby_err_noroute">到不了对方：可能走错了网络（比如移动数据），或者两台手机不在同一个网段</string>
     <string name="nearby_no_devices_hint">同一个 Wi-Fi 找不到设备？可能是路由器开启了设备隔离或拦截了多播。可以试试用手机热点，或点右上角手动输入对方 IP。</string>
-    <string name="nearby_sent_waiting_confirm">✅ 已发送，请在对方手机上确认接收</string>
+    <string name="nearby_sent_waiting_confirm">已发送，请在对方手机上确认接收</string>
     <string name="nearby_wants_share_count">想和你分享 %1$d 首歌（%2$s）</string>
     <string name="nearby_and_more">以及另外 %1$d 首</string>
     <string name="nearby_receiving_count">正在接收 第 %1$d / %2$d 首</string>
-    <string name="nearby_received_batch">✅ 已接收 %1$d 首</string>
+    <string name="nearby_received_batch">已接收 %1$d 首</string>
     <string name="nearby_received_partial">已接收 %1$d 首，%2$d 首失败</string>
-    <string name="has_lyrics_badge">📄 含歌词</string>
+    <string name="has_lyrics_badge">含歌词</string>
     <string name="action_receive_now">立即接收</string>
     <string name="action_not_now_alt">暂时不要</string>
     <string name="no_nearby_devices_detail">附近没有在线的 Auralis 设备\n请确保对方在同一 WiFi 且已开启应用</string>
-    <string name="pushed_to_device">✅ 已推送给 %1$s</string>
-    <string name="push_failed">❌ 推送失败</string>
+    <string name="pushed_to_device">已推送给 %1$s</string>
+    <string name="push_failed">推送失败</string>
 
     <!-- 后台播放服务 -->
-    <string name="audio_quality_hires_verified">真实高清音频 ✓</string>
+    <string name="audio_quality_hires_verified">高频完整</string>
     <string name="audio_quality_maybe_mp3_320">可能是 MP3 320kbps 转制</string>
     <string name="audio_quality_suspect_mp3_256">疑似 MP3 256kbps 转制</string>
     <string name="audio_quality_suspect_mp3_128_192">疑似 MP3 128~192kbps 转制</string>
@@ -466,7 +494,7 @@
     <string name="dac_exclusive_active">DAC 独占已激活: %1$s kHz</string>
     <string name="dac_exclusive_failed_unsupported">DAC 独占失败: 设备不支持该规格</string>
     <string name="android_mixing_restored">已恢复 Android 系统混音</string>
-    <string name="browse_favorites">❤️ 红心收藏</string>
+    <string name="browse_favorites">红心收藏</string>
 
     <!-- 首页歌曲列表 / 右键菜单 -->
     <string name="first_track_label">首曲目</string>
@@ -514,7 +542,7 @@
 
     <!-- 关于页 -->
     <string name="about_tagline">本地无损音乐播放器</string>
-    <string name="easter_egg_music_fanatic">🎉 你是真正的音乐痴迷者！</string>
+    <string name="easter_egg_music_fanatic">音乐发烧友彩蛋已解锁</string>
     <string name="features_title">功能特性</string>
     <string name="feature_hires_bitperfect">Hi-Res / DSD / Bit-perfect 播放</string>
     <string name="feature_multi_source_lyrics">多源自动匹配歌词（网易云 / QQ / 酷狗）</string>
@@ -579,8 +607,8 @@
     <string name="never_backed_up">从未备份过</string>
     <string name="last_backup_at">上次备份：%1$s</string>
     <string name="backup_in_progress">正在备份…</string>
-    <string name="backup_success">备份成功 ✅</string>
-    <string name="restore_success">恢复成功 ✅，部分内容可能需要重新扫描曲库后才会显示</string>
+    <string name="backup_success">备份成功</string>
+    <string name="restore_success">恢复成功，部分内容可能需要重新扫描曲库后才会显示</string>
     <string name="confirm_restore_title">确定要从云端恢复吗？</string>
     <string name="confirm_restore_body">恢复只会新增和更新数据，不会删除你现在已有的收藏、歌单或历史记录。</string>
     <string name="auto_backup_toggle_title">自动备份</string>
@@ -665,4 +693,40 @@
     <string name="play_mode_shuffle">随机播放</string>
     <string name="action_previous">上一首</string>
     <string name="action_next">下一首</string>
+    <string name="action_play_all">播放全部</string>
+    <string name="action_shuffle_all">随机播放</string>
+    <string name="action_locate_current">定位当前曲目</string>
+    <string name="action_remove_from_queue">移出队列</string>
+    <string name="album_summary_stats">%1$d 首 · %2$s</string>
+    <string name="artist_summary_stats">%1$d 张专辑 · %2$d 首</string>
+    <string name="dsd_output_mode_title">DSD 输出模式 (DSF / DFF)</string>
+    <string name="dsd_output_mode_subtitle">智能模式在 USB DAC 直通就绪时自动走 DoP，其余设备走 64 抽头 FIR 24-bit PCM 解码</string>
+    <string name="dsd_mode_auto">智能</string>
+    <string name="dsd_mode_pcm">24-bit PCM</string>
+    <string name="dsd_mode_dop">DoP 直通</string>
+    <string name="pcm_precision_title">PCM 输出精度</string>
+    <string name="pcm_precision_subtitle">高保真有线/USB DAC 可选智能或 Float32，老款或易削波机型建议 16-bit 原生</string>
+    <string name="pcm_precision_safe16">16-bit 原生</string>
+    <string name="pcm_precision_auto">智能 DAC</string>
+    <string name="pcm_precision_float32">32-bit 浮点</string>
+    <string name="dsd_signal_path_dop">DSD 链路：DoP v1.1 · %1$s → 24bit / %2$s kHz PCM 封装</string>
+    <string name="dsd_signal_path_fir">DSD 链路：768-Tap FIR · %1$s → %2$dbit / %3$s kHz PCM</string>
+    <string name="audio_diag_title">音频链路实时自检（无需 DAC 可测）</string>
+    <string name="audio_diag_refresh">刷新检测</string>
+    <string name="audio_diag_device">当前输出：%1$s（%2$s）</string>
+    <string name="audio_diag_caps">硬件能力：%1$s · %2$s</string>
+    <string name="audio_diag_sink">当前 AudioSink：%1$s / %2$s</string>
+    <string name="audio_diag_offload_hw">Offload 硬件状态：已由 DSP 芯片接管硬解</string>
+    <string name="audio_diag_offload_fallback">Offload 硬件状态：开关已开（当前曲目为软解/无损格式，MP3/AAC 会自动硬解）</string>
+    <string name="audio_diag_offload_off">Offload 硬件状态：未启用</string>
+    <string name="audio_diag_dac_ok">USB DAC 直通：已接入且支持 Bit-Perfect 独占（%1$s）</string>
+    <string name="audio_diag_dac_no_bp">USB 设备已接入，但该耳机/系统 HAL 未开放 Bit-Perfect 独占端点（正常现象，将走标准高质量 USB 输出）</string>
+    <string name="audio_diag_dac_wait">USB DAC 直通：本机支持 Android 14+ Bit-Perfect API（未检测到 USB DAC，接入即自动启用）</string>
+    <string name="audio_diag_dac_old">USB DAC 直通：需 Android 14+ 系统支持（当前走高质量混音通道）</string>
+    <string name="all_files_access_title">全部文件访问权限（探测 DSD / DFF）</string>
+    <string name="all_files_access_subtitle_granted">已授权：全盘扫描所有文件夹中的 .dsf / .dff 与无损歌曲</string>
+    <string name="all_files_access_subtitle_needed">Android 媒体库默认隐藏 .dsf/.dff，点击前往系统设置授权自动探测</string>
+    <string name="action_import_audio_file">手动导入音频 / DSD 文件</string>
+    <string name="import_audio_file_subtitle">无需全部文件权限，从系统文件选择器导入 .dsf / .dff / 无损曲目</string>
+    <string name="external_open_failed">无法读取该外部音频文件</string>
 </resources>

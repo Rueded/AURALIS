@@ -321,7 +321,13 @@ private fun YearMonthSelector(
                 trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp)) },
                 shape = RoundedCornerShape(12.dp)
             )
-            DropdownMenu(expanded = showYearDropdown, onDismissRequest = { showYearDropdown = false }) {
+            DropdownMenu(
+                expanded = showYearDropdown,
+                onDismissRequest = { showYearDropdown = false },
+                shape = RoundedCornerShape(16.dp),
+                containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                tonalElevation = 0.dp
+            ) {
                 years.forEach { year ->
                     DropdownMenuItem(
                         text = { Text(year) },

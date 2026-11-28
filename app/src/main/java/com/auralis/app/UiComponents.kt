@@ -4,10 +4,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -23,7 +26,14 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +47,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
@@ -49,7 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 首页顶部氛围光晕，随封面多维色调深度演化 */
+/** 首页顶部氛围光晕，随封面多维色调深度演化（零重组 Draw-phase 渐变） */
 @Composable
 fun HomeAmbientBackground(
     palette: AlbumPalette?,
@@ -58,49 +69,52 @@ fun HomeAmbientBackground(
     val primary = palette?.primary ?: MaterialTheme.colorScheme.primary
     val secondary = palette?.secondary ?: MaterialTheme.colorScheme.secondary
     val accent = palette?.accent ?: MaterialTheme.colorScheme.tertiary
-
-    val animatedPrimary by animateColorAsState(primary, tween(1000, easing = LinearOutSlowInEasing), label = "hPrimary")
-    val animatedSecondary by animateColorAsState(secondary, tween(1000, easing = LinearOutSlowInEasing), label = "hSecondary")
-    val animatedAccent by animateColorAsState(accent, tween(1000, easing = LinearOutSlowInEasing), label = "hAccent")
-
     val surface = MaterialTheme.colorScheme.background
+
+    val animPrimary = rememberSmoothColor(primary, durationMs = 900)
+    val animSecondary = rememberSmoothColor(secondary, durationMs = 900)
+    val animAccent = rememberSmoothColor(accent, durationMs = 900)
+    val animSurface = rememberSmoothColor(surface, durationMs = 450)
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(surface)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        animatedPrimary.copy(alpha = 0.25f),
-                        animatedSecondary.copy(alpha = 0.10f),
-                        Color.Transparent
-                    ),
-                    center = Offset(0.2f, -0.1f),
-                    radius = 1500f
+            .drawBehind {
+                val bg = animSurface.value
+                drawRect(bg)
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            animPrimary.value.copy(alpha = 0.25f),
+                            animSecondary.value.copy(alpha = 0.10f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.2f, -size.height * 0.05f),
+                        radius = size.maxDimension * 0.9f
+                    )
                 )
-            )
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        animatedAccent.copy(alpha = 0.15f),
-                        Color.Transparent
-                    ),
-                    center = Offset(0.9f, 0.1f),
-                    radius = 1000f
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            animAccent.value.copy(alpha = 0.15f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.9f, size.height * 0.08f),
+                        radius = size.maxDimension * 0.65f
+                    )
                 )
-            )
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        surface.copy(alpha = 0.5f),
-                        surface
-                    ),
-                    startY = 0f,
-                    endY = 1200f
+                drawRect(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            bg.copy(alpha = 0.55f),
+                            bg
+                        ),
+                        startY = 0f,
+                        endY = size.height * 0.72f
+                    )
                 )
-            )
+            }
     )
 }
 
@@ -117,29 +131,54 @@ fun PremiumTabBar(
     val primary = MaterialTheme.colorScheme.primary
     val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
 
+    // 切换页面时自动把对应胶囊滑进视野
+    LaunchedEffect(selectedIndex) {
+        val visible = rowState.layoutInfo.visibleItemsInfo
+        val targetItem = visible.firstOrNull { it.index == selectedIndex }
+        val viewportEnd = rowState.layoutInfo.viewportEndOffset
+        val isCutOff = targetItem == null ||
+            targetItem.offset < 0 ||
+            (targetItem.offset + targetItem.size > viewportEnd - 36)
+        if (isCutOff) {
+            rowState.animateScrollToItem((selectedIndex - 1).coerceAtLeast(0))
+        }
+    }
+
     LazyRow(
         state = rowState,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         modifier = modifier
             .fillMaxWidth()
-            // 左右边缘渐隐：后面（或前面）还有胶囊时，边缘淡出，提示可以滑动
+            // 左右边缘渐隐放在 contentPadding 外层，确保渐隐贴着屏幕最边缘生效（提示后面还有胶囊）
             .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                val fade = 28.dp.toPx() / size.width
+                val fadePx = 46.dp.toPx()
+                val w = size.width.coerceAtLeast(1f)
+                val fade = (fadePx / w).coerceIn(0.01f, 0.25f)
                 if (rowState.canScrollForward) {
                     drawRect(
-                        Brush.horizontalGradient(0f to Color.Black, (1f - fade) to Color.Black, 1f to Color.Transparent),
+                        Brush.horizontalGradient(
+                            0f to Color.Black,
+                            (1f - fade) to Color.Black,
+                            (1f - fade * 0.4f) to Color.Black.copy(alpha = 0.5f),
+                            1f to Color.Transparent
+                        ),
                         blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
                     )
                 }
                 if (rowState.canScrollBackward) {
                     drawRect(
-                        Brush.horizontalGradient(0f to Color.Transparent, fade to Color.Black, 1f to Color.Black),
+                        Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            (fade * 0.4f) to Color.Black.copy(alpha = 0.5f),
+                            fade to Color.Black,
+                            1f to Color.Black
+                        ),
                         blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
                     )
                 }
-            }
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            },
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(tabs.size) { index ->
@@ -210,15 +249,72 @@ fun PremiumMiniPlayerBar(
         label = "miniProgress"
     )
 
+    val glass = rememberGlassSurfaceStyle(strong = true)
+    val scope = rememberCoroutineScope()
+    val dragOffsetX = remember { Animatable(0f) }
+    val dragOffsetY = remember { Animatable(0f) }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
+            .graphicsLayer {
+                translationX = dragOffsetX.value
+                translationY = dragOffsetY.value
+            }
             .shadow(com.auralis.app.ui.theme.AuralisElevation.level3, RoundedCornerShape(22.dp), spotColor = primary.copy(alpha = 0.25f))
             .clip(RoundedCornerShape(22.dp))
+            .pointerInput(Unit) {
+                var totalX = 0f
+                var totalY = 0f
+                var axis = 0 // 0=none, 1=horizontal, 2=vertical-up
+                detectDragGestures(
+                    onDragStart = {
+                        totalX = 0f
+                        totalY = 0f
+                        axis = 0
+                    },
+                    onDragEnd = {
+                        when {
+                            axis == 1 && totalX < -72f -> onNextClick()
+                            axis == 1 && totalX > 72f -> onPreviousClick()
+                            axis == 2 && totalY < -54f -> onBarClick()
+                        }
+                        scope.launch {
+                            dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
+                        }
+                        scope.launch {
+                            dragOffsetY.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium))
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { dragOffsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+                        scope.launch { dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+                    },
+                    onDrag = { change, dragAmount ->
+                        totalX += dragAmount.x
+                        totalY += dragAmount.y
+                        if (axis == 0) {
+                            if (abs(totalX) > 10f && abs(totalX) > abs(totalY)) {
+                                axis = 1
+                            } else if (totalY < -10f && abs(totalY) > abs(totalX)) {
+                                axis = 2
+                            }
+                        }
+                        if (axis == 1) {
+                            change.consume()
+                            scope.launch { dragOffsetX.snapTo((totalX * 0.42f).coerceIn(-88f, 88f)) }
+                        } else if (axis == 2) {
+                            change.consume()
+                            scope.launch { dragOffsetY.snapTo((totalY * 0.55f).coerceIn(-68f, 0f)) }
+                        }
+                    }
+                )
+            }
             .clickable(onClick = onBarClick),
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, glass.border),
         tonalElevation = 6.dp
     ) {
         Column {
@@ -477,7 +573,8 @@ fun AlbumRow(
     artistName: String,
     songCount: Int,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    coverSong: Song? = null
 ) {
     val primary = MaterialTheme.colorScheme.primary
     Surface(
@@ -492,23 +589,35 @@ fun AlbumRow(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(primary.copy(0.35f), MaterialTheme.colorScheme.tertiary.copy(0.25f))
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.Album,
-                    null,
-                    tint = primary,
-                    modifier = Modifier.size(26.dp)
+            if (coverSong != null) {
+                SongCoverThumb(
+                    song = coverSong,
+                    isCurrentSong = false,
+                    isPlaying = false,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                    iconSize = 22.dp
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(primary.copy(0.35f), MaterialTheme.colorScheme.tertiary.copy(0.25f))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Album,
+                        null,
+                        tint = primary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -527,7 +636,8 @@ fun ArtistRow(
     artistName: String,
     songCount: Int,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    coverSong: Song? = null
 ) {
     val primary = MaterialTheme.colorScheme.primary
     Surface(
@@ -542,23 +652,35 @@ fun ArtistRow(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(primary.copy(0.35f), MaterialTheme.colorScheme.tertiary.copy(0.25f))
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    artistName.take(1).uppercase(),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = primary
+            if (coverSong != null) {
+                SongCoverThumb(
+                    song = coverSong,
+                    isCurrentSong = false,
+                    isPlaying = false,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape),
+                    iconSize = 22.dp
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(primary.copy(0.35f), MaterialTheme.colorScheme.tertiary.copy(0.25f))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        artistName.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = primary
+                    )
+                }
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -768,9 +890,13 @@ fun GlowPlayButton(
 /** 设置页顶部栏 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsHeroTopBar(onBack: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f), tonalElevation = 2.dp) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+fun SettingsHeroTopBar(
+    onBack: () -> Unit,
+    title: String = stringResource(R.string.settings_title),
+    subtitle: String = stringResource(R.string.settings_subtitle)
+) {
+    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), tonalElevation = 0.dp) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -780,13 +906,353 @@ fun SettingsHeroTopBar(onBack: () -> Unit) {
                 }
                 Spacer(Modifier.weight(1f))
             }
-            Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp)) {
-                Text(stringResource(R.string.settings_title), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
+            AnimatedContent(
+                targetState = title to subtitle,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 4 }) togetherWith
+                        (fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 4 })
+                },
+                label = "settingsTopBarTitle"
+            ) { (t, s) ->
+                Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) {
+                    Text(t, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        s,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f))
+        }
+    }
+}
+
+/** 列表顶部快速操作条：播放全部 + 随机播放 */
+@Composable
+fun SongsActionHeader(
+    songCount: Int,
+    onPlayAll: () -> Unit,
+    onShuffleAll: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FilledTonalButton(
+            onClick = onPlayAll,
+            shape = RoundedCornerShape(20.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        ) {
+            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.action_play_all), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        }
+
+        OutlinedButton(
+            onClick = onShuffleAll,
+            shape = RoundedCornerShape(20.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        ) {
+            Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.action_shuffle_all), fontWeight = FontWeight.Medium, fontSize = 13.sp)
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        Text(
+            text = stringResource(R.string.song_count_songs_suffix, songCount),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** 专辑 / 歌手 沉浸式详情页 */
+@Composable
+fun CollectionDetailView(
+    title: String,
+    subtitle: String,
+    statsText: String,
+    coverSong: Song?,
+    songs: List<Song>,
+    currentAudioPath: String,
+    isPlaying: Boolean,
+    allowMarquee: Boolean,
+    isArtistAvatar: Boolean = false,
+    onBack: () -> Unit,
+    onPlayAll: () -> Unit,
+    onShuffleAll: () -> Unit,
+    onSongClick: (Song, Int) -> Unit,
+    onPlayNext: (Song) -> Unit,
+    onAddToPlaylist: (Song) -> Unit,
+    onDelete: (Song) -> Unit,
+    onShareToNearby: ((Song) -> Unit)? = null
+) {
+    val coverShape = if (isArtistAvatar) CircleShape else RoundedCornerShape(20.dp)
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Filled.ArrowBack, stringResource(R.string.action_back))
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Hero Header Card
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (coverSong != null) {
+                        SongCoverThumb(
+                            song = coverSong,
+                            isCurrentSong = false,
+                            isPlaying = false,
+                            modifier = Modifier
+                                .size(82.dp)
+                                .clip(coverShape),
+                            iconSize = 32.dp
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(82.dp)
+                                .clip(coverShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (isArtistAvatar) Icons.Filled.Person else Icons.Filled.Album,
+                                null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (subtitle.isNotBlank()) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = statsText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                if (songs.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onPlayAll,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_play_all), fontWeight = FontWeight.SemiBold)
+                        }
+                        FilledTonalButton(
+                            onClick = onShuffleAll,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_shuffle_all), fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)
+        ) {
+            itemsIndexed(items = songs, key = { _, song -> song.data }) { index, song ->
+                val isCurrent = currentAudioPath == song.data
+                SongItemUI(
+                    song = song,
+                    index = index,
+                    isCurrentSong = isCurrent,
+                    isPlaying = isPlaying,
+                    allowMarquee = allowMarquee,
+                    onClick = { onSongClick(song, index) },
+                    onPlayNext = { onPlayNext(song) },
+                    onAddToPlaylist = { onAddToPlaylist(song) },
+                    onDelete = { onDelete(song) },
+                    onShareToNearby = onShareToNearby?.let { cb -> { cb(song) } }
+                )
+            }
+        }
+    }
+}
+
+/** 列表右侧快速字母/位置索引滑块（长列表专用） */
+@Composable
+fun FastIndexScroller(
+    songs: List<Song>,
+    listState: LazyListState,
+    keySelector: (Song) -> String,
+    headerCount: Int = 1,
+    modifier: Modifier = Modifier
+) {
+    if (songs.size < 25) return
+    val scope = rememberCoroutineScope()
+
+    val sections = remember(songs) {
+        val seen = linkedMapOf<Char, Int>()
+        songs.forEachIndexed { idx, s ->
+            val raw = keySelector(s).trim().firstOrNull()?.uppercaseChar()
+            val ch = if (raw != null && raw in 'A'..'Z') raw else '#'
+            if (!seen.containsKey(ch)) seen[ch] = idx
+        }
+        seen.entries.toList()
+    }
+    if (sections.size < 3) return
+
+    var activeLabel by remember { mutableStateOf<Char?>(null) }
+    var trackHeightPx by remember { mutableFloatStateOf(1f) }
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(end = 4.dp, top = 28.dp, bottom = 28.dp),
+        contentAlignment = Alignment.CenterEnd
+    ) {
+        AnimatedVisibility(
+            visible = activeLabel != null,
+            enter = fadeIn(tween(100)) + scaleIn(tween(120), initialScale = 0.8f),
+            exit = fadeOut(tween(160)) + scaleOut(tween(140), targetScale = 0.85f),
+            modifier = Modifier.padding(end = 36.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                shadowElevation = 6.dp,
+                modifier = Modifier.size(54.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = (activeLabel ?: '#').toString(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .width(22.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (activeLabel != null) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                )
+                .padding(vertical = 6.dp)
+                .pointerInput(sections) {
+                    trackHeightPx = size.height.toFloat().coerceAtLeast(1f)
+                    detectDragGestures(
+                        onDragStart = { offset ->
+                            val idx = ((offset.y / trackHeightPx) * sections.size)
+                                .toInt()
+                                .coerceIn(0, sections.lastIndex)
+                            val entry = sections[idx]
+                            activeLabel = entry.key
+                            scope.launch { listState.scrollToItem(entry.value + headerCount) }
+                        },
+                        onDragEnd = { activeLabel = null },
+                        onDragCancel = { activeLabel = null },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            val idx = ((change.position.y / trackHeightPx) * sections.size)
+                                .toInt()
+                                .coerceIn(0, sections.lastIndex)
+                            val entry = sections[idx]
+                            if (activeLabel != entry.key) {
+                                activeLabel = entry.key
+                                scope.launch { listState.scrollToItem(entry.value + headerCount) }
+                            }
+                        }
+                    )
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            val step = ((sections.size - 1) / 18f).coerceAtLeast(1f)
+            val displayIndices = remember(sections.size) {
+                if (sections.size <= 20) sections.indices.toList()
+                else (0..18).map { (it * step).toInt().coerceIn(0, sections.lastIndex) }.distinct()
+            }
+            displayIndices.forEach { i ->
+                val ch = sections[i].key
+                val isSelected = activeLabel == ch
                 Text(
-                    stringResource(R.string.settings_subtitle),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = ch.toString(),
+                    fontSize = 9.sp,
+                    lineHeight = 10.sp,
+                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    modifier = Modifier.clickable {
+                        activeLabel = ch
+                        scope.launch {
+                            listState.scrollToItem(sections[i].value + headerCount)
+                        }
+                    }
                 )
             }
         }

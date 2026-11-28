@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -155,8 +156,14 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     val allPlaylists by dao.getAllPlaylists().collectAsState(initial = emptyList())
     var enableReplayGain by remember { mutableStateOf(prefs.getBoolean("enable_replay_gain", false)) }
 
-    // 新增：USB Bit-perfect 开关状态
+    // 新增：USB Bit-perfect 与硬件音频卸载开关状态（两者互斥）
     var enableBitPerfect by remember { mutableStateOf(prefs.getBoolean("enable_bit_perfect", false)) }
+    var enableOffload by remember { mutableStateOf(!enableBitPerfect && prefs.getBoolean("enable_offload", false)) }
+    val serviceBitPerfect by PlaybackService.bitPerfectState.collectAsState()
+    val serviceOffload by PlaybackService.offloadState.collectAsState()
+    LaunchedEffect(serviceOffload) {
+        if (serviceOffload != enableOffload) enableOffload = serviceOffload
+    }
 
     var pcServerIp by remember { mutableStateOf(prefs.getString("server_ip", "192.168.") ?: "192.168.") }
     var savedFolderUriStr by remember { mutableStateOf(prefs.getString("sync_folder", null)) }
@@ -206,6 +213,8 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var selectedAlbumName by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedArtistName by rememberSaveable { mutableStateOf<String?>(null) }
     var songToShareToNearby by remember { mutableStateOf<Song?>(null) }
 
     LaunchedEffect(isScrolling) {
@@ -303,11 +312,35 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         pendingDeleteSong = null
     }
 
+    fun buildMediaItemForSong(s: Song): androidx.media3.common.MediaItem {
+        val artworkUri = android.net.Uri.parse("auralis://cover?path=" + java.net.URLEncoder.encode(s.data, "UTF-8"))
+        val metadata = androidx.media3.common.MediaMetadata.Builder()
+            .setTitle(s.title)
+            .setArtist(s.artist)
+            .setArtworkUri(artworkUri)
+            .build()
+        return androidx.media3.common.MediaItem.Builder().setMediaId(s.data).setUri(s.data).setMediaMetadata(metadata).build()
+    }
+
+    fun startQueuePlayback(list: List<Song>, shuffle: Boolean) {
+        val validSongs = list.filter { java.io.File(it.data).exists() }
+        if (validSongs.isNotEmpty()) {
+            mediaController?.let { controller ->
+                val startIndex = if (shuffle) kotlin.random.Random.nextInt(validSongs.size) else 0
+                controller.shuffleModeEnabled = shuffle
+                controller.setMediaItems(validSongs.map(::buildMediaItemForSong), startIndex, 0L)
+                controller.prepare()
+                controller.play()
+            }
+        }
+    }
+
     // 核心重构：将点击播放、插队播放、删除原封不动提取成通用 Lambda，保证在 Pager 中一点代码都不丢失
     val onSongClickAction: (Song, Int, List<Song>) -> Unit = { song, index, currentList ->
-        // 1. 核心防御：在播放前检查物理文件是否还存活！
-        val file = java.io.File(song.data)
-        if (!file.exists()) {
+        // 1. 核心防御：在播放前检查物理文件是否还存活（content:// URI 直接放行）
+        val isContentUri = song.data.startsWith("content://")
+        val file = if (isContentUri) null else java.io.File(song.data)
+        if (file != null && !file.exists()) {
             // 发现幽灵文件！提示用户并自动清理数据库
             android.widget.Toast.makeText(context, context.getString(R.string.file_deleted_externally_cleanup), android.widget.Toast.LENGTH_SHORT).show()
             scope.launch(Dispatchers.IO) {
@@ -321,16 +354,9 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
             if (currentAudioPath == song.data) showFullScreenPlayer = true
             else {
                 mediaController?.let { controller ->
-                    val mediaItems = currentList.map { s ->
-                        val artworkUri = android.net.Uri.parse("auralis://cover?path=" + java.net.URLEncoder.encode(s.data, "UTF-8"))
-                        val metadata = androidx.media3.common.MediaMetadata.Builder()
-                            .setTitle(s.title)
-                            .setArtist(s.artist)
-                            .setArtworkUri(artworkUri)
-                            .build()
-                        androidx.media3.common.MediaItem.Builder().setMediaId(s.data).setUri(s.data).setMediaMetadata(metadata).build()
-                    }
-                    controller.setMediaItems(mediaItems, index, 0L); controller.prepare(); controller.play()
+                    controller.setMediaItems(currentList.map(::buildMediaItemForSong), index, 0L)
+                    controller.prepare()
+                    controller.play()
                 }
             }
         }
@@ -490,6 +516,45 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     Toast.makeText(context, context.getString(R.string.bulk_import_done, successCount, failCount), Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    val importAudioFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val imported = mutableListOf<Song>()
+                for (u in uris) {
+                    MusicUtils.resolveOrImportExternalUri(context, u, dao, importIntoLibrary = true)?.let { imported.add(it) }
+                }
+                if (imported.isNotEmpty()) {
+                    val first = imported.first()
+                    Toast.makeText(context, context.getString(R.string.new_song_auto_imported), Toast.LENGTH_SHORT).show()
+                    mediaController?.let { controller ->
+                        controller.setMediaItems(imported.map(::buildMediaItemForSong), 0, 0L)
+                        controller.prepare()
+                        controller.play()
+                    }
+                    showFullScreenPlayer = true
+                } else {
+                    Toast.makeText(context, context.getString(R.string.external_open_failed), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val pendingOpenUri by PlayerStateHolder.pendingOpenUri.collectAsState()
+    LaunchedEffect(pendingOpenUri, mediaController) {
+        val uri = pendingOpenUri ?: return@LaunchedEffect
+        val controller = mediaController ?: return@LaunchedEffect
+        val song = MusicUtils.resolveOrImportExternalUri(context, uri, dao, importIntoLibrary = true)
+        PlayerStateHolder.consumeOpenUri()
+        if (song != null) {
+            controller.setMediaItem(buildMediaItemForSong(song))
+            controller.prepare()
+            controller.play()
+            showFullScreenPlayer = true
+        } else {
+            Toast.makeText(context, context.getString(R.string.external_open_failed), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -700,7 +765,11 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     // 修复后的 ReplayGain 核心智能调音逻辑，兼容淡入淡出
                     scope.launch(Dispatchers.IO) {
                         val path = currentAudioPath
-                        if (path.isNotEmpty() && enableReplayGain) {
+                        val isDsdDopProtected = DsdParser.isDsdPath(path) && (
+                            PlaybackService.dsdRenderInfo.value.isDop ||
+                                (PlaybackService.bitPerfectState.value && prefs.getString("dsd_output_mode", "auto") != "pcm")
+                            )
+                        if (path.isNotEmpty() && enableReplayGain && !isDsdDopProtected) {
                             val allSongsList = dao.getAllSongs().first()
                             val currentSongDb = allSongsList.find { it.data == path }
                             var gainDb = currentSongDb?.replayGain ?: 0f
@@ -803,9 +872,30 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
     val albumPalette by PlayerStateHolder.albumPalette.collectAsState()
     val miniCover by PlayerStateHolder.coverBitmap.collectAsState()
+    val dialogGlassFill = rememberGlassSurfaceStyle(strong = true).fill
+    val hasRootDialog = !showFullScreenPlayer && GlassBackdropTracker.activeDialogCount.intValue > 0
+    val dialogBlurRadius by animateFloatAsState(
+        targetValue = if (hasRootDialog) 26f else 0f,
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
+        label = "rootDialogBlur"
+    )
+    val dialogBackdropScale by animateFloatAsState(
+        targetValue = if (hasRootDialog) 0.975f else 1f,
+        animationSpec = com.auralis.app.ui.theme.AuralisMotion.gentle,
+        label = "rootDialogScale"
+    )
+    val backdropBlurModifier = Modifier.graphicsLayer {
+        scaleX = dialogBackdropScale
+        scaleY = dialogBackdropScale
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dialogBlurRadius > 0.5f) {
+            renderEffect = android.graphics.RenderEffect.createBlurEffect(
+                dialogBlurRadius, dialogBlurRadius, android.graphics.Shader.TileMode.CLAMP
+            ).asComposeRenderEffect()
+        }
+    }
 
     // 封面共享元素：迷你播放器的封面 ↔ 全屏播放器的封面，打开 / 关闭 / 下滑关闭时封面会平滑地飞过去
-    SharedTransitionLayout {
+    SharedTransitionLayout(modifier = Modifier.fillMaxSize().then(backdropBlurModifier)) {
     // ── Scaffold 移到最外层，永远不销毁 ──
     Scaffold(
         containerColor = Color.Transparent,
@@ -1069,7 +1159,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             if (pageIndex == 0 && !hasInitialScrolledToCurrent && currentProcessedSongs.isNotEmpty() && currentAudioPath.isNotEmpty()) {
                                                 val targetIndex = currentProcessedSongs.indexOfFirst { it.data == currentAudioPath }
                                                 if (targetIndex >= 0) {
-                                                    listState.scrollToItem(maxOf(0, targetIndex - 2))
+                                                    listState.scrollToItem(maxOf(0, targetIndex - 1))
                                                     hasInitialScrolledToCurrent = true
                                                 }
                                             }
@@ -1086,30 +1176,49 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             }
                                         }
 
-                                        LazyColumn(
-                                            modifier = Modifier.fillMaxSize(),
-                                            state = listState,
-                                            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
-                                        ) {
-                                            itemsIndexed(items = currentProcessedSongs, key = { _, song -> song.data }) { index, song ->
-                                                val isCurrentSong = currentAudioPath == song.data
-                                                SongItemUI(
-                                                    song = song, index = index, isCurrentSong = isCurrentSong,
-                                                    isPlaying = isPlaying, allowMarquee = allowMarquee,
-                                                    onClick = { onSongClickAction(song, index, currentProcessedSongs) },
-                                                    onPlayNext = { onSongPlayNextAction(song) },
-                                                    onAddToPlaylist = { songToAddToPlaylist = song },
-                                                    onDelete = { onSongDeleteAction(song) },
-                                                    onShareToNearby = {
-                                                        scope.launch {
-                                                            val liveDevices = NsdHelper.discovered.value
-                                                            if (liveDevices.isEmpty()) {
-                                                                Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
-                                                            } else {
-                                                                songToShareToNearby = song
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            LazyColumn(
+                                                modifier = Modifier.fillMaxSize(),
+                                                state = listState,
+                                                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+                                            ) {
+                                                item(key = "songs_action_header") {
+                                                    SongsActionHeader(
+                                                        songCount = currentProcessedSongs.size,
+                                                        onPlayAll = { startQueuePlayback(currentProcessedSongs, shuffle = false) },
+                                                        onShuffleAll = { startQueuePlayback(currentProcessedSongs, shuffle = true) }
+                                                    )
+                                                }
+                                                itemsIndexed(items = currentProcessedSongs, key = { _, song -> song.data }) { index, song ->
+                                                    val isCurrentSong = currentAudioPath == song.data
+                                                    SongItemUI(
+                                                        song = song, index = index, isCurrentSong = isCurrentSong,
+                                                        isPlaying = isPlaying, allowMarquee = allowMarquee,
+                                                        onClick = { onSongClickAction(song, index, currentProcessedSongs) },
+                                                        onPlayNext = { onSongPlayNextAction(song) },
+                                                        onAddToPlaylist = { songToAddToPlaylist = song },
+                                                        onDelete = { onSongDeleteAction(song) },
+                                                        onShareToNearby = {
+                                                            scope.launch {
+                                                                val liveDevices = NsdHelper.discovered.value
+                                                                if (liveDevices.isEmpty()) {
+                                                                    Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
+                                                                } else {
+                                                                    songToShareToNearby = song
+                                                                }
                                                             }
                                                         }
-                                                    }
+                                                    )
+                                                }
+                                            }
+
+                                            if (sortType != "Date" && sortType != "Size") {
+                                                FastIndexScroller(
+                                                    songs = currentProcessedSongs,
+                                                    listState = listState,
+                                                    keySelector = { it.title },
+                                                    headerCount = 1,
+                                                    modifier = Modifier.align(Alignment.CenterEnd)
                                                 )
                                             }
                                         }
@@ -1181,30 +1290,86 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                         .filter { it.first.lowercase().contains(lowerQuery) || it.second.any { s -> s.artist.lowercase().contains(lowerQuery) } }
                                         .sortedBy { it.first }
                                 }
-                                if (albumGroups.isEmpty()) {
-                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        EmptyStateView(
-                                            icon = Icons.Filled.Album,
-                                            title = stringResource(R.string.empty_albums_title),
-                                            subtitle = stringResource(R.string.empty_albums_subtitle)
-                                        )
+                                val activeAlbumSongs = remember(allSongs, selectedAlbumName) {
+                                    selectedAlbumName?.let { name -> allSongs.filter { it.album == name } } ?: emptyList()
+                                }
+                                LaunchedEffect(selectedAlbumName, activeAlbumSongs) {
+                                    if (selectedAlbumName != null && activeAlbumSongs.isEmpty()) {
+                                        selectedAlbumName = null
                                     }
-                                } else {
-                                    LazyColumn(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentPadding = PaddingValues(vertical = 8.dp)
-                                    ) {
-                                        items(albumGroups) { (albumName, songs) ->
-                                            AlbumRow(
-                                                albumName = albumName,
-                                                artistName = songs.firstOrNull()?.artist ?: stringResource(R.string.unknown_artist),
-                                                songCount = songs.size,
-                                                onClick = {
-                                                    searchQuery = albumName
-                                                    scope.launch { pagerState.animateScrollToPage(0) }
+                                }
+                                BackHandler(enabled = selectedAlbumName != null && pagerState.currentPage == 3) {
+                                    selectedAlbumName = null
+                                }
+                                AnimatedContent(
+                                    targetState = selectedAlbumName,
+                                    transitionSpec = {
+                                        (fadeIn(tween(200)) + slideInHorizontally(tween(240)) { if (targetState != null) it / 4 else -it / 4 }) togetherWith
+                                            (fadeOut(tween(150)) + slideOutHorizontally(tween(200)) { if (targetState != null) -it / 4 else it / 4 })
+                                    },
+                                    label = "albumDetailTransition"
+                                ) { targetAlbum ->
+                                    if (targetAlbum == null) {
+                                        if (albumGroups.isEmpty()) {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                EmptyStateView(
+                                                    icon = Icons.Filled.Album,
+                                                    title = stringResource(R.string.empty_albums_title),
+                                                    subtitle = stringResource(R.string.empty_albums_subtitle)
+                                                )
+                                            }
+                                        } else {
+                                            LazyColumn(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentPadding = PaddingValues(vertical = 8.dp)
+                                            ) {
+                                                items(albumGroups, key = { it.first }) { (albumName, songs) ->
+                                                    AlbumRow(
+                                                        albumName = albumName,
+                                                        artistName = songs.firstOrNull()?.artist ?: stringResource(R.string.unknown_artist),
+                                                        songCount = songs.size,
+                                                        coverSong = songs.firstOrNull(),
+                                                        onClick = { selectedAlbumName = albumName }
+                                                    )
                                                 }
-                                            )
+                                            }
                                         }
+                                    } else {
+                                        val totalMs = remember(activeAlbumSongs) { activeAlbumSongs.sumOf { it.duration.coerceAtLeast(0L) } }
+                                        val totalSec = totalMs / 1000L
+                                        val hrs = totalSec / 3600L
+                                        val mins = (totalSec % 3600L) / 60L
+                                        val secs = totalSec % 60L
+                                        val durationText = if (hrs > 0) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs) else String.format(Locale.US, "%d:%02d", mins, secs)
+                                        val albumArtist = activeAlbumSongs.firstOrNull()?.artist ?: stringResource(R.string.unknown_artist)
+                                        CollectionDetailView(
+                                            title = targetAlbum,
+                                            subtitle = albumArtist,
+                                            statsText = stringResource(R.string.album_summary_stats, activeAlbumSongs.size, durationText),
+                                            coverSong = activeAlbumSongs.firstOrNull(),
+                                            songs = activeAlbumSongs,
+                                            currentAudioPath = currentAudioPath,
+                                            isPlaying = isPlaying,
+                                            allowMarquee = allowMarquee,
+                                            isArtistAvatar = false,
+                                            onBack = { selectedAlbumName = null },
+                                            onPlayAll = { startQueuePlayback(activeAlbumSongs, shuffle = false) },
+                                            onShuffleAll = { startQueuePlayback(activeAlbumSongs, shuffle = true) },
+                                            onSongClick = { song, index -> onSongClickAction(song, index, activeAlbumSongs) },
+                                            onPlayNext = onSongPlayNextAction,
+                                            onAddToPlaylist = { songToAddToPlaylist = it },
+                                            onDelete = onSongDeleteAction,
+                                            onShareToNearby = { song ->
+                                                scope.launch {
+                                                    val liveDevices = NsdHelper.discovered.value
+                                                    if (liveDevices.isEmpty()) {
+                                                        Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        songToShareToNearby = song
+                                                    }
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -1217,29 +1382,79 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                         .filter { it.first.lowercase().contains(lowerQuery) }
                                         .sortedBy { it.first }
                                 }
-                                if (artistGroups.isEmpty()) {
-                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        EmptyStateView(
-                                            icon = Icons.Filled.Person,
-                                            title = stringResource(R.string.empty_artists_title),
-                                            subtitle = stringResource(R.string.empty_artists_subtitle)
-                                        )
+                                val activeArtistSongs = remember(allSongs, selectedArtistName) {
+                                    selectedArtistName?.let { name -> allSongs.filter { it.artist == name } } ?: emptyList()
+                                }
+                                LaunchedEffect(selectedArtistName, activeArtistSongs) {
+                                    if (selectedArtistName != null && activeArtistSongs.isEmpty()) {
+                                        selectedArtistName = null
                                     }
-                                } else {
-                                    LazyColumn(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentPadding = PaddingValues(vertical = 8.dp)
-                                    ) {
-                                        items(artistGroups) { (artistName, songs) ->
-                                            ArtistRow(
-                                                artistName = artistName,
-                                                songCount = songs.size,
-                                                onClick = {
-                                                    searchQuery = artistName
-                                                    scope.launch { pagerState.animateScrollToPage(0) }
+                                }
+                                BackHandler(enabled = selectedArtistName != null && pagerState.currentPage == 4) {
+                                    selectedArtistName = null
+                                }
+                                AnimatedContent(
+                                    targetState = selectedArtistName,
+                                    transitionSpec = {
+                                        (fadeIn(tween(200)) + slideInHorizontally(tween(240)) { if (targetState != null) it / 4 else -it / 4 }) togetherWith
+                                            (fadeOut(tween(150)) + slideOutHorizontally(tween(200)) { if (targetState != null) -it / 4 else it / 4 })
+                                    },
+                                    label = "artistDetailTransition"
+                                ) { targetArtist ->
+                                    if (targetArtist == null) {
+                                        if (artistGroups.isEmpty()) {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                EmptyStateView(
+                                                    icon = Icons.Filled.Person,
+                                                    title = stringResource(R.string.empty_artists_title),
+                                                    subtitle = stringResource(R.string.empty_artists_subtitle)
+                                                )
+                                            }
+                                        } else {
+                                            LazyColumn(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentPadding = PaddingValues(vertical = 8.dp)
+                                            ) {
+                                                items(artistGroups, key = { it.first }) { (artistName, songs) ->
+                                                    ArtistRow(
+                                                        artistName = artistName,
+                                                        songCount = songs.size,
+                                                        coverSong = songs.firstOrNull(),
+                                                        onClick = { selectedArtistName = artistName }
+                                                    )
                                                 }
-                                            )
+                                            }
                                         }
+                                    } else {
+                                        val albumCount = remember(activeArtistSongs) { activeArtistSongs.map { it.album }.distinct().size }
+                                        CollectionDetailView(
+                                            title = targetArtist,
+                                            subtitle = "",
+                                            statsText = stringResource(R.string.artist_summary_stats, albumCount, activeArtistSongs.size),
+                                            coverSong = activeArtistSongs.firstOrNull(),
+                                            songs = activeArtistSongs,
+                                            currentAudioPath = currentAudioPath,
+                                            isPlaying = isPlaying,
+                                            allowMarquee = allowMarquee,
+                                            isArtistAvatar = true,
+                                            onBack = { selectedArtistName = null },
+                                            onPlayAll = { startQueuePlayback(activeArtistSongs, shuffle = false) },
+                                            onShuffleAll = { startQueuePlayback(activeArtistSongs, shuffle = true) },
+                                            onSongClick = { song, index -> onSongClickAction(song, index, activeArtistSongs) },
+                                            onPlayNext = onSongPlayNextAction,
+                                            onAddToPlaylist = { songToAddToPlaylist = it },
+                                            onDelete = onSongDeleteAction,
+                                            onShareToNearby = { song ->
+                                                scope.launch {
+                                                    val liveDevices = NsdHelper.discovered.value
+                                                    if (liveDevices.isEmpty()) {
+                                                        Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        songToShareToNearby = song
+                                                    }
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -1371,6 +1586,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     ) { isVisible ->
         if (isVisible) {
             Box(modifier = Modifier.fillMaxSize()) {
+                BackHandler { showFullScreenPlayer = false }
                 FullScreenPlayer(
                     title = currentTitle ?: lastShownTitle, artist = currentArtist ?: stringResource(R.string.unknown_artist),
                     isPlaying = isPlaying, artwork = currentArtwork, audioPath = currentAudioPath,
@@ -1381,12 +1597,12 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     onSleepTimerClick = { showSleepTimerDialog = true },
                     onBackClick = { showFullScreenPlayer = false },
                     onArtistClick = { clickedArtist -> searchQuery = clickedArtist; showFullScreenPlayer = false },
+                    onSetSleepTimer = { sleepTimerSeconds = it },
                     coverSharedModifier = Modifier.sharedElement(
                         rememberSharedContentState(key = "playerCover"),
                         animatedVisibilityScope = this@AnimatedContent
                     )
                 )
-                BackHandler { showFullScreenPlayer = false }
             }
         }
     }
@@ -1395,74 +1611,30 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     BackHandler(enabled = searchQuery.isNotEmpty() && !showFullScreenPlayer) { searchQuery = "" }
 
     if (showSleepTimerDialog) {
-        var customMinutes by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showSleepTimerDialog = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = dialogGlassFill,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.sleep_timer_title), fontWeight = FontWeight.Bold) },
             text = {
-                Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                    if (sleepTimerSeconds > 0) {
-                        Text(stringResource(R.string.sleep_timer_current_status, sleepTimerSeconds / 60, sleepTimerSeconds % 60), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(4.dp))
-                        OutlinedButton(onClick = { sleepTimerSeconds = 0L; showSleepTimerDialog = false }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_cancel_timer)) }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    }
-                    var finishSong by remember { mutableStateOf(prefs.getBoolean("sleep_finish_song", false)) }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(stringResource(R.string.sleep_finish_song), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        Switch(checked = finishSong, onCheckedChange = { finishSong = it; prefs.edit().putBoolean("sleep_finish_song", it).apply() })
-                    }
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    listOf(15 to stringResource(R.string.sleep_15min), 30 to stringResource(R.string.sleep_30min), 45 to stringResource(R.string.sleep_45min), 60 to stringResource(R.string.sleep_1hr), 90 to stringResource(R.string.sleep_90min)).forEach { (minutes, label) ->
-                        TextButton(onClick = { sleepTimerSeconds = minutes * 60L; showSleepTimerDialog = false }, modifier = Modifier.fillMaxWidth()) {
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-                    // 新增：自定义分钟输入框
-                    OutlinedTextField(
-                        value = customMinutes,
-                        onValueChange = {
-                            if (it.isEmpty() || it.all { char -> char.isDigit() }) customMinutes = it
-                        },
-                        label = { Text(stringResource(R.string.custom_minutes_label)) },
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                        ),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            val mins = customMinutes.toLongOrNull()
-                            if (mins != null && mins > 0) {
-                                sleepTimerSeconds = mins * 60L
-                                showSleepTimerDialog = false
-                            } else {
-                                Toast.makeText(context, context.getString(R.string.invalid_minutes_input), Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = customMinutes.isNotEmpty()
-                    ) {
-                        Text(stringResource(R.string.action_confirm_custom))
-                    }
-                }
+                SleepTimerContent(
+                    sleepTimerSeconds = sleepTimerSeconds,
+                    onSetSleepTimer = { sleepTimerSeconds = it },
+                    onClose = { showSleepTimerDialog = false },
+                    showHeader = false
+                )
             },
             confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
- TextButton(onClick = { showSleepTimerDialog = false }) { Text(stringResource(R.string.action_close)) } }
+                ApplyDialogBlur()
+                TextButton(onClick = { showSleepTimerDialog = false }) { Text(stringResource(R.string.action_close)) }
+            }
         )
     }
 
     AnimatedContent(
         targetState = showSettingsScreen,
+        modifier = backdropBlurModifier,
         transitionSpec = {
             if (targetState) {
                 slideInHorizontally { it }.togetherWith(slideOutHorizontally { -it / 3 })
@@ -1472,6 +1644,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         }, label = "settingsTransition"
     ) { showSettings ->
         if (showSettings) {
+            BackHandler { showSettingsScreen = false }
             SettingsScreen(
                 onBack = { showSettingsScreen = false },
                 enableReplayGain = enableReplayGain,
@@ -1482,9 +1655,31 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 },
                 enableBitPerfect = enableBitPerfect,
                 onBitPerfectChange = {
+                    val wasOffload = enableOffload
                     enableBitPerfect = it
-                    prefs.edit().putBoolean("enable_bit_perfect", it).apply()
+                    if (it && enableOffload) enableOffload = false
+                    prefs.edit().apply {
+                        putBoolean("enable_bit_perfect", it)
+                        if (it) putBoolean("enable_offload", false)
+                    }.apply()
                     PlaybackService.instance?.applyUsbBitPerfectSetting(it)
+                    if (it && wasOffload) {
+                        Toast.makeText(context, context.getString(R.string.offload_auto_disabled_by_bitperfect), Toast.LENGTH_SHORT).show()
+                    }
+                },
+                enableOffload = enableOffload,
+                onOffloadChange = {
+                    val wasBitPerfect = enableBitPerfect
+                    enableOffload = it
+                    if (it && enableBitPerfect) enableBitPerfect = false
+                    prefs.edit().apply {
+                        putBoolean("enable_offload", it)
+                        if (it) putBoolean("enable_bit_perfect", false)
+                    }.apply()
+                    PlaybackService.instance?.applyOffloadSetting(it)
+                    if (it && wasBitPerfect) {
+                        Toast.makeText(context, context.getString(R.string.bitperfect_auto_disabled_by_offload), Toast.LENGTH_SHORT).show()
+                    }
                 },
                 isPcMode = isPcMode,
                 onPcModeChange = {
@@ -1526,6 +1721,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     }
                 },
                 onBatchImportLrc = { batchLrcPicker.launch(arrayOf("*/*")) },
+                onImportAudioFile = { importAudioFilesLauncher.launch(arrayOf("*/*")) },
                 onShowSleepTimer = { showSleepTimerDialog = true },
                 // 把丢失的智能查重大脑补回来！
                 onFindDuplicates = {
@@ -1549,7 +1745,6 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 onNearbyDevices = { showNearbyScreen = true; showSettingsScreen = false },
                 onAbout         = { showAboutScreen  = true; showSettingsScreen = false }
             )
-            BackHandler { showSettingsScreen = false }
         }
     }
 
@@ -1566,6 +1761,8 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 AlertDialog(
                     onDismissRequest = {},  // 下载中不能关闭
                     shape = RoundedCornerShape(24.dp),
+                    containerColor = dialogGlassFill,
+                    tonalElevation = 0.dp,
                     title = { Text(stringResource(R.string.receiving_ellipsis), fontWeight = FontWeight.Bold) },
                     text = {
                         Column(
@@ -1653,7 +1850,9 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     if (showDuplicateDialog) {
         AlertDialog(
             onDismissRequest = { showDuplicateDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface, // 去掉花哨底色
+            shape = RoundedCornerShape(24.dp),
+            containerColor = dialogGlassFill,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.action_clean_duplicates), fontWeight = FontWeight.W600, fontSize = 20.sp) },
             text = {
                 // 记录当前点击展开了哪首歌的详细信息
@@ -1800,7 +1999,8 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     androidx.compose.animation.AnimatedVisibility(
         visible = showNearbyScreen,
         enter = slideInHorizontally { it },
-        exit  = slideOutHorizontally { it }
+        exit  = slideOutHorizontally { it },
+        modifier = backdropBlurModifier
     ) {
         NearbyScreen(
             onBack      = { showNearbyScreen = false },
@@ -1816,7 +2016,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         visible = showAboutScreen,
         enter = slideInHorizontally { it },
         exit  = slideOutHorizontally { it },
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize().then(backdropBlurModifier)
     ) {
         AboutScreen(onBack = { showAboutScreen = false })
         BackHandler { showAboutScreen = false }
@@ -1831,7 +2031,11 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
     if (showSelectionDialog) {
         AlertDialog(
-            onDismissRequest = { showSelectionDialog = false }, title = { Text(stringResource(R.string.found_new_songs_title)) },
+            onDismissRequest = { showSelectionDialog = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = dialogGlassFill,
+            tonalElevation = 0.dp,
+            title = { Text(stringResource(R.string.found_new_songs_title)) },
             text = {
                 LazyColumn(modifier = Modifier.fillMaxWidth().height(300.dp)) {
                     item {
@@ -1895,7 +2099,11 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
     if (showDownloadingDialog) {
         AlertDialog(
-            onDismissRequest = {}, title = { Text(stringResource(R.string.syncing_title), fontWeight = FontWeight.Bold) },
+            onDismissRequest = {},
+            shape = RoundedCornerShape(24.dp),
+            containerColor = dialogGlassFill,
+            tonalElevation = 0.dp,
+            title = { Text(stringResource(R.string.syncing_title), fontWeight = FontWeight.Bold) },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(syncLog); Spacer(Modifier.height(16.dp))
@@ -1914,6 +2122,9 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     if (songToAddToPlaylist != null) {
         AlertDialog(
             onDismissRequest = { songToAddToPlaylist = null },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = dialogGlassFill,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.add_to_playlist_title), fontWeight = FontWeight.Bold) },
             text = {
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
@@ -1964,6 +2175,9 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     if (showNewPlaylistDialog) {
         AlertDialog(
             onDismissRequest = { showNewPlaylistDialog = false; newPlaylistName = "" },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = dialogGlassFill,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.action_new_playlist)) },
             text = {
                 OutlinedTextField(

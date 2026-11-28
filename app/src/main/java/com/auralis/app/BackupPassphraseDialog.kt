@@ -26,6 +26,9 @@ fun BackupPassphraseDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        tonalElevation = 0.dp,
         title = { Text(stringResource(R.string.backup_passphrase_title)) },
         text = {
             Column {

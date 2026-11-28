@@ -2,6 +2,7 @@ package com.auralis.app
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -65,6 +66,17 @@ object PlayerStateHolder {
 
     private val _openPlayerRequest = MutableStateFlow(false)
     val openPlayerRequest: StateFlow<Boolean> = _openPlayerRequest.asStateFlow()
+
+    private val _pendingOpenUri = MutableStateFlow<Uri?>(null)
+    val pendingOpenUri: StateFlow<Uri?> = _pendingOpenUri.asStateFlow()
+
+    fun requestOpenUri(uri: Uri?) {
+        if (uri != null) _pendingOpenUri.value = uri
+    }
+
+    fun consumeOpenUri() {
+        _pendingOpenUri.value = null
+    }
 
     // 悬浮歌词 overlay 用：全局共享一份当前歌曲的歌词行，
     // 这样不用打开全屏播放器也能在小窗里跟着走词。

@@ -59,10 +59,13 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -152,6 +155,7 @@ fun FullScreenPlayer(
     isFavorite: Boolean,
     onFavoriteClick: () -> Unit,
     onSleepTimerClick: () -> Unit, onBackClick: () -> Unit, onArtistClick: (String) -> Unit,
+    onSetSleepTimer: ((Long) -> Unit)? = null,
     // 封面共享元素（迷你播放器 ↔ 全屏）：由 MusicAppScreen 的 SharedTransitionLayout 传进来
     coverSharedModifier: Modifier = Modifier
 ) {
@@ -205,6 +209,8 @@ fun FullScreenPlayer(
         var duration by remember { mutableLongStateOf(0L) }
         var isDraggingSlider by remember { mutableStateOf(false) }
         var sliderProgress by remember { mutableFloatStateOf(0f) }
+        var dragStartProgress by remember { mutableFloatStateOf(0f) }
+        val scrubState = remember { CoverScrubState() }
 
         var spec by remember { mutableStateOf<AudioSpec?>(null) }
         var detailedInfo by remember { mutableStateOf("") }
@@ -224,7 +230,7 @@ fun FullScreenPlayer(
         // 逐字歌词的获取情况（见 LyricsResult.wordInfo）：用于"歌词来源"小弹窗里解释为什么没有逐字
         var lyricsWordInfo by remember { mutableStateOf("") }
         var sourceChipVisible by remember { mutableStateOf(false) }
-        val hideInstrumental = remember { prefs.getBoolean("instrumental_as_no_lyrics", true) }
+        val hideInstrumental = rememberPrefBoolean(prefs, "instrumental_as_no_lyrics", true)
         var showTranslation by remember { mutableStateOf(prefs.getBoolean("bilingual_lyrics_enabled", true)) }
         var showWords by remember { mutableStateOf(prefs.getBoolean("word_lyrics_enabled", true)) }
         // 迷你歌词显示：original 原文 / translation 译文 / both 双语两行
@@ -298,10 +304,7 @@ fun FullScreenPlayer(
                 }
             }
         }
-        val enableOnlineLyrics = remember {
-            context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
-                .getBoolean("enable_online_lyrics", true)
-        }
+        val enableOnlineLyrics = rememberPrefBoolean(prefs, "enable_online_lyrics", true)
         val listState = rememberLazyListState()
         val isUserDraggingLyrics by listState.interactionSource.collectIsDraggedAsState()
         var isLyricsPausedForInteraction by remember { mutableStateOf(false) }
@@ -309,6 +312,8 @@ fun FullScreenPlayer(
         var showInfoDialog by remember { mutableStateOf(false) }
         var showEqDialog by remember { mutableStateOf(false) }
         var showQualitySheet by remember { mutableStateOf(false) }
+        var showSpeedSheet by remember { mutableStateOf(false) }
+        var showSleepTimerSheet by remember { mutableStateOf(false) }
         var moreToolsExpanded by remember { mutableStateOf(false) }
         var queueOpen by remember { mutableStateOf(false) }
         var lyricsLoading by remember { mutableStateOf(true) }
@@ -319,8 +324,15 @@ fun FullScreenPlayer(
             else if (lrcLines.isNotEmpty()) tabletNoLyrics = false
         }
         var toolsExpanded by remember { mutableStateOf(false) }
-        // 工具图标展开后 3.5 秒无操作自动收回成 "<"
-        LaunchedEffect(toolsExpanded) { if (toolsExpanded) { delay(3500); toolsExpanded = false } }
+        var toolsInteractionTick by remember { mutableIntStateOf(0) }
+        var toolsHolding by remember { mutableStateOf(false) }
+        // 工具图标展开后：按住查看说明或操作期间暂停倒计时，松手/无操作 6.5 秒后自动收回
+        LaunchedEffect(toolsExpanded, toolsInteractionTick, toolsHolding) {
+            if (toolsExpanded && !toolsHolding) {
+                delay(6500)
+                toolsExpanded = false
+            }
+        }
 
         var lyricsFontSize by remember { mutableFloatStateOf(prefs.getFloat("lyrics_font_size", 20f)) }
 
@@ -363,16 +375,13 @@ fun FullScreenPlayer(
 
         val rawDominantColor by PlayerStateHolder.dominantColor.collectAsState()
         val albumPalette by PlayerStateHolder.albumPalette.collectAsState()
-        // 以前是 animateColorAsState(1500ms 线性)：整段时间每一帧都重组整个 4000 行的播放器，切歌时必卡。
-        // 现在只分 12 步（约 0.5 秒、每 40ms 一步）过渡：颜色变化肉眼看起来一样平滑，重组次数少了 7 倍。
+        // 背景色过渡完全交给 ReactiveBackground 内部零重组 drawBehind Animatable 跑满 60/120fps；
+        // 这里也用连续 Animatable，且只在需要它的局部组件里读取，避免 4000 行全屏播放器每帧整树重组。
         val targetDominantColor = rawDominantColor ?: MaterialTheme.colorScheme.primaryContainer
-        var animatedDominantColor by remember { mutableStateOf(targetDominantColor) }
+        val accentColorAnim = remember { Animatable(targetDominantColor) }
         LaunchedEffect(targetDominantColor) {
-            val from = animatedDominantColor
-            val steps = 12
-            for (i in 1..steps) {
-                animatedDominantColor = androidx.compose.ui.graphics.lerp(from, targetDominantColor, i / steps.toFloat())
-                delay(40)
+            if (accentColorAnim.value != targetDominantColor) {
+                accentColorAnim.animateTo(targetDominantColor, tween(850, easing = FastOutSlowInEasing))
             }
         }
 
@@ -389,8 +398,8 @@ fun FullScreenPlayer(
         // 歌词列表上下各留"半个可视区高度"的空白，这样任何一行（包括第一行和最后一行）都能滚到正中间
         val lyricsDensity = androidx.compose.ui.platform.LocalDensity.current
         val lyricsVerticalPadding = with(lyricsDensity) { (lyricsViewportPx / 2f).toDp() - 24.dp }.coerceAtLeast(24.dp)
-        // 手机横屏的歌词区很矮，字号收小一点，长句才放得下
-        val lyricsEffectiveFont = if (isCompactLandscape && !isFullscreenLyrics) lyricsFontSize * 0.82f else lyricsFontSize
+        // 手机横屏保持固定基准字号，进全屏歌词时通过 GPU 缩放平滑放大，避免逐帧重排文本卡顿
+        val lyricsEffectiveFont = if (isCompactLandscape) lyricsFontSize * 0.85f else lyricsFontSize
 
         val lrcPickerInPlayer =
             rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -530,45 +539,66 @@ fun FullScreenPlayer(
                     val songDao = AppDatabase.getDatabase(context).songDao()
                     val dbSong = songDao.getSongByPath(audioPath)
 
-                    // 优先使用数据库里 jaudiotagger 解析出的精准数据
-                    val dbBits = dbSong?.bitDepth ?: 16
-                    val dbSampleRate = dbSong?.samplingRate ?: 44100
+                    // 优先使用数据库里 jaudiotagger 解析出的精准数据（0 表示未知/有损）
+                    var dbBits = dbSong?.bitDepth ?: 0
+                    var dbSampleRate = dbSong?.samplingRate ?: 0
                     val dbGain = dbSong?.replayGain ?: 0f
 
                     // 提取听歌足迹数据
                     val playCount = dbSong?.playCount ?: 0
                     val lastPlayedMs = dbSong?.lastPlayed ?: 0L
 
-                    r.setDataSource(audioPath)
+                    val isDsd = DsdParser.isDsdPath(audioPath)
+                    val dsdHeader = if (isDsd) DsdParser.parseHeader(audioPath) else null
+                    val dsdTags = if (isDsd) DsdParser.readTags(audioPath) else null
 
-                    // 现场解析变动参数
-                    val br = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
-                    val albumStr = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_album)
-                    val genreStr = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_genre)
-                    val yearStr = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.trim()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_year)
-                    val durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-
+                    var br = 0L
+                    var albumStr = context.getString(R.string.unknown_album)
+                    var genreStr = context.getString(R.string.unknown_genre)
+                    var yearStr = context.getString(R.string.unknown_year)
+                    var durationMs = 0L
                     var ch = 2
                     var isAudioVivid = false
 
-                    // 检测声道和 Audio Vivid
-                    val extractor = android.media.MediaExtractor()
-                    try {
-                        extractor.setDataSource(audioPath)
-                        for (i in 0 until extractor.trackCount) {
-                            val fmt = extractor.getTrackFormat(i)
-                            val mime = fmt.getString(android.media.MediaFormat.KEY_MIME) ?: ""
-                            if (mime.startsWith("audio/")) {
-                                if (fmt.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) {
-                                    ch = fmt.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
+                    if (dsdHeader != null) {
+                        dbBits = 1
+                        dbSampleRate = dsdHeader.sampleRate
+                        ch = dsdHeader.channelCount
+                        br = dsdHeader.sampleRate.toLong() * dsdHeader.channelCount
+                        durationMs = dsdHeader.durationMs
+                        albumStr = dsdTags?.album?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_album)
+                    } else {
+                        r.setDataSource(audioPath)
+
+                        // 现场解析变动参数
+                        br = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
+                        albumStr = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_album)
+                        genreStr = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_genre)
+                        yearStr = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.trim()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_year)
+                        durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+
+                        // 检测声道、Audio Vivid 与采样率兜底
+                        val extractor = android.media.MediaExtractor()
+                        try {
+                            extractor.setDataSource(audioPath)
+                            for (i in 0 until extractor.trackCount) {
+                                val fmt = extractor.getTrackFormat(i)
+                                val mime = fmt.getString(android.media.MediaFormat.KEY_MIME) ?: ""
+                                if (mime.startsWith("audio/")) {
+                                    if (fmt.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) {
+                                        ch = fmt.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
+                                    }
+                                    if (dbSampleRate <= 0 && fmt.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) {
+                                        dbSampleRate = fmt.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+                                    }
+                                    if (mime.contains("av3a", true)) isAudioVivid = true
                                 }
-                                if (mime.contains("av3a", true)) isAudioVivid = true
                             }
+                        } catch (e: Exception) {
+                            android.util.Log.w("Player", "MediaExtractor parse failed: ${e.message}")
+                        } finally {
+                            extractor.release()
                         }
-                    } catch (e: Exception) {
-                        android.util.Log.w("Player", "MediaExtractor parse failed: ${e.message}")
-                    } finally {
-                        extractor.release()
                     }
 
                     // 2. 更新 Spec 状态
@@ -590,6 +620,8 @@ fun FullScreenPlayer(
 
                     // 安全提取文件后缀名 (比如 flac, wav, mp3)
                     val extName = if (isAudioVivid) "FLAC-AV3A" else file.extension.uppercase()
+                    val sampleRateLabel = if (dbSampleRate > 0) String.format(java.util.Locale.US, "%.1f kHz", dbSampleRate / 1000.0) else context.getString(R.string.unknown_value)
+                    val bitDepthLabel = if (dbBits > 0) "$dbBits bit" else context.getString(R.string.bit_depth_unknown)
 
                     // 4. 构造结构化与文本化详情数据
                     val channelLabel = if (spec!!.isSpatial) context.getString(R.string.detail_channels_spatial) else context.getString(R.string.detail_channels_stereo)
@@ -602,7 +634,7 @@ fun FullScreenPlayer(
                         durationMs = durationMs,
                         qualityLabel = spec?.level?.label ?: extName,
                         extName = extName,
-                        sampleRateKhz = String.format(java.util.Locale.US, "%.1f kHz", dbSampleRate / 1000.0),
+                        sampleRateKhz = sampleRateLabel,
                         bitDepth = dbBits,
                         channels = ch,
                         channelLabel = channelLabel,
@@ -627,8 +659,8 @@ fun FullScreenPlayer(
 
                 ${context.getString(R.string.detail_section_audio_specs)}
                 ${context.getString(R.string.detail_quality)}${context.getString(R.string.detail_separator)}${spec!!.level.label} ($extName)
-                ${context.getString(R.string.detail_sample_rate)}${context.getString(R.string.detail_separator)}${dbSampleRate / 1000.0} kHz
-                ${context.getString(R.string.detail_bit_depth)}${context.getString(R.string.detail_separator)}$dbBits bit
+                ${context.getString(R.string.detail_sample_rate)}${context.getString(R.string.detail_separator)}$sampleRateLabel
+                ${context.getString(R.string.detail_bit_depth)}${context.getString(R.string.detail_separator)}$bitDepthLabel
                 ${context.getString(R.string.detail_channels)}${context.getString(R.string.detail_separator)}$ch ($channelLabel)
                 ${context.getString(R.string.detail_bitrate)}${context.getString(R.string.detail_separator)}${br / 1000} kbps
                 ${context.getString(R.string.detail_gain)}${context.getString(R.string.detail_separator)}${if (dbGain != 0f) String.format("%.2f dB", dbGain) else context.getString(R.string.gain_not_detected)}
@@ -650,145 +682,386 @@ fun FullScreenPlayer(
             }
         }
 
-        // 封面（高清渐进加载 + 双击红心 + 左右滑切歌 + 单击回调），横竖屏共用同一份，不再各抄一遍
+        // 封面（支持随机播放真实队列相邻曲目 + 冻结滑入目标防跳曲 + 高清/缩略图并行预热 + 零渐变闪烁），横竖屏共用
         @Composable
         fun CoverArtView(imageModifier: Modifier, transitionLabel: String, onCoverTap: (() -> Unit)? = null, innerShared: Modifier = Modifier) {
+            val timeline = mediaController?.currentTimeline
+            val curIdx = mediaController?.currentMediaItemIndex ?: -1
+            val itemCount = mediaController?.mediaItemCount ?: 0
+            val coverCacheTick by CoverArtCache.cacheTick.collectAsState()
+
+            val prevIdx = remember(audioPath, curIdx, itemCount, shuffleMode, repeatMode, timeline) {
+                if (mediaController != null && curIdx >= 0 && itemCount > 0) {
+                    val navRepeat = if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else repeatMode
+                    val idx = mediaController.previousMediaItemIndex
+                    if (idx != androidx.media3.common.C.INDEX_UNSET) idx
+                    else if (timeline != null && !timeline.isEmpty) {
+                        timeline.getPreviousWindowIndex(curIdx.coerceIn(0, timeline.windowCount - 1), navRepeat, shuffleMode)
+                    } else -1
+                } else -1
+            }
+            val nextIdx = remember(audioPath, curIdx, itemCount, shuffleMode, repeatMode, timeline) {
+                if (mediaController != null && curIdx >= 0 && itemCount > 0) {
+                    val navRepeat = if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else repeatMode
+                    val idx = mediaController.nextMediaItemIndex
+                    if (idx != androidx.media3.common.C.INDEX_UNSET) idx
+                    else if (timeline != null && !timeline.isEmpty) {
+                        timeline.getNextWindowIndex(curIdx.coerceIn(0, timeline.windowCount - 1), navRepeat, shuffleMode)
+                    } else -1
+                } else -1
+            }
+            val nextNextIdx = remember(nextIdx, itemCount, shuffleMode, repeatMode, timeline) {
+                if (timeline != null && !timeline.isEmpty && nextIdx in 0 until timeline.windowCount) {
+                    val navRepeat = if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else repeatMode
+                    timeline.getNextWindowIndex(nextIdx, navRepeat, shuffleMode)
+                } else -1
+            }
+
+            val prevPath = remember(prevIdx, itemCount) {
+                if (prevIdx in 0 until itemCount) mediaController?.getMediaItemAt(prevIdx)?.mediaId else null
+            }
+            val nextPath = remember(nextIdx, itemCount) {
+                if (nextIdx in 0 until itemCount) mediaController?.getMediaItemAt(nextIdx)?.mediaId else null
+            }
+            val nextNextPath = remember(nextNextIdx, itemCount) {
+                if (nextNextIdx in 0 until itemCount) mediaController?.getMediaItemAt(nextNextIdx)?.mediaId else null
+            }
+
+            val hasNext = mediaController?.hasNextMediaItem() == true || nextPath != null
+            val hasPrev = mediaController?.hasPreviousMediaItem() == true || prevPath != null
+
+            // 并行预热当前曲及前后邻近曲目（含随机队列下下首）的缩略图+高清封面，滑动瞬间零等待
+            LaunchedEffect(audioPath, prevPath, nextPath, nextNextPath) {
+                if (audioPath.isNotEmpty()) launch { CoverArtCache.preloadLocal(context, audioPath) }
+                if (!nextPath.isNullOrEmpty()) launch { CoverArtCache.preloadLocal(context, nextPath) }
+                if (!prevPath.isNullOrEmpty()) launch { CoverArtCache.preloadLocal(context, prevPath) }
+                if (!nextNextPath.isNullOrEmpty()) launch { CoverArtCache.preloadLocal(context, nextNextPath) }
+            }
+
+            val swipeOffsetX = remember { Animatable(0f) }
+            var isSwipeAnimating by remember { mutableStateOf(false) }
+            var swipeHandoverPath by remember { mutableStateOf<String?>(null) }
+            var frozenOutgoingPath by remember { mutableStateOf<String?>(null) }
+            var frozenOutgoingBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+            var frozenIncomingPath by remember { mutableStateOf<String?>(null) }
+
+            LaunchedEffect(audioPath) {
+                if (!isSwipeAnimating) {
+                    swipeOffsetX.snapTo(0f)
+                    frozenIncomingPath = null
+                }
+                if (swipeHandoverPath != null) {
+                    // 等一帧让 AnimatedContent 完成无动画替换，再清空交接标记
+                    withFrameNanos {}
+                    swipeHandoverPath = null
+                }
+            }
+
             // 外层 Box：迷你播放器 ↔ 全屏 的共享元素；内层 Box：平板"无歌词 ↔ 有歌词"切换时封面的共享元素。
-            // 共享元素挂在外面的容器上，而不是图片本身——图片在低清 / 高清之间会做淡入淡出，会短暂出现两个同 key 的节点。
             Box(modifier = coverSharedModifier) {
-            Box(modifier = innerShared) {
-            AnimatedContent(
-                                // 修复：将 targetState 升级为携带 nonce 的复合 Key
-                                targetState = "$audioPath?nonce=$coverRefreshNonce",
-                                transitionSpec = {
-                                    val samePath = initialState.substringBefore("?nonce=") == targetState.substringBefore("?nonce=")
-                                    if (samePath) {
-                                        // 同一首歌只是刷新封面（换封面 / 重新抓取）：原地淡入淡出
-                                        fadeIn(tween(320)) togetherWith fadeOut(tween(320))
-                                    } else {
-                                        // 切歌：新封面沿切歌方向滑入，旧封面同向滑出（淡入淡出只是辅助）。
-                                        // 不再做缩放：大图缩放 + 阴影重算正是之前"一卡一卡"的主要来源之一。
-                                        val dir = coverSlideDir
-                                        val ease = androidx.compose.animation.core.FastOutSlowInEasing
-                                        (slideInHorizontally(tween(360, easing = ease)) { (it * 0.65f).toInt() * dir } + fadeIn(tween(280))) togetherWith
-                                            (slideOutHorizontally(tween(360, easing = ease)) { -(it * 0.65f).toInt() * dir } + fadeOut(tween(220)))
-                                    }
-                                },
-                                label = transitionLabel
-                            ) { targetKey ->
-                                // 拆解出真实的音频路径
-                                val path = targetKey.substringBefore("?nonce=")
-                                val lowResPlaceholder = remember(path) { AudioCache.getFromMemory(path)?.bitmap }
+                BoxWithConstraints(
+                    modifier = innerShared,
+                    contentAlignment = Alignment.Center
+                ) {
+                    val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(360f)
+                    val dragFraction = (swipeOffsetX.value / containerWidthPx).coerceIn(-1f, 1f)
 
-
-                                // 修复：直接挂载复合 targetKey，一旦点击刷新，高清图槽位立即清空重载
-                                var highResBitmap by remember(targetKey) { mutableStateOf<ImageBitmap?>(null) }
-
-                                LaunchedEffect(targetKey) {
-                                    val forceNet = coverForceNetwork
-                                    coverForceNetwork = false
-                                    highResBitmap = withContext(Dispatchers.IO) {
-                                        val dbSong = AppDatabase.getDatabase(context).songDao().getSongByPath(path)
-                                        CoverArtCache.loadCover(
-                                            context = context,
-                                            path = path,
-                                            title = dbSong?.title ?: title,
-                                            artist = dbSong?.artist ?: artist,
-                                            forceNetwork = forceNet,
-                                            updateGlobalTheme = path == PlayerStateHolder.currentPath
-                                        )
-                                    }
+                    // 邻近封面：一旦松手提交，必须锁定 frozenIncomingPath，防止期间 audioPath 切换后跳成"下下首"
+                    val adjPath = if (isSwipeAnimating) {
+                        frozenIncomingPath
+                    } else when {
+                        swipeOffsetX.value < -2f -> nextPath ?: swipeHandoverPath
+                        swipeOffsetX.value > 2f -> prevPath ?: swipeHandoverPath
+                        else -> null
+                    }
+                    if (adjPath != null) {
+                        var adjBitmap by remember(adjPath, coverCacheTick) {
+                            mutableStateOf(
+                                CoverArtCache.getHiResFromMemory(adjPath)
+                                    ?: AudioCache.getFromMemory(adjPath)?.bitmap
+                            )
+                        }
+                        var adjChecked by remember(adjPath, coverCacheTick) {
+                            mutableStateOf(adjBitmap != null)
+                        }
+                        LaunchedEffect(adjPath) {
+                            if (adjBitmap == null) {
+                                val quick = CoverArtCache.loadFastPreview(context, adjPath)
+                                if (quick != null) {
+                                    adjBitmap = quick
+                                    adjChecked = true
+                                } else {
+                                    CoverArtCache.preloadLocal(context, adjPath)
+                                    adjBitmap = CoverArtCache.getHiResFromMemory(adjPath)
+                                        ?: AudioCache.getFromMemory(adjPath)?.bitmap
+                                    adjChecked = true
                                 }
-
-                                // （这里以前还有一份一模一样的 LaunchedEffect，每次换歌会把封面加载 + 取色做两遍，
-                                // 而且第二份会用"非强制"结果覆盖掉"强制联网刷新"的结果——已删除。）
-
-                                // 核心手势：双击红心
-                                val doubleTapGesture = Modifier.pointerInput(path) {
-                                    detectTapGestures(
-                                        onTap = { onCoverTap?.invoke() },
-                                        onDoubleTap = {
-                                            if (!isFavorite) {
-                                                haptics.confirm()
-                                                onFavoriteClick()
-                                                Toast.makeText(
-                                                    context,
-                                                    context.getString(R.string.added_to_favorites),
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        }
+                            }
+                        }
+                        val absP = kotlin.math.abs(dragFraction)
+                        val adjScale = 0.88f + 0.12f * absP
+                        val adjAlpha = (0.35f + 0.65f * absP).coerceIn(0f, 1f)
+                        val adjTx = if (swipeOffsetX.value < 0f) {
+                            containerWidthPx * 0.90f + swipeOffsetX.value * 0.90f
+                        } else {
+                            -containerWidthPx * 0.90f + swipeOffsetX.value * 0.90f
+                        }
+                        Box(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    translationX = adjTx
+                                    scaleX = adjScale
+                                    scaleY = adjScale
+                                    alpha = adjAlpha
+                                }
+                                .then(imageModifier)
+                        ) {
+                            when {
+                                adjBitmap != null -> {
+                                    Image(
+                                        bitmap = adjBitmap!!,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
+                                adjChecked -> {
+                                    AdvancedFluidCover(
+                                        seedString = adjPath,
+                                        customColors = remember(adjPath) { generateElegantColors(adjPath) },
+                                        iconSize = 64.dp,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                else -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                                // 核心手势：左右滑动切歌
-                                var dragOffset by remember { mutableFloatStateOf(0f) }
-                                val swipeGestureModifier = if (path == audioPath) {
-                                    Modifier
-                                        .graphicsLayer { translationX = dragOffset }
-                                        .pointerInput(Unit) {
-                                            detectHorizontalDragGestures(
-                                                onDragEnd = {
-                                                    if (dragOffset > 150 || dragOffset < -150) {
-                                                        // 保持当前位移不复位：旧封面从手指放开的位置继续往外滑，不会先弹回中间再滑走
-                                                        val toPrev = dragOffset > 0
-                                                        coverSlideDir = if (toPrev) -1 else 1
-                                                        if (toPrev) mediaController?.seekToPrevious() else mediaController?.seekToNext()
-                                                        val startPath = path
-                                                        scope.launch {
-                                                            // 若没有真的换歌（比如"上一首"只是回到本曲开头），平滑弹回原位
-                                                            delay(500)
-                                                            if (PlayerStateHolder.currentPath == startPath) {
-                                                                androidx.compose.animation.core.animate(dragOffset, 0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> dragOffset = v }
-                                                            }
-                                                        }
-                                                    } else {
-                                                        scope.launch {
-                                                            androidx.compose.animation.core.animate(dragOffset, 0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> dragOffset = v }
-                                                        }
-                                                    }
-                                                },
-                                                onHorizontalDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    dragOffset = (dragOffset + dragAmount).coerceIn(
-                                                        -300f,
-                                                        300f
-                                                    )
+                    // 整张封面卡片一起跟手飞出；松手瞬间锁定进出双方路径并与 ExoPlayer 切歌并行推进
+                    val swipeGestureModifier = Modifier
+                        .graphicsLayer {
+                            translationX = swipeOffsetX.value
+                            val s = 1f - kotlin.math.abs(dragFraction) * 0.05f
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .pointerInput(audioPath, prevPath, nextPath, hasNext, hasPrev, containerWidthPx) {
+                            val tracker = VelocityTracker()
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    tracker.resetTracking()
+                                    scope.launch { swipeOffsetX.stop() }
+                                },
+                                onDragCancel = {
+                                    isSwipeAnimating = false
+                                    frozenOutgoingPath = null
+                                    frozenOutgoingBitmap = null
+                                    frozenIncomingPath = null
+                                    scope.launch {
+                                        swipeOffsetX.animateTo(0f, com.auralis.app.ui.theme.AuralisMotion.bouncy)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val vx = tracker.calculateVelocity().x
+                                    val cur = swipeOffsetX.value
+                                    val distThreshold = containerWidthPx * 0.24f
+                                    val goNext = (cur < -distThreshold || vx < -850f) && hasNext
+                                    val goPrev = (cur > distThreshold || vx > 850f) && hasPrev
+                                    when {
+                                        goNext || goPrev -> {
+                                            haptics.tap()
+                                            val isNext = goNext
+                                            val expectedPath = if (isNext) nextPath else prevPath
+                                            coverSlideDir = if (isNext) 1 else -1
+                                            swipeHandoverPath = expectedPath
+                                            frozenIncomingPath = expectedPath
+                                            frozenOutgoingPath = audioPath
+                                            frozenOutgoingBitmap = CoverArtCache.getHiResFromMemory(audioPath)
+                                                ?: AudioCache.getFromMemory(audioPath)?.bitmap
+                                            isSwipeAnimating = true
+                                            val startPath = audioPath
+                                            // 立即通知 ExoPlayer 切歌，与封面飞出并行加载，彻底消除"切过来后再二次动画"
+                                            if (isNext) mediaController?.seekToNextMediaItem()
+                                            else mediaController?.seekToPreviousMediaItem()
+                                            scope.launch {
+                                                swipeOffsetX.animateTo(
+                                                    targetValue = if (isNext) -containerWidthPx else containerWidthPx,
+                                                    initialVelocity = vx,
+                                                    animationSpec = spring(dampingRatio = 0.92f, stiffness = 460f)
+                                                )
+                                                val deadline = System.currentTimeMillis() + 1500L
+                                                while (PlayerStateHolder.currentPath == startPath && System.currentTimeMillis() < deadline) {
+                                                    delay(16)
                                                 }
-                                            )
+                                                isSwipeAnimating = false
+                                                frozenOutgoingPath = null
+                                                frozenOutgoingBitmap = null
+                                                frozenIncomingPath = null
+                                                swipeOffsetX.snapTo(0f)
+                                                if (PlayerStateHolder.currentPath == startPath) {
+                                                    swipeHandoverPath = null
+                                                }
+                                            }
                                         }
-                                } else Modifier
+                                        else -> {
+                                            scope.launch {
+                                                swipeOffsetX.animateTo(
+                                                    targetValue = 0f,
+                                                    initialVelocity = vx,
+                                                    animationSpec = com.auralis.app.ui.theme.AuralisMotion.bouncy
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    tracker.addPointerInputChange(change)
+                                    val nextVal = swipeOffsetX.value + dragAmount
+                                    // 首尾没有相邻曲目时施加橡皮筋阻尼，而不是直接顶死
+                                    val damped = when {
+                                        nextVal < 0f && !hasNext -> nextVal * 0.25f
+                                        nextVal > 0f && !hasPrev -> nextVal * 0.25f
+                                        else -> nextVal
+                                    }.coerceIn(-containerWidthPx, containerWidthPx)
+                                    scope.launch { swipeOffsetX.snapTo(damped) }
+                                }
+                            )
+                        }
 
-                                val displayBitmap = highResBitmap ?: lowResPlaceholder
-                                if (displayBitmap != null) {
+                    Box(modifier = swipeGestureModifier) {
+                        if (isSwipeAnimating && frozenOutgoingPath != null) {
+                            // 滑出动画完成前，前景卡片保持展示旧曲封面稳步离场；后台 audioPath 就绪时直接静默切换
+                            val outBmp = frozenOutgoingBitmap
+                            if (outBmp != null) {
+                                Image(
+                                    bitmap = outBmp,
+                                    contentDescription = "Cover",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = imageModifier
+                                )
+                            } else {
+                                AdvancedFluidCover(
+                                    seedString = frozenOutgoingPath!!,
+                                    customColors = remember(frozenOutgoingPath) { generateElegantColors(frozenOutgoingPath!!) },
+                                    iconSize = 64.dp,
+                                    modifier = imageModifier
+                                )
+                            }
+                        } else AnimatedContent(
+                            targetState = "$audioPath?nonce=$coverRefreshNonce",
+                            transitionSpec = {
+                                val oldPath = initialState.substringBefore("?nonce=")
+                                val newPath = targetState.substringBefore("?nonce=")
+                                val samePath = oldPath == newPath
+                                if (samePath) {
+                                    fadeIn(tween(280)) togetherWith fadeOut(tween(280))
+                                } else if (swipeHandoverPath == newPath) {
+                                    // 手动跟手滑切已将新封面送到正中并预热高清缓存，0ms 无缝接管，绝不二次切图/滑动
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    val dir = coverSlideDir
+                                    val ease = androidx.compose.animation.core.FastOutSlowInEasing
+                                    (slideInHorizontally(tween(340, easing = ease)) { (it * 0.65f).toInt() * dir } + fadeIn(tween(260))) togetherWith
+                                        (slideOutHorizontally(tween(340, easing = ease)) { -(it * 0.65f).toInt() * dir } + fadeOut(tween(200)))
+                                }
+                            },
+                            label = transitionLabel
+                        ) { targetKey ->
+                            val path = targetKey.substringBefore("?nonce=")
+                            val instantCached = remember(path, coverCacheTick) {
+                                CoverArtCache.getHiResFromMemory(path) ?: AudioCache.getFromMemory(path)?.bitmap
+                            }
+                            var highResBitmap by remember(targetKey) { mutableStateOf<ImageBitmap?>(instantCached) }
+                            var hasCheckedCover by remember(targetKey) { mutableStateOf(instantCached != null) }
+
+                            LaunchedEffect(targetKey) {
+                                val forceNet = coverForceNetwork
+                                coverForceNetwork = false
+                                if (!forceNet && highResBitmap == null) {
+                                    // 先 <2ms 读磁盘缩略图，杜绝渐变占位图闪现再切真封面的割裂感
+                                    CoverArtCache.loadFastPreview(context, path)?.let { fast ->
+                                        highResBitmap = fast
+                                        hasCheckedCover = true
+                                    }
+                                }
+                                val loaded = withContext(Dispatchers.IO) {
+                                    val dbSong = AppDatabase.getDatabase(context).songDao().getSongByPath(path)
+                                    CoverArtCache.loadCover(
+                                        context = context,
+                                        path = path,
+                                        title = dbSong?.title ?: title,
+                                        artist = dbSong?.artist ?: artist,
+                                        forceNetwork = forceNet,
+                                        updateGlobalTheme = path == PlayerStateHolder.currentPath
+                                    )
+                                }
+                                if (loaded != null) highResBitmap = loaded
+                                hasCheckedCover = true
+                            }
+
+                            val doubleTapGesture = Modifier.pointerInput(path) {
+                                detectTapGestures(
+                                    onTap = { onCoverTap?.invoke() },
+                                    onDoubleTap = {
+                                        if (!isFavorite) {
+                                            haptics.confirm()
+                                            onFavoriteClick()
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.added_to_favorites),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                )
+                            }
+
+                            val displayBitmap = highResBitmap ?: instantCached
+                            when {
+                                displayBitmap != null -> {
                                     Image(
                                         bitmap = displayBitmap,
                                         contentDescription = "Cover",
                                         contentScale = ContentScale.Crop,
-                                        modifier = imageModifier
-                                            .then(doubleTapGesture)
-                                            .then(swipeGestureModifier)
+                                        modifier = imageModifier.then(doubleTapGesture)
                                     )
-                                } else {
+                                }
+                                hasCheckedCover -> {
                                     AdvancedFluidCover(
-                                        seedString = audioPath,
-                                        customColors = fallbackColors,
+                                        seedString = path,
+                                        customColors = remember(path) { generateElegantColors(path) },
                                         iconSize = 64.dp,
+                                        modifier = imageModifier.then(doubleTapGesture)
+                                    )
+                                }
+                                else -> {
+                                    // 极短解码窗口内保持中性微透底板，仅在确认无封面时才展现兜底渐变
+                                    Box(
                                         modifier = imageModifier
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
                                             .then(doubleTapGesture)
-                                            .then(swipeGestureModifier)
                                     )
                                 }
                             }
+                        }
                     }
+                }
             }
         }
 
-        val tabletSidePanel = remember { prefs.getString("tablet_side_panel", "minimal") ?: "minimal" }
-        val rhythmBarEnabled = remember { prefs.getBoolean("rhythm_bar_enabled", true) }
-        val progressStyle = remember { prefs.getString("progress_style", "classic") ?: "classic" }
+        val tabletSidePanel = rememberPrefString(prefs, "tablet_side_panel", "minimal")
+        val rhythmBarEnabled = rememberPrefBoolean(prefs, "rhythm_bar_enabled", true)
+        val progressStyle = rememberPrefString(prefs, "progress_style", "classic")
 
-        // 播放队列（不再是弹窗）：可内嵌到歌词区 / 封面区 / 平板侧栏，支持滚动、长按拖动排序、点击跳转
+        // 播放队列（不再是弹窗）：可内嵌到歌词区 / 封面区 / 平板侧栏，支持滚动、长按拖动排序、点击跳转、一键定位与移出队列
         @Composable
         fun QueueContent(
             modifier: Modifier = Modifier,
@@ -804,7 +1077,10 @@ fun FullScreenPlayer(
                 Column(modifier = modifier.fillMaxWidth()) {
                     if (showHeader) PlaylistQueueHeader(
                         songCount = mediaController?.mediaItemCount ?: 0,
-                        onDismiss = onClose
+                        onDismiss = onClose,
+                        onLocateCurrent = if (currentIndex >= 0) {
+                            { scope.launch { playlistState.animateScrollToItem(maxOf(0, currentIndex - 2)) } }
+                        } else null
                     )
                     val count = mediaController?.mediaItemCount ?: 0
                     val currentList = remember(mediaController?.mediaItemCount) {
@@ -821,11 +1097,7 @@ fun FullScreenPlayer(
                     ) {
                         itemsIndexed(
                             items = currentList,
-                            key = { index, item ->
-                                "${
-                                    item?.mediaId ?: java.util.UUID.randomUUID().toString()
-                                }_$index"
-                            }
+                            key = { index, item -> "${item?.mediaId ?: "item"}_$index" }
                         ) { index, item ->
                             val isCurrentPlaying = playingMediaId == item?.mediaId;
                             val isBeingDragged = draggedItemIndex == index;
@@ -833,7 +1105,7 @@ fun FullScreenPlayer(
                             val hoveredIndex = draggedItemIndex?.let {
                                 (it + (dragOffsetY / itemHeightPx).roundToInt()).coerceIn(
                                     0,
-                                    count - 1
+                                    (currentList.size - 1).coerceAtLeast(0)
                                 )
                             }
                             val targetTranslationY =
@@ -864,11 +1136,11 @@ fun FullScreenPlayer(
                                             onDragEnd = {
                                                 val from = draggedItemIndex;
                                                 val offset = dragOffsetY; draggedItemIndex =
-                                                null; dragOffsetY = 0f; if (from != null) {
+                                                null; dragOffsetY = 0f; if (from != null && currentList.isNotEmpty()) {
                                                 val to =
                                                     (from + (offset / itemHeightPx).roundToInt()).coerceIn(
                                                         0,
-                                                        count - 1
+                                                        currentList.size - 1
                                                     ); if (from != to) {
                                                     val movedItem =
                                                         currentList.removeAt(from); currentList.add(
@@ -884,7 +1156,7 @@ fun FullScreenPlayer(
                                             onDrag = { change, dragAmount -> change.consume(); dragOffsetY += dragAmount.y })
                                     }.clickable {
                                         val realIdx =
-                                            (0 until count).find { mediaController?.getMediaItemAt(it)?.mediaId == item?.mediaId }; if (realIdx != null) {
+                                            (0 until (mediaController?.mediaItemCount ?: 0)).find { mediaController?.getMediaItemAt(it)?.mediaId == item?.mediaId }; if (realIdx != null) {
                                         mediaController?.seekTo(realIdx, 0L); mediaController?.play()
                                     }; onPick()
                                     },
@@ -897,11 +1169,31 @@ fun FullScreenPlayer(
                                     isPlaying = isCurrentPlaying,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (!isCurrentPlaying && currentList.size > 1) {
+                                    IconButton(
+                                        onClick = {
+                                            val realCount = mediaController?.mediaItemCount ?: 0
+                                            val realIdx = (0 until realCount).find { mediaController?.getMediaItemAt(it)?.mediaId == item?.mediaId }
+                                            if (realIdx != null) {
+                                                mediaController?.removeMediaItem(realIdx)
+                                                if (index in currentList.indices) currentList.removeAt(index)
+                                            }
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            stringResource(R.string.action_remove_from_queue),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(0.45f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                                 Icon(
                                     Icons.Filled.DragHandle,
                                     stringResource(R.string.action_drag_to_reorder),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(0.4f),
-                                    modifier = Modifier.padding(start = 4.dp)
+                                    modifier = Modifier.padding(start = 2.dp, end = 4.dp)
                                 )
                             }
                         }
@@ -918,24 +1210,36 @@ fun FullScreenPlayer(
                 else -> "A-B ✓"
             }
                 val isBitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
+                val isOffloadActive by PlaybackService.offloadState.collectAsState()
+                val speedLocked = isBitPerfectActive || isOffloadActive
 
                 Box(
                     modifier = Modifier.graphicsLayer {
-                        // 如果开启了独占，让倍速控制栏略微变淡置灰，视觉上提示不可用
-                        alpha = if (isBitPerfectActive) 0.5f else 1.0f
+                        // 如果开启了独占或硬件卸载，让倍速控制栏略微变淡置灰，视觉上提示不可用
+                        alpha = if (speedLocked) 0.5f else 1.0f
                     }
                 ) {
                     SpeedControlChip(
-                        // 当独占开启时，UI 强制回显 1.0x
-                        playbackSpeed = if (isBitPerfectActive) 1.0f else playbackSpeed,
+                        // 当独占或卸载开启时，UI 强制回显 1.0x
+                        playbackSpeed = if (speedLocked) 1.0f else playbackSpeed,
                         onSpeedSelected = { speed ->
                             if (isBitPerfectActive) {
-                                // 像 EQ 按钮一样弹出 Toast 警告 
                                 Toast.makeText(context, context.getString(R.string.bitperfect_speed_locked), Toast.LENGTH_SHORT).show()
+                            } else if (isOffloadActive) {
+                                Toast.makeText(context, context.getString(R.string.offload_speed_locked), Toast.LENGTH_SHORT).show()
                             } else {
                                 playbackSpeed = speed
                                 prefs.edit().putFloat("playback_speed", speed).apply()
                                 mediaController?.playbackParameters = PlaybackParameters(speed, speed)
+                            }
+                        },
+                        onOpenSheet = {
+                            if (isBitPerfectActive) {
+                                Toast.makeText(context, context.getString(R.string.bitperfect_speed_locked), Toast.LENGTH_SHORT).show()
+                            } else if (isOffloadActive) {
+                                Toast.makeText(context, context.getString(R.string.offload_speed_locked), Toast.LENGTH_SHORT).show()
+                            } else {
+                                showSpeedSheet = true
                             }
                         }
                     )
@@ -974,7 +1278,6 @@ fun FullScreenPlayer(
                             if (liveDevices.isEmpty()) {
                                 Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                             } else {
-                                moreToolsExpanded = false
                                 showShareToNearbySheet = true
                             }
                         }
@@ -989,7 +1292,6 @@ fun FullScreenPlayer(
                         if (joinedRoomHost != null) {
                             RoomManager.leave()
                         } else {
-                            moreToolsExpanded = false
                             showListenTogetherPicker = true
                         }
                     },
@@ -1004,7 +1306,9 @@ fun FullScreenPlayer(
                 PlayerToolChip(
                     label = stringResource(R.string.action_timer),
                     selected = sleepTimerSeconds > 0,
-                    onClick = { moreToolsExpanded = false; onSleepTimerClick() },
+                    onClick = {
+                        if (onSetSleepTimer != null) showSleepTimerSheet = true else onSleepTimerClick()
+                    },
                     icon = {
                         Icon(
                             Icons.Filled.NightsStay,
@@ -1134,10 +1438,23 @@ fun FullScreenPlayer(
         fun ProgressPart(isLandscapeLayout: Boolean, compact: Boolean = false) {
             val actualProgress =
                 if (duration > 0) currentPosition.toFloat() / duration.toFloat() else 0f
-            val startDrag = { isDraggingSlider = true }
-            val changeDrag = { v: Float -> sliderProgress = v }
+            val accentColor = accentColorAnim.value
+            val startDrag = {
+                if (!isDraggingSlider) {
+                    dragStartProgress = actualProgress
+                    sliderProgress = actualProgress
+                    scrubState.dragDeltaProgress = 0f
+                }
+                isDraggingSlider = true
+                scrubState.isDragging = true
+            }
+            val changeDrag = { v: Float ->
+                sliderProgress = v
+                scrubState.dragDeltaProgress = v - dragStartProgress
+            }
             val endDrag = {
                 isDraggingSlider = false
+                scrubState.isDragging = false
                 mediaController?.seekTo((sliderProgress * duration).toLong())
                 currentPosition = (sliderProgress * duration).toLong()
                 isLyricsPausedForInteraction = false
@@ -1147,7 +1464,7 @@ fun FullScreenPlayer(
                     // 经典进度条 + 律动柱：柱子压在真正的 Slider 轨道上沿（无缝隙）
                     RhythmClassicSlider(
                         isPlaying = isPlaying,
-                        accentColor = animatedDominantColor,
+                        accentColor = accentColor,
                         progress = actualProgress,
                         isDragging = isDraggingSlider,
                         dragProgress = sliderProgress,
@@ -1161,7 +1478,7 @@ fun FullScreenPlayer(
                     // 细线进度条 + 律动柱
                     RhythmProgressBar(
                         isPlaying = isPlaying,
-                        accentColor = animatedDominantColor.ensureReadableOnDark(),
+                        accentColor = accentColor.ensureReadableOnDark(),
                         progress = actualProgress,
                         isDragging = isDraggingSlider,
                         dragProgress = sliderProgress,
@@ -1178,7 +1495,7 @@ fun FullScreenPlayer(
                         isDragging = isDraggingSlider,
                         dragProgress = sliderProgress,
                         durationMs = duration,
-                        accentColor = animatedDominantColor.ensureReadableOnDark(),
+                        accentColor = accentColor.ensureReadableOnDark(),
                         onDragStart = startDrag,
                         onDragChange = changeDrag,
                         onDragEnd = endDrag
@@ -1189,7 +1506,7 @@ fun FullScreenPlayer(
                         isDragging = isDraggingSlider,
                         dragProgress = sliderProgress,
                         durationMs = duration,
-                        accentColor = animatedDominantColor,
+                        accentColor = accentColor,
                         onDragStart = startDrag,
                         onDragChange = changeDrag,
                         onDragEnd = endDrag
@@ -1237,7 +1554,8 @@ fun FullScreenPlayer(
                         else -> stringResource(R.string.play_mode_sequence)
                     },
                     size = sideSize,
-                    tint = if (modeActive) cc.selectedContent else cc.content.copy(alpha = 0.75f),
+                    tint = if (modeActive) cc.activeTint else cc.content.copy(alpha = 0.75f),
+                    active = modeActive,
                     onClick = {
                         haptics.toggle()
                         if (shuffleMode) {
@@ -1298,7 +1616,8 @@ fun FullScreenPlayer(
                     icon = Icons.Rounded.QueueMusic,
                     description = stringResource(R.string.playback_queue_title),
                     size = sideSize,
-                    tint = if (queueOpen) cc.selectedContent else cc.content.copy(alpha = 0.75f),
+                    tint = if (queueOpen) cc.activeTint else cc.content.copy(alpha = 0.75f),
+                    active = queueOpen,
                     onClick = { queueOpen = !queueOpen }
                 )
             }
@@ -1420,13 +1739,18 @@ fun FullScreenPlayer(
 
         @Composable
         fun QueueCard(modifier: Modifier = Modifier, showHeader: Boolean = true) {
+            val glass = rememberGlassSurfaceStyle()
             Surface(
                 modifier = modifier,
                 shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                color = glass.fill,
+                border = BorderStroke(1.dp, glass.border)
             ) {
                 QueueContent(
-                    modifier = Modifier.fillMaxSize().padding(top = if (showHeader) 4.dp else 0.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(listOf(glass.highlight, Color.Transparent), endY = 180f))
+                        .padding(top = if (showHeader) 4.dp else 0.dp),
                     showHeader = showHeader,
                     onPick = { queueOpen = false },
                     onClose = { queueOpen = false }
@@ -1443,29 +1767,73 @@ fun FullScreenPlayer(
         }
 
 
-        val bgModePref = remember {
-            BackgroundMode.entries.firstOrNull {
-                it.name == prefs.getString("bg_mode", BackgroundMode.BREATHING.name)
-            } ?: BackgroundMode.BREATHING
-        }
+        val bgModePrefName = rememberPrefString(prefs, "bg_mode", BackgroundMode.BREATHING.name)
+        val bgModePref = BackgroundMode.entries.firstOrNull { it.name == bgModePrefName } ?: BackgroundMode.BREATHING
 
         // 垫一层和背景同色的底：ReactiveBackground 只画在"去掉状态栏 / 导航栏"之后的区域里，
         // 上下两条系统栏区域露出的是窗口的纯黑底，看起来像是上下多出来一块空白
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
 
-        // 控件风格 / 封面款式 / "背景是否是饱和深色大色块" 通过 CompositionLocal 传给下面所有控件
+        val hasInlineCard = showTutorial || showLyricSettings || showQualitySheet ||
+            showSpeedSheet || showSleepTimerSheet || showListenTogetherPicker || showShareToNearbySheet
+        val anyInlineOverlayOpen = hasInlineCard || showEqDialog || showInfoDialog ||
+            showDeleteLyricsConfirm || showLyricsSelectorDialog || showCoverSelectorDialog
+        androidx.activity.compose.BackHandler(enabled = hasInlineCard) {
+            when {
+                showTutorial -> { showTutorial = false; prefs.edit().putBoolean("player_tutorial_seen_v1", true).apply() }
+                showSpeedSheet -> showSpeedSheet = false
+                showSleepTimerSheet -> showSleepTimerSheet = false
+                showListenTogetherPicker -> showListenTogetherPicker = false
+                showShareToNearbySheet -> showShareToNearbySheet = false
+                showLyricSettings -> showLyricSettings = false
+                showQualitySheet -> showQualitySheet = false
+            }
+        }
+        val overlayBlurRadius by animateFloatAsState(
+            targetValue = if (anyInlineOverlayOpen) 26f else 0f,
+            animationSpec = tween(260, easing = FastOutSlowInEasing),
+            label = "overlayBlur"
+        )
+        val overlayBackdropScale by animateFloatAsState(
+            targetValue = if (anyInlineOverlayOpen) 0.975f else 1f,
+            animationSpec = com.auralis.app.ui.theme.AuralisMotion.gentle,
+            label = "overlayScale"
+        )
+        val dismissOffsetY = remember { Animatable(0f) }
+
+        // 控件风格 / 封面款式 / 黑胶搓盘进度 / "背景是否是饱和深色大色块" 通过 CompositionLocal 传给下面所有控件
         val lightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
         val vividBg = bgModePref == BackgroundMode.AURORA && !lightTheme
-        val controlStylePref = remember { controlStyleFromKey(prefs.getString("control_style", "glass")) }
-        val coverStylePref = remember { coverStyleFromKey(prefs.getString("cover_style", "card")) }
+        val controlStylePref = controlStyleFromKey(rememberPrefString(prefs, "control_style", "glass"))
+        val coverStylePref = coverStyleFromKey(rememberPrefString(prefs, "cover_style", "card"))
         CompositionLocalProvider(
             LocalControlStyle provides controlStylePref,
             LocalCoverStyle provides coverStylePref,
             LocalCoverPlaying provides isPlaying,
+            LocalCoverScrubState provides scrubState,
             LocalVividBackground provides vividBg
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = dismissOffsetY.value
+                        scaleX = overlayBackdropScale
+                        scaleY = overlayBackdropScale
+                        val dragCorner = (dismissOffsetY.value / 14f).coerceIn(0f, 28f).dp.toPx()
+                        if (dragCorner > 0.5f) {
+                            shape = RoundedCornerShape(dragCorner)
+                            clip = true
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && overlayBlurRadius > 0.5f) {
+                            renderEffect = android.graphics.RenderEffect.createBlurEffect(
+                                overlayBlurRadius, overlayBlurRadius, android.graphics.Shader.TileMode.CLAMP
+                            ).asComposeRenderEffect()
+                        }
+                    }
+            ) {
                 ReactiveBackground(
-            dominantColor  = animatedDominantColor,
+            dominantColor  = targetDominantColor,
             palette        = albumPalette,
             mode           = bgModePref,
             isPlaying      = isPlaying,
@@ -1638,20 +2006,33 @@ fun FullScreenPlayer(
             }
 
             if (isLandscape) {
-                // ── 横屏布局 (恢复平板优美排版 + 兼容手机高度) ──
+                val fsLyricsActive = isFullscreenLyrics && lrcLines.isNotEmpty()
+                // ── 横屏布局 (恢复平板优美排版 + 兼容手机高度 + 全屏歌词平滑过渡) ──
                 Column(
                     modifier = Modifier.fillMaxSize()
                         .padding(start = 48.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().height(52.dp).pointerInput(Unit) {
-                            // 在顶栏上向下滑动关闭全屏：封面会通过共享元素飞回迷你播放器
-                            var total = 0f
+                        modifier = Modifier.fillMaxWidth().height(52.dp).pointerInput(isFullscreenLyrics) {
                             detectVerticalDragGestures(
-                                onDragStart = { total = 0f },
-                                onDragCancel = { total = 0f },
-                                onDragEnd = { if (total > 100f) { if (isFullscreenLyrics) isFullscreenLyrics = false else onBackClick() } }
-                            ) { _, dy -> total += dy }
+                                onDragCancel = { scope.launch { dismissOffsetY.animateTo(0f, com.auralis.app.ui.theme.AuralisMotion.bouncy) } },
+                                onDragEnd = {
+                                    if (dismissOffsetY.value > 150f) {
+                                        if (isFullscreenLyrics) {
+                                            isFullscreenLyrics = false
+                                            scope.launch { dismissOffsetY.animateTo(0f, com.auralis.app.ui.theme.AuralisMotion.snappy) }
+                                        } else {
+                                            onBackClick()
+                                        }
+                                    } else {
+                                        scope.launch { dismissOffsetY.animateTo(0f, com.auralis.app.ui.theme.AuralisMotion.bouncy) }
+                                    }
+                                }
+                            ) { change, dy ->
+                                change.consume()
+                                val next = (dismissOffsetY.value + dy).coerceAtLeast(0f)
+                                scope.launch { dismissOffsetY.snapTo(next) }
+                            }
                         },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -1665,7 +2046,12 @@ fun FullScreenPlayer(
                                 modifier = Modifier.size(32.dp)
                             )
                         }
-                        CollapsibleToolsHost(expanded = toolsExpanded, onToggle = { toolsExpanded = !toolsExpanded }) {
+                        CollapsibleToolsHost(
+                            expanded = toolsExpanded,
+                            onToggle = { toolsExpanded = !toolsExpanded },
+                            onInteraction = { toolsInteractionTick++ },
+                            onHoldingChange = { toolsHolding = it }
+                        ) {
                             // 歌词相关的所有操作（字号、时间偏移、译文 / 逐字开关、搜索、导入、删除）合并成一个"歌词设置"入口
                             if (lrcLines.isEmpty()) {
                                 TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }) {
@@ -1698,88 +2084,133 @@ fun FullScreenPlayer(
                         }
                     }
 
-                    if (isFullscreenLyrics && lrcLines.isNotEmpty()) {
-                        // 外层 Column 左边留了 48dp 给音量条、右边只有 24dp，歌词区的中心因此比屏幕中心偏右 12dp；
-                        // 这里把右边补齐到 48dp，让歌词真正居中。
-                        Box(
-                            modifier = Modifier.weight(1f).fillMaxWidth().padding(end = 24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize().verticalFadeEdges().onSizeChanged { lyricsViewportPx = it.height }.clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { onLyricsTap() },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                contentPadding = PaddingValues(vertical = lyricsVerticalPadding)
-                            ) {
-                                itemsIndexed(lrcLines) { index, line ->
-                                    LyricLineItem(
-                                        text = line.text,
-                                        timeMs = line.timeMs,
-                                        words = if (showWords) line.words else null,
-                            translation = if (showTranslation) line.translation else null,
-                                        positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
-                                        isCurrent = lrcLines.getOrNull(index)?.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L,
-                                        isPausedForInteraction = isLyricsPausedForInteraction,
-                                        fontSizeSp = lyricsEffectiveFont,
-                            showTime = !isCompactLandscape,
-                                        onSeek = {
-                                            mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
-                                            currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
-                                            isLyricsPausedForInteraction = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    } else if (isCompactLandscape) {
-                        // ── 手机横屏：左 封面 + 律动进度条；右 标题 + 歌词（占满剩余）+ 小号控制键 ──
-                        Row(
-                            modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(0.42f).fillMaxHeight(),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                BoxWithConstraints(
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                    contentAlignment = Alignment.Center
+                    val centerCompensationPad by animateDpAsState(
+                        targetValue = if (fsLyricsActive) 24.dp else 0.dp,
+                        animationSpec = tween(360, easing = FastOutSlowInEasing),
+                        label = "fsLyricsPad"
+                    )
+
+                    val fsProgress by animateFloatAsState(
+                        targetValue = if (fsLyricsActive) 1f else 0f,
+                        animationSpec = tween(360, easing = FastOutSlowInEasing),
+                        label = "fsLyricsGpuProgress"
+                    )
+
+                    if (isCompactLandscape) {
+                        // ── 手机横屏：恒定歌词列宽 + 纯 GPU 平移放大，彻底消除横屏点歌词时的逐帧文本重排卡顿 ──
+                        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 2.dp, end = centerCompensationPad)) {
+                            val totalW = maxWidth
+                            val densityPx = LocalDensity.current
+                            val leftRatio = 0.42f
+                            val leftW = totalW * leftRatio
+                            val gapW = 20.dp
+                            val rightW = totalW - leftW - gapW
+                            val leftGapPx = with(densityPx) { (leftW + gapW).toPx() }
+                            val topControlsSpace by animateDpAsState(
+                                targetValue = if (fsLyricsActive) 0.dp else 54.dp,
+                                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                                label = "compactTopSpace"
+                            )
+                            val bottomControlsSpace by animateDpAsState(
+                                targetValue = if (fsLyricsActive) 0.dp else 108.dp,
+                                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                                label = "compactBottomSpace"
+                            )
+
+                            // 左侧封面栏：退场严格走 graphicsLayer，不触发布局收缩
+                            if (fsProgress < 0.99f) {
+                                Column(
+                                    modifier = Modifier
+                                        .width(leftW)
+                                        .fillMaxHeight()
+                                        .align(Alignment.CenterStart)
+                                        .graphicsLayer {
+                                            alpha = (1f - fsProgress * 1.45f).coerceIn(0f, 1f)
+                                            translationX = -leftGapPx * 0.20f * fsProgress
+                                            val s = 1f - 0.05f * fsProgress
+                                            scaleX = s
+                                            scaleY = s
+                                        },
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    val coverSide = minOf(maxWidth, maxHeight)
-                                    CoverArtView(
-                                        imageModifier = Modifier.playerCoverFrame(
-                                            size = coverSide,
-                                            corner = 14.dp,
-                                            glowColor = animatedDominantColor
-                                        ),
-                                        transitionLabel = "coverTransitionLandscape"
-                                    )
+                                    BoxWithConstraints(
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val coverSide = minOf(maxWidth, maxHeight)
+                                        CoverArtView(
+                                            imageModifier = Modifier.playerCoverFrame(
+                                                size = coverSide,
+                                                corner = 14.dp,
+                                                glowColor = accentColorAnim.value
+                                            ),
+                                            transitionLabel = "coverTransitionLandscape"
+                                        )
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    ProgressPart(isLandscapeLayout = true, compact = true)
                                 }
-                                Spacer(Modifier.height(2.dp))
-                                ProgressPart(isLandscapeLayout = true, compact = true)
                             }
-                            Spacer(Modifier.width(20.dp))
-                            Column(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    PlayerTitleSection(
-                                        title = title,
-                                        artist = artist,
-                                        spec = spec,
-                                        onArtistClick = onArtistClick,
-                                        onSpecClick = { showQualitySheet = true },
-                                        compact = true,
-                                        alignStart = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    CompactToolIcons()
+
+                            // 右侧顶部标题与底部控制区（GPU 淡出 + 位移，不影响歌词列宽）
+                            if (fsProgress < 0.99f) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(rightW)
+                                        .fillMaxHeight()
+                                        .align(Alignment.CenterEnd)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .fillMaxWidth()
+                                            .graphicsLayer {
+                                                alpha = (1f - fsProgress * 1.55f).coerceIn(0f, 1f)
+                                                translationY = -20.dp.toPx() * fsProgress
+                                            }
+                                    ) {
+                                        PlayerTitleSection(
+                                            title = title,
+                                            artist = artist,
+                                            spec = spec,
+                                            onArtistClick = onArtistClick,
+                                            onSpecClick = { showQualitySheet = true },
+                                            compact = true,
+                                            alignStart = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        CompactToolIcons()
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .graphicsLayer {
+                                                alpha = (1f - fsProgress * 1.55f).coerceIn(0f, 1f)
+                                                translationY = 24.dp.toPx() * fsProgress
+                                            }
+                                    ) {
+                                        CompactExtrasRow()
+                                        TransportRow(compact = true, isLandscapeLayout = true)
+                                    }
                                 }
-                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) { LyricsOrQueue() }
-                                CompactExtrasRow()
-                                TransportRow(compact = true, isLandscapeLayout = true)
                             }
+
+                            // 歌词容器：宽度锁定 rightW，切全屏时仅在 GPU 上平滑滑至正中并微幅放大，零重排卡顿
+                            Box(
+                                modifier = Modifier
+                                    .width(rightW)
+                                    .fillMaxHeight()
+                                    .align(Alignment.Center)
+                                    .padding(top = topControlsSpace, bottom = bottomControlsSpace)
+                                    .graphicsLayer {
+                                        translationX = (leftGapPx / 2f) * (1f - fsProgress)
+                                        val s = 1f + 0.14f * fsProgress
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                            ) { LyricsOrQueue() }
                         }
                     } else SharedTransitionLayout(modifier = Modifier.weight(1f).fillMaxWidth()) {
                      AnimatedContent(
@@ -1830,7 +2261,7 @@ fun FullScreenPlayer(
                                                 imageModifier = Modifier.playerCoverFrame(
                                                     size = coverSide,
                                                     corner = 20.dp,
-                                                    glowColor = animatedDominantColor
+                                                    glowColor = accentColorAnim.value
                                                 ),
                                                 transitionLabel = "coverTransitionTablet",
                                                 innerShared = tabletShared
@@ -1857,45 +2288,83 @@ fun FullScreenPlayer(
                             } else Spacer(Modifier.weight(0.75f))
                         }
                       } else {
-                        Row(modifier = Modifier.fillMaxSize().padding(top = 4.dp)) {
-                            Column(
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Top
-                            ) {
-                                PlayerTitleSection(
-                                    title = title,
-                                    artist = artist,
-                                    spec = spec,
-                                    onArtistClick = onArtistClick,
-                                    onSpecClick = { showQualitySheet = true },
-                                    compact = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(top = 4.dp, end = centerCompensationPad)) {
+                            val totalW = maxWidth
+                            val densityPx = LocalDensity.current
+                            val leftW = totalW * 0.40f
+                            val gapW = 24.dp
+                            val rightW = totalW - leftW - gapW
+                            val leftGapPx = with(densityPx) { (leftW + gapW).toPx() }
+                            val bottomControlsSpace by animateDpAsState(
+                                targetValue = if (fsLyricsActive) 0.dp else 148.dp,
+                                animationSpec = tween(340, easing = FastOutSlowInEasing),
+                                label = "tabletBottomSpace"
+                            )
 
-                                Spacer(Modifier.height(if (isCompactLandscape) 16.dp else 32.dp))
+                            if (fsProgress < 0.99f) {
+                                Column(
+                                    modifier = Modifier
+                                        .width(leftW)
+                                        .fillMaxHeight()
+                                        .align(Alignment.CenterStart)
+                                        .graphicsLayer {
+                                            alpha = (1f - fsProgress * 1.45f).coerceIn(0f, 1f)
+                                            translationX = -leftGapPx * 0.18f * fsProgress
+                                            val s = 1f - 0.05f * fsProgress
+                                            scaleX = s
+                                            scaleY = s
+                                        },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Top
+                                ) {
+                                    PlayerTitleSection(
+                                        title = title,
+                                        artist = artist,
+                                        spec = spec,
+                                        onArtistClick = onArtistClick,
+                                        onSpecClick = { showQualitySheet = true },
+                                        compact = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
 
-                                // 还原：恢复固定尺寸排版。高度不足的手机强行缩小到 120dp，平板依旧保持完美的 200dp！
-                                val imageSize = if (isCompactLandscape) 120.dp else 200.dp
-                                val imageModifier = Modifier.playerCoverFrame(
-                                    size = imageSize,
-                                    corner = 16.dp,
-                                    glowColor = animatedDominantColor
-                                )
+                                    Spacer(Modifier.height(if (isCompactLandscape) 16.dp else 32.dp))
 
-                                // 高清渐进式加载 (无损画质 + 0延迟占位 + 双击红心 + 左右滑切歌)
-                                CoverArtView(imageModifier = imageModifier, transitionLabel = "coverTransitionLandscape", innerShared = tabletShared)
+                                    val imageSize = if (isCompactLandscape) 120.dp else 200.dp
+                                    val imageModifier = Modifier.playerCoverFrame(
+                                        size = imageSize,
+                                        corner = 16.dp,
+                                        glowColor = accentColorAnim.value
+                                    )
+
+                                    CoverArtView(imageModifier = imageModifier, transitionLabel = "coverTransitionLandscape", innerShared = tabletShared)
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .width(rightW)
+                                        .align(Alignment.BottomEnd)
+                                        .graphicsLayer {
+                                            alpha = (1f - fsProgress * 1.55f).coerceIn(0f, 1f)
+                                            translationY = 28.dp.toPx() * fsProgress
+                                        }
+                                ) {
+                                    ControlsSection(isLandscapeLayout = true)
+                                }
                             }
 
-                            Spacer(Modifier.width(24.dp))
-                            Column(
-                                modifier = Modifier.weight(1.5f).fillMaxHeight(),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) { LyricsOrQueue() }
-                                Spacer(Modifier.height(8.dp))
-                                ControlsSection(isLandscapeLayout = true)
-                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(rightW)
+                                    .fillMaxHeight()
+                                    .align(Alignment.Center)
+                                    .padding(bottom = bottomControlsSpace)
+                                    .graphicsLayer {
+                                        translationX = (leftGapPx / 2f) * (1f - fsProgress)
+                                        val s = 1f + 0.08f * fsProgress
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                            ) { LyricsOrQueue() }
                         }
                       }
                      }
@@ -1910,14 +2379,27 @@ fun FullScreenPlayer(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().height(52.dp).pointerInput(Unit) {
-                            // 在顶栏上向下滑动关闭全屏：封面会通过共享元素飞回迷你播放器
-                            var total = 0f
+                        modifier = Modifier.fillMaxWidth().height(52.dp).pointerInput(isFullscreenLyrics) {
+                            // 跟手下拉关闭全屏：手指拖动时画面实时下移与圆角收缩
                             detectVerticalDragGestures(
-                                onDragStart = { total = 0f },
-                                onDragCancel = { total = 0f },
-                                onDragEnd = { if (total > 100f) { if (isFullscreenLyrics) isFullscreenLyrics = false else onBackClick() } }
-                            ) { _, dy -> total += dy }
+                                onDragCancel = { scope.launch { dismissOffsetY.animateTo(0f, com.auralis.app.ui.theme.AuralisMotion.bouncy) } },
+                                onDragEnd = {
+                                    if (dismissOffsetY.value > 150f) {
+                                        if (isFullscreenLyrics) {
+                                            isFullscreenLyrics = false
+                                            scope.launch { dismissOffsetY.animateTo(0f, com.auralis.app.ui.theme.AuralisMotion.snappy) }
+                                        } else {
+                                            onBackClick()
+                                        }
+                                    } else {
+                                        scope.launch { dismissOffsetY.animateTo(0f, com.auralis.app.ui.theme.AuralisMotion.bouncy) }
+                                    }
+                                }
+                            ) { change, dy ->
+                                change.consume()
+                                val next = (dismissOffsetY.value + dy).coerceAtLeast(0f)
+                                scope.launch { dismissOffsetY.snapTo(next) }
+                            }
                         },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -1931,7 +2413,12 @@ fun FullScreenPlayer(
                                 modifier = Modifier.size(32.dp)
                             )
                         }
-                        CollapsibleToolsHost(expanded = toolsExpanded, onToggle = { toolsExpanded = !toolsExpanded }) {
+                        CollapsibleToolsHost(
+                            expanded = toolsExpanded,
+                            onToggle = { toolsExpanded = !toolsExpanded },
+                            onInteraction = { toolsInteractionTick++ },
+                            onHoldingChange = { toolsHolding = it }
+                        ) {
                             if (lrcLines.isEmpty()) {
                                 // 没有歌词时，搜索 / 导入歌词的入口放在这里
                                 TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }) {
@@ -2053,7 +2540,7 @@ fun FullScreenPlayer(
                             val imageModifier = Modifier.playerCoverFrameSquare(
                                 maxSize = 320.dp,
                                 corner = 24.dp,
-                                glowColor = animatedDominantColor
+                                glowColor = accentColorAnim.value
                             )
 
                             // 高清渐进式加载 (无损画质 + 0延迟占位 + 双击红心 + 左右滑切歌)
@@ -2141,11 +2628,53 @@ fun FullScreenPlayer(
         }
         }
         }
+        } // blur backdrop Box
 
         PlayerTutorialCard(visible = showTutorial, onDone = {
             showTutorial = false
             prefs.edit().putBoolean("player_tutorial_seen_v1", true).apply()
         })
+
+        // 倍速调节（与玻璃胶囊统一材质的底部磨砂玻璃卡片）
+        InlineOverlayCard(visible = showSpeedSheet, onDismiss = { showSpeedSheet = false }) {
+            var tempSpeed by remember(playbackSpeed, showSpeedSheet) { mutableFloatStateOf(playbackSpeed) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(stringResource(R.string.playback_speed_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                TextButton(onClick = {
+                    tempSpeed = 1.0f
+                    playbackSpeed = 1.0f
+                    prefs.edit().putFloat("playback_speed", 1.0f).apply()
+                    mediaController?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
+                }) { Text(stringResource(R.string.action_reset_1x)) }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(R.string.current_speed_label, String.format("%.2fx", tempSpeed)),
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(8.dp))
+            Slider(
+                value = tempSpeed,
+                onValueChange = {
+                    tempSpeed = it
+                    playbackSpeed = it
+                    prefs.edit().putFloat("playback_speed", it).apply()
+                    mediaController?.playbackParameters = PlaybackParameters(it, it)
+                },
+                valueRange = 0.5f..2.0f
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringResource(R.string.natural_speed_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         // 歌词设置：一个面板收纳所有歌词相关选项（画在播放器自己的窗口里，不弹系统窗口）
         InlineOverlayCard(visible = showLyricSettings, onDismiss = { showLyricSettings = false }) {
@@ -2245,20 +2774,96 @@ fun FullScreenPlayer(
             )
         }
 
-        // 音质详情：画在播放器自己的窗口里（不用 ModalBottomSheet，不会把手机状态栏闪出来）
+        // 音质详情 + 硬件直通信号链路：画在播放器自己的磨砂玻璃窗口里
         val qualitySpec = spec
+        val bpStatus by PlaybackService.bitPerfectStatus.collectAsState()
+        val offloadActive by PlaybackService.offloadState.collectAsState()
+        val offloadHwActive by PlaybackService.offloadHardwareActive.collectAsState()
+        val dsdInfo by PlaybackService.dsdRenderInfo.collectAsState()
         InlineOverlayCard(visible = showQualitySheet && qualitySpec != null, onDismiss = { showQualitySheet = false }) {
             if (qualitySpec != null) {
                 Text(qualitySpec.specText, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = qualitySpec.level.color)
                 Spacer(Modifier.height(10.dp))
                 if (qualitySpec.format.isNotBlank()) QualityDetailRow(stringResource(R.string.detail_format), qualitySpec.format.uppercase())
                 QualityDetailRow(stringResource(R.string.detail_sample_rate), "${qualitySpec.sampleRate / 1000.0} kHz")
-                QualityDetailRow(stringResource(R.string.detail_bit_depth), "${qualitySpec.bitDepth} bit")
+                QualityDetailRow(stringResource(R.string.detail_bit_depth), if (qualitySpec.bitDepth > 0) "${qualitySpec.bitDepth} bit" else stringResource(R.string.bit_depth_unknown))
                 if (qualitySpec.bitRate > 0) QualityDetailRow(stringResource(R.string.detail_bitrate), "${qualitySpec.bitRate / 1000} kbps")
                 QualityDetailRow(
                     stringResource(R.string.detail_channels),
                     if (qualitySpec.isSpatial) "${stringResource(R.string.detail_channels_spatial)} ${qualitySpec.spatialLabel}" else stringResource(R.string.detail_channels_stereo)
                 )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                Text(
+                    stringResource(R.string.bitperfect_signal_path_title),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
+                when {
+                    bpStatus.active -> {
+                        val dacLabel = bpStatus.deviceName.ifBlank { "USB DAC" }
+                        Text(
+                            stringResource(R.string.bitperfect_path_direct, dacLabel),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val reqSr = if (bpStatus.requestedSampleRate > 0) "${bpStatus.requestedSampleRate / 1000.0}kHz" else "Auto"
+                        val reqBd = if (bpStatus.requestedBitDepth > 0) "${bpStatus.requestedBitDepth}bit" else "Auto"
+                        val appSr = "${bpStatus.appliedSampleRate / 1000.0}kHz"
+                        val appBd = if (bpStatus.appliedBitDepth > 0) "${bpStatus.appliedBitDepth}bit" else "?"
+                        Text(
+                            stringResource(R.string.bitperfect_path_detail, reqSr, reqBd, appSr, appBd),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (bpStatus.sinkSampleRate > 0) {
+                            val sinkBits = when (bpStatus.sinkEncoding) {
+                                androidx.media3.common.C.ENCODING_PCM_16BIT -> "16bit"
+                                androidx.media3.common.C.ENCODING_PCM_24BIT -> "24bit"
+                                androidx.media3.common.C.ENCODING_PCM_32BIT -> "32bit"
+                                androidx.media3.common.C.ENCODING_PCM_FLOAT -> "float32"
+                                else -> "PCM"
+                            }
+                            Text(
+                                stringResource(R.string.bitperfect_path_sink, "${bpStatus.sinkSampleRate / 1000.0}kHz", sinkBits),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (bpStatus.formatMatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    }
+                    offloadActive -> {
+                        Text(
+                            stringResource(
+                                if (offloadHwActive) R.string.audio_diag_offload_hw
+                                else R.string.bitperfect_path_offload
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    else -> {
+                        Text(
+                            stringResource(R.string.bitperfect_path_mixer),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (dsdInfo.active) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (dsdInfo.isDop) {
+                            stringResource(R.string.dsd_signal_path_dop, dsdInfo.dsdLabel, "${dsdInfo.outputSampleRate / 1000.0}")
+                        } else {
+                            stringResource(R.string.dsd_signal_path_fir, dsdInfo.dsdLabel, dsdInfo.outputBitDepth, "${dsdInfo.outputSampleRate / 1000.0}")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFE64A19),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 
@@ -2266,6 +2871,8 @@ fun FullScreenPlayer(
         if (showInfoDialog) AlertDialog(
             onDismissRequest = { showInfoDialog = false },
             shape = RoundedCornerShape(24.dp),
+            containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+            tonalElevation = 0.dp,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Info, null, tint = MaterialTheme.colorScheme.primary)
@@ -2326,7 +2933,10 @@ fun FullScreenPlayer(
                                 Spacer(Modifier.height(8.dp))
 
                                 DetailRow(stringResource(R.string.detail_sample_rate), info.sampleRateKhz)
-                                DetailRow(stringResource(R.string.detail_bit_depth), "${info.bitDepth} bit")
+                                DetailRow(
+                                    stringResource(R.string.detail_bit_depth),
+                                    if (info.bitDepth > 0) "${info.bitDepth} bit" else stringResource(R.string.bit_depth_unknown)
+                                )
                                 DetailRow(stringResource(R.string.detail_channels), "${info.channels} (${info.channelLabel})")
                                 DetailRow(stringResource(R.string.detail_bitrate), "${info.bitrateKbps} kbps")
                                 DetailRow(stringResource(R.string.detail_gain), info.gain)
@@ -2804,61 +3414,92 @@ fun FullScreenPlayer(
             )
         }
         if (showEqDialog) EqDialog(onDismiss = { showEqDialog = false })
-        if (showShareToNearbySheet) {
-            var currentSong by remember(audioPath) { mutableStateOf<Song?>(null) }
-            LaunchedEffect(audioPath) {
-                currentSong = withContext(Dispatchers.IO) {
+
+        // ── 统一与倍速面板完全一致的底部磨砂玻璃浮层：睡眠定时器 / 附近分享 / 一起听 ──
+        InlineOverlayCard(visible = showSleepTimerSheet, onDismiss = { showSleepTimerSheet = false }) {
+            SleepTimerContent(
+                sleepTimerSeconds = sleepTimerSeconds,
+                onSetSleepTimer = { onSetSleepTimer?.invoke(it) },
+                onClose = { showSleepTimerSheet = false },
+                showHeader = true
+            )
+        }
+
+        var shareTargetSong by remember(audioPath) { mutableStateOf<Song?>(null) }
+        LaunchedEffect(showShareToNearbySheet, audioPath) {
+            if (showShareToNearbySheet && shareTargetSong?.data != audioPath) {
+                shareTargetSong = withContext(Dispatchers.IO) {
                     AppDatabase.getDatabase(context).songDao().getSongByPath(audioPath)
                 }
             }
-            if (currentSong != null) {
-                NearbyShareQuickSheet(
-                    song = currentSong!!,
+        }
+        InlineOverlayCard(
+            visible = showShareToNearbySheet && shareTargetSong != null,
+            onDismiss = { showShareToNearbySheet = false }
+        ) {
+            shareTargetSong?.let { song ->
+                NearbyShareQuickContent(
+                    song = song,
                     onDismiss = { showShareToNearbySheet = false }
                 )
             }
         }
 
-        // ── 一起听：设备选择弹窗 ──────────────────────────────────────────────────
-        if (showListenTogetherPicker) {
+        InlineOverlayCard(
+            visible = showListenTogetherPicker,
+            onDismiss = { showListenTogetherPicker = false }
+        ) {
             val liveDevices by NsdHelper.discovered.collectAsState()
             val boundDevices = remember { BoundDeviceStore.getAll(context) }
             val candidates = remember(liveDevices, boundDevices) {
                 liveDevices.filter { live -> live.reachable && boundDevices.any { it.deviceId == live.deviceId } }
             }
-            AlertDialog(
-                onDismissRequest = { showListenTogetherPicker = false },
-                title = { Text(stringResource(R.string.pick_listen_together_device_title)) },
-                text = {
-                    if (candidates.isEmpty()) {
-                        Text(stringResource(R.string.no_bound_online_devices), style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        Column {
-                            candidates.forEach { device ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            RoomManager.join(device)
-                                            showListenTogetherPicker = false
-                                        }
-                                        .padding(vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Outlined.Headset, null, tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(device.deviceName, style = MaterialTheme.typography.bodyLarge)
-                                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.pick_listen_together_device_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(onClick = { showListenTogetherPicker = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (candidates.isEmpty()) {
+                Text(
+                    stringResource(R.string.no_bound_online_devices),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    candidates.forEach { device ->
+                        Surface(
+                            onClick = {
+                                RoomManager.join(device)
+                                showListenTogetherPicker = false
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Outlined.Headset, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(12.dp))
+                                Text(device.deviceName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
-                },
-                confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
-
-                    TextButton(onClick = { showListenTogetherPicker = false }) { Text(stringResource(R.string.action_cancel)) }
                 }
-            )
+            }
         }
 
         // ── 删除歌词确认弹窗 ──────────────────────────────────────────────────────
@@ -2866,6 +3507,9 @@ fun FullScreenPlayer(
             var dontAskAgain by remember { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { showDeleteLyricsConfirm = false },
+                shape = RoundedCornerShape(24.dp),
+                containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                tonalElevation = 0.dp,
                 title = { Text(stringResource(R.string.confirm_delete_lyrics_cache_title)) },
                 text = {
                     Column {
@@ -2947,6 +3591,8 @@ fun FullScreenPlayer(
             AlertDialog(
                 onDismissRequest = { showLyricsSelectorDialog = false },
                 shape = RoundedCornerShape(24.dp),
+                containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                tonalElevation = 0.dp,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Refresh, null, tint = MaterialTheme.colorScheme.primary)
@@ -3196,6 +3842,8 @@ fun FullScreenPlayer(
             AlertDialog(
                 onDismissRequest = { showCoverSelectorDialog = false },
                 shape = RoundedCornerShape(24.dp),
+                containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                tonalElevation = 0.dp,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Image, null, tint = MaterialTheme.colorScheme.primary)

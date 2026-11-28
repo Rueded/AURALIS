@@ -345,7 +345,9 @@ fun NearbyScreen(
     deviceToBindDialog?.let { device ->
         AlertDialog(
             onDismissRequest = { deviceToBindDialog = null },
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
+            containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+            tonalElevation = 0.dp,
             icon = { Icon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text(stringResource(R.string.bind_device_title)) },
             text  = {
@@ -591,7 +593,9 @@ private fun ManualConnectDialog(onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
+        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        tonalElevation = 0.dp,
         icon = { Icon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text(stringResource(R.string.nearby_manual_title)) },
         text = {
@@ -760,8 +764,11 @@ private fun SongPickerSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        tonalElevation = 0.dp
     ) {
+        ApplyDialogBlur()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -822,7 +829,9 @@ private fun SongPickerSheet(
                     DropdownMenu(
                         expanded = showSortMenu,
                         onDismissRequest = { showSortMenu = false },
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                        tonalElevation = 0.dp
                     ) {
                         DropdownMenuItem(
                             text = {
@@ -1006,8 +1015,10 @@ fun IncomingPushDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(28.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        tonalElevation = 0.dp,
         text = {
+            ApplyDialogBlur()
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -1458,6 +1469,29 @@ fun NearbyShareQuickSheet(
     song: Song,
     onDismiss: () -> Unit
 ) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        tonalElevation = 0.dp
+    ) {
+        ApplyDialogBlur()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .navigationBarsPadding()
+        ) {
+            NearbyShareQuickContent(song = song, onDismiss = onDismiss)
+        }
+    }
+}
+
+@Composable
+fun NearbyShareQuickContent(
+    song: Song,
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val gson = remember { Gson() }
@@ -1475,16 +1509,7 @@ fun NearbyShareQuickSheet(
         bound + others
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-                .navigationBarsPadding()
-        ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
             Text(
                 stringResource(R.string.share_to_nearby_device),
                 style = MaterialTheme.typography.titleMedium,
@@ -1596,6 +1621,5 @@ fun NearbyShareQuickSheet(
                 Text(it, color = if (it.startsWith("✅")) Color(0xFF4CAF50) else MaterialTheme.colorScheme.error)
             }
             Spacer(Modifier.height(8.dp))
-        }
     }
 }

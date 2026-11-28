@@ -34,6 +34,19 @@
     <string name="settings_title">Settings</string>
     <string name="settings_subtitle">Theme, audio quality, library &amp; sync</string>
     <string name="settings_section_other">Other</string>
+    <string name="settings_group_experience">Playback &amp; Visuals</string>
+    <string name="settings_group_media_sync">Library &amp; Cloud</string>
+    <string name="settings_hub_audio_sub">Bit-Perfect · Offload · ReplayGain · Crossfade</string>
+    <string name="settings_hub_lyrics_sub">Floating lyrics · Online sources · Bilingual</string>
+    <string name="settings_hub_library_sub">Scan folders · Deep rescan · Duplicates</string>
+    <string name="settings_hub_connectivity_sub">PC speaker · Nearby share · Cookie · Backup</string>
+    <string name="settings_audio_engine_badge_bp">USB Bit-Perfect Active</string>
+    <string name="settings_audio_engine_badge_bp_standby">USB Bit-Perfect Armed</string>
+    <string name="settings_audio_engine_badge_offload">Hardware Offload On</string>
+    <string name="settings_audio_engine_badge_std">Hi-Res PCM Engine</string>
+    <string name="settings_sub_theme_colors">Theme &amp; Palette</string>
+    <string name="settings_sub_player_visual">Player Style &amp; Controls</string>
+    <string name="settings_sub_nearby">Nearby Share</string>
     <string name="sleep_timer_title">Sleep Timer</string>
     <string name="sleep_timer_subtitle">Pause playback after a timer</string>
     <string name="language_label">Language</string>
@@ -101,7 +114,7 @@
     <string name="action_select_lyrics">Select lyrics</string>
     <string name="action_delete_lyrics_cover">Delete lyrics &amp; cover</string>
     <string name="action_select_cover">Select cover</string>
-    <string name="added_to_favorites">Added to favorites ❤️</string>
+    <string name="added_to_favorites">Added to favorites</string>
     <string name="song_details_title">Song Details</string>
     <string name="acoustic_audit_title">Acoustic Quality Audit</string>
     <string name="decoding_pcm_fft">Decoding PCM and computing FFT spectrogram...</string>
@@ -111,7 +124,7 @@
     <string name="spectrogram_quick_mode_badge">Quick Sample (First 20s)</string>
     <string name="spectrogram_full_mode_badge">Full-Track Deep Analysis</string>
     <string name="spectrogram_viewer_gesture_hint">Pinch to zoom · Pan horizontally · Double-tap to reset</string>
-    <string name="spectrogram_dialog_scroll_hint">👈 Pan to inspect full track · Tap for fullscreen</string>
+    <string name="spectrogram_dialog_scroll_hint">Pan to inspect full track · Tap for fullscreen</string>
     <string name="spectrogram_dialog_tap_hint">Tap for fullscreen zoom viewer</string>
     <string name="spectrogram_disclaimer">※ Acoustic features are auto-decoded and analyzed by Auralis On-Demand Spectrogram. Silent passages or certain classic tracks may cause slight inaccuracies — results are for reference only.</string>
     <string name="action_close">Close</string>
@@ -125,21 +138,21 @@
     <string name="action_search">Search</string>
     <string name="fetching_multi_platform_lyrics">Fetching lyrics from multiple platforms...</string>
     <string name="no_matching_lyrics_found">No matching lyrics found, try a different search term</string>
-    <string name="smart_recommendation">✨ Smart Recommendation</string>
-    <string name="lyrics_applied_from">Lyrics applied from [%1$s]!</string>
+    <string name="smart_recommendation">Smart Recommendation</string>
+    <string name="lyrics_applied_from">Lyrics applied from %1$s</string>
     <string name="lyrics_fetch_failed">Failed to fetch lyrics, try another option</string>
     <string name="action_collapse">Collapse</string>
     <string name="action_expand_more">Expand more</string>
     <string name="fetching_multi_platform_covers">Fetching covers from multiple platforms...</string>
     <string name="no_covers_found">No covers found</string>
-    <string name="cover_applied_smoothly">Cover applied smoothly in real time! ❤️</string>
+    <string name="cover_applied_smoothly">Cover applied</string>
     <string name="action_drag_to_reorder">Drag to reorder</string>
     <string name="action_select_and_apply">Select and apply</string>
     <string name="duration_label">Duration: %1$d:%2$s</string>
     <string name="spectrogram_cutoff_label">Frequency cutoff: %1$s kHz (Nyquist: %2$s kHz)</string>
 
     <!-- Home / MusicAppScreen -->
-    <string name="sleep_timer_paused_toast">Sleep timer: playback paused 💤</string>
+    <string name="sleep_timer_paused_toast">Sleep timer: playback paused</string>
     <string name="delete_authorized_success">Deleted with permission</string>
     <string name="file_deleted_externally_cleanup">File was deleted externally, cleaning up the list...</string>
     <string name="already_next_song">Already the next song</string>
@@ -194,10 +207,10 @@
     <string name="action_confirm_custom">Confirm custom time</string>
     <string name="deep_scan_started">Starting deep scan...</string>
     <string name="deep_scan_done">Deep scan complete!</string>
-    <string name="library_clean_no_duplicates">Great! Your library is clean, no duplicate songs ✨</string>
+    <string name="library_clean_no_duplicates">No duplicate tracks found</string>
     <string name="receiving_ellipsis">Receiving…</string>
-    <string name="received_song">✅ Received: %1$s</string>
-    <string name="download_failed">❌ Download failed</string>
+    <string name="received_song">Received: %1$s</string>
+    <string name="download_failed">Download failed</string>
     <string name="action_clean_duplicates">Clean up duplicates</string>
     <string name="duplicate_group_label">Group %1$d · %2$s</string>
     <string name="physical_path_label">File path: %1$s</string>
@@ -236,8 +249,23 @@
     <string name="replaygain_subtitle">ReplayGain · auto-balances loudness across songs</string>
     <string name="usb_passthrough_title">USB bit-perfect passthrough</string>
     <string name="bitperfect_subtitle_needs_android14">Bit-perfect · requires Android 14+</string>
-    <string name="bitperfect_subtitle_active">Bit-perfect · bypassing system mixer ✓</string>
-    <string name="bitperfect_subtitle_needs_usb_dac">Active once a USB DAC is connected</string>
+    <string name="bitperfect_subtitle_active">Bit-perfect · bypassing system mixer</string>
+    <string name="bitperfect_subtitle_needs_usb_dac">Active once a USB DAC is connected · disables hardware offload</string>
+    <string name="offload_title">Hardware audio offload</string>
+    <string name="offload_subtitle">Offload decoding to the audio DSP to save power (mutually exclusive with Bit-perfect). Effective only for chip-supported formats; hi-res lossless tracks usually fall back to standard playback. Equalizer, speed, crossfade, and spectrum visuals may be bypassed.</string>
+    <string name="offload_subtitle_active">Offload enabled · unsupported formats fall back automatically; EQ, speed, crossfade and spectrum may be bypassed</string>
+    <string name="offload_auto_disabled_by_bitperfect">Hardware audio offload disabled while Bit-perfect is active</string>
+    <string name="bitperfect_auto_disabled_by_offload">USB bit-perfect disabled while hardware offload is active</string>
+    <string name="equalizer_offload_bypassed_title">Equalizer bypassed</string>
+    <string name="equalizer_offload_bypassed_body">Hardware audio offload is active — audio is sent directly to the DSP, so the system EQ may be bypassed.</string>
+    <string name="offload_speed_locked">Playback speed is locked while hardware offload is active</string>
+    <string name="bitperfect_signal_path_title">Audio output path</string>
+    <string name="bitperfect_path_direct">Bit-perfect direct · %1$s</string>
+    <string name="bitperfect_path_detail">Track %1$s / %2$s → DAC negotiated %3$s / %4$s</string>
+    <string name="bitperfect_path_sink">Decoder output %1$s / %2$s</string>
+    <string name="bitperfect_path_offload">Hardware offload · DSP when supported</string>
+    <string name="bitperfect_path_mixer">Android system mixer (non-bit-perfect)</string>
+    <string name="bit_depth_unknown">Unknown (highest preferred)</string>
     <string name="crossfade_title">Crossfade</string>
     <string name="state_off">Off</string>
     <string name="crossfade_subtitle">Smooths the audio transition between tracks, no more abrupt cuts</string>
@@ -345,10 +373,10 @@
     <string name="downloading_audio">%1$s Downloading audio: %2$s</string>
     <string name="audio_exists_complete_skip">%1$s Audio already complete, skipping: %2$s</string>
     <string name="completing_lyrics">%1$s Fetching missing lyrics: %2$s</string>
-    <string name="sync_all_done">🎉 All done!</string>
-    <string name="sync_error_prefix">❌ Error: %1$s</string>
+    <string name="sync_all_done">Sync complete</string>
+    <string name="sync_error_prefix">Error: %1$s</string>
     <string name="music_sync_progress_title">Music sync progress</string>
-    <string name="sync_complete_celebration">🎉 Sync complete!</string>
+    <string name="sync_complete_celebration">Sync complete</string>
     <string name="lan_music_sync_channel">LAN Music Sync</string>
 
     <!-- NetEase Cookie auth (anti -462 block) -->
@@ -371,7 +399,7 @@
     <string name="bind_device_title">Bind device?</string>
     <string name="bind_device_body">Adding \"%1$s\" to your bound list means it\'ll show up at the top next time, no rescanning needed.</string>
     <string name="action_not_now">Not now</string>
-    <string name="transfer_failed_maybe_not_receiving">❌ Transfer failed, the other device may not be accepting</string>
+    <string name="transfer_failed_maybe_not_receiving">Transfer failed, the other device may not be accepting</string>
     <string name="online_bound_label">Online · Bound</string>
     <string name="offline_bound_label">Offline · Bound</string>
     <string name="select_songs_to_send_title">Select songs to send</string>
@@ -430,7 +458,7 @@
     <string name="nc_err_disconnected">The connection was interrupted</string>
     <string name="nc_err_no_files">There are no files to send</string>
     <string name="nc_err_generic">Something went wrong: %1$s</string>
-    <string name="sync_perf_summary">⚡ Average %1$s MB/s (%2$s MB in %3$d s)</string>
+    <string name="sync_perf_summary">Average %1$s MB/s (%2$s MB in %3$d s)</string>
     <string name="sync_perf_detail">Time split: waiting for data %1$d%% · writing to storage %2$d%% (high waiting = network/PC is the bottleneck; high writing = phone storage is)</string>
     <string name="nearby_manual_title">Connect manually</string>
     <string name="nearby_manual_desc">If devices aren\'t found automatically, enter the other phone\'s IP address. It is shown in this dialog on the other phone.</string>
@@ -443,21 +471,21 @@
     <string name="nearby_err_frozen">Connected but no timely reply: the other phone\'s app may be frozen in the background, or the network (DNS) is slow. Bring its app to the foreground and try again</string>
     <string name="nearby_err_noroute">Can\'t reach it: the traffic may be going over the wrong network (e.g. mobile data), or the phones aren\'t on the same subnet</string>
     <string name="nearby_no_devices_hint">No devices on the same Wi-Fi? The router may isolate devices or block multicast. Try a phone hotspot, or tap the link icon to enter the other phone\'s IP.</string>
-    <string name="nearby_sent_waiting_confirm">✅ Sent — please confirm on the other phone</string>
+    <string name="nearby_sent_waiting_confirm">Sent — please confirm on the other phone</string>
     <string name="nearby_wants_share_count">Wants to share %1$d songs with you (%2$s)</string>
     <string name="nearby_and_more">and %1$d more</string>
     <string name="nearby_receiving_count">Receiving %1$d of %2$d</string>
-    <string name="nearby_received_batch">✅ Received %1$d songs</string>
+    <string name="nearby_received_batch">Received %1$d songs</string>
     <string name="nearby_received_partial">Received %1$d, %2$d failed</string>
-    <string name="has_lyrics_badge">📄 Has lyrics</string>
+    <string name="has_lyrics_badge">Has lyrics</string>
     <string name="action_receive_now">Receive now</string>
     <string name="action_not_now_alt">Not now</string>
     <string name="no_nearby_devices_detail">No online Auralis devices nearby\nMake sure the other device is on the same Wi-Fi and has the app open</string>
-    <string name="pushed_to_device">✅ Pushed to %1$s</string>
-    <string name="push_failed">❌ Push failed</string>
+    <string name="pushed_to_device">Pushed to %1$s</string>
+    <string name="push_failed">Push failed</string>
 
     <!-- Background playback service -->
-    <string name="audio_quality_hires_verified">Verified hi-res audio ✓</string>
+    <string name="audio_quality_hires_verified">Verified hi-res audio</string>
     <string name="audio_quality_maybe_mp3_320">Possibly re-encoded from MP3 320kbps</string>
     <string name="audio_quality_suspect_mp3_256">Likely re-encoded from MP3 256kbps</string>
     <string name="audio_quality_suspect_mp3_128_192">Likely re-encoded from MP3 128~192kbps</string>
@@ -466,7 +494,7 @@
     <string name="dac_exclusive_active">DAC exclusive mode active: %1$s kHz</string>
     <string name="dac_exclusive_failed_unsupported">DAC exclusive mode failed: device doesn\'t support this spec</string>
     <string name="android_mixing_restored">Restored Android system audio mixing</string>
-    <string name="browse_favorites">❤️ Favorites</string>
+    <string name="browse_favorites">Favorites</string>
 
     <!-- Song list / context menu -->
     <string name="first_track_label">song(s)</string>
@@ -514,7 +542,7 @@
 
     <!-- About screen -->
     <string name="about_tagline">A local lossless music player</string>
-    <string name="easter_egg_music_fanatic">🎉 You\'re a true music fanatic!</string>
+    <string name="easter_egg_music_fanatic">Music fanatic Easter egg unlocked</string>
     <string name="features_title">Features</string>
     <string name="feature_hires_bitperfect">Hi-Res / DSD / Bit-perfect playback</string>
     <string name="feature_multi_source_lyrics">Multi-source lyrics matching (NetEase / QQ / KuGou)</string>
@@ -579,8 +607,8 @@
     <string name="never_backed_up">Never backed up</string>
     <string name="last_backup_at">Last backup: %1$s</string>
     <string name="backup_in_progress">Backing up…</string>
-    <string name="backup_success">Backup successful ✅</string>
-    <string name="restore_success">Restore successful ✅ — some items may need a library rescan to show up</string>
+    <string name="backup_success">Backup successful</string>
+    <string name="restore_success">Restore successful — some items may need a library rescan to show up</string>
     <string name="confirm_restore_title">Restore from the cloud?</string>
     <string name="auto_backup_toggle_title">Auto backup</string>
     <string name="auto_backup_toggle_subtitle">Automatically back up within a few minutes when favorites, playlists, or your NetEase cookie change</string>
@@ -665,4 +693,40 @@
     <string name="play_mode_shuffle">Shuffle</string>
     <string name="action_previous">Previous</string>
     <string name="action_next">Next</string>
+    <string name="action_play_all">Play all</string>
+    <string name="action_shuffle_all">Shuffle all</string>
+    <string name="action_locate_current">Jump to playing</string>
+    <string name="action_remove_from_queue">Remove from queue</string>
+    <string name="album_summary_stats">%1$d tracks · %2$s</string>
+    <string name="artist_summary_stats">%1$d albums · %2$d tracks</string>
+    <string name="dsd_output_mode_title">DSD Output Mode (DSF / DFF)</string>
+    <string name="dsd_output_mode_subtitle">Auto uses DoP v1.1 on Bit-perfect USB DACs and 64-tap FIR 24-bit PCM everywhere else</string>
+    <string name="dsd_mode_auto">Auto</string>
+    <string name="dsd_mode_pcm">24-bit PCM</string>
+    <string name="dsd_mode_dop">DoP v1.1</string>
+    <string name="pcm_precision_title">PCM Output Precision</string>
+    <string name="pcm_precision_subtitle">Choose Auto DAC or Float32 for Hi-Res DACs; Safe 16-bit avoids AudioFlinger clipping</string>
+    <string name="pcm_precision_safe16">Safe 16-bit</string>
+    <string name="pcm_precision_auto">Auto DAC</string>
+    <string name="pcm_precision_float32">32-bit Float</string>
+    <string name="dsd_signal_path_dop">DSD Path: DoP v1.1 · %1$s → 24bit / %2$s kHz</string>
+    <string name="dsd_signal_path_fir">DSD Path: 768-Tap FIR · %1$s → %2$dbit / %3$s kHz PCM</string>
+    <string name="audio_diag_title">Audio Chain Self-Check</string>
+    <string name="audio_diag_refresh">Refresh</string>
+    <string name="audio_diag_device">Output Device: %1$s (%2$s)</string>
+    <string name="audio_diag_caps">Hardware Caps: %1$s · %2$s</string>
+    <string name="audio_diag_sink">Active AudioSink: %1$s / %2$s</string>
+    <string name="audio_diag_offload_hw">Hardware Offload: Active on DSP</string>
+    <string name="audio_diag_offload_fallback">Hardware Offload: Enabled (software path for lossless/PCM; activates on MP3/AAC)</string>
+    <string name="audio_diag_offload_off">Hardware Offload: Disabled</string>
+    <string name="audio_diag_dac_ok">USB Bit-Perfect: Supported &amp; active (%1$s)</string>
+    <string name="audio_diag_dac_no_bp">USB headset connected, but this dongle/HAL exposes no Bit-Perfect mixer endpoint (normal; using standard USB output)</string>
+    <string name="audio_diag_dac_wait">USB Bit-Perfect: Android 14+ API ready (connect a USB DAC to activate)</string>
+    <string name="audio_diag_dac_old">USB Bit-Perfect: Requires Android 14+</string>
+    <string name="all_files_access_title">All files access (detect DSD / DFF)</string>
+    <string name="all_files_access_subtitle_granted">Granted: library sync discovers .dsf / .dff across all storage folders</string>
+    <string name="all_files_access_subtitle_needed">Android hides .dsf/.dff from MediaStore; tap to grant access for auto-discovery</string>
+    <string name="action_import_audio_file">Import audio / DSD files</string>
+    <string name="import_audio_file_subtitle">Pick .dsf / .dff / lossless files directly via system file picker</string>
+    <string name="external_open_failed">Could not open the selected audio file</string>
 </resources>

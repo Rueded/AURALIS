@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -108,8 +109,9 @@ fun HomeHeader(
                 DropdownMenu(
                     expanded = expandedSort,
                     onDismissRequest = { expandedSort = false },
-                    // 稍微加一点圆角，更显精致
-                    modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                    tonalElevation = 0.dp
                 ) {
                     // 1. 顶部第一行：独立的升降序切换开关
                     DropdownMenuItem(
@@ -409,11 +411,19 @@ fun SongItemUI(
         animationSpec = tween(350),
         label = "cardBg"
     )
+    val haptics = rememberAuralisHaptics()
+    var isPressed by remember { mutableStateOf(false) }
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.982f else 1f,
+        animationSpec = com.auralis.app.ui.theme.AuralisMotion.snappy,
+        label = "songPressScale"
+    )
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
+            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
     ) {
         Box(
             modifier = Modifier
@@ -433,7 +443,13 @@ fun SongItemUI(
                 .offset { IntOffset(touchOffset.x.toInt(), touchOffset.y.toInt()) }
                 .size(0.dp)
         ) {
-            DropdownMenu(expanded = showTouchMenu, onDismissRequest = closeAllMenus) {
+            DropdownMenu(
+                expanded = showTouchMenu,
+                onDismissRequest = closeAllMenus,
+                shape = RoundedCornerShape(16.dp),
+                containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                tonalElevation = 0.dp
+            ) {
                 menuItems()
             }
         }
@@ -443,8 +459,15 @@ fun SongItemUI(
                 .fillMaxWidth()
                 .pointerInput(Unit) {
                     detectTapGestures(
-                        onTap = { _ -> onClick() },
+                        onPress = {
+                            isPressed = true
+                            tryAwaitRelease()
+                            isPressed = false
+                        },
+                        onTap = { _ -> haptics.tap(); onClick() },
                         onLongPress = { offset: Offset ->
+                            isPressed = false
+                            haptics.longPress()
                             touchOffset = offset
                             showTouchMenu = true
                         }
@@ -543,7 +566,13 @@ fun SongItemUI(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
                 }
-                DropdownMenu(expanded = showButtonMenu, onDismissRequest = closeAllMenus) {
+                DropdownMenu(
+                    expanded = showButtonMenu,
+                    onDismissRequest = closeAllMenus,
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                    tonalElevation = 0.dp
+                ) {
                     menuItems()
                 }
             }
@@ -555,6 +584,9 @@ fun SongItemUI(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.action_confirm_delete)) },
             text = { Text(stringResource(R.string.confirm_delete_file_body)) },
             confirmButton = {

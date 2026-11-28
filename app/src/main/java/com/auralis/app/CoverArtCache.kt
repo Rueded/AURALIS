@@ -7,9 +7,14 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
+import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
@@ -27,6 +32,24 @@ object CoverArtCache {
     const val THUMB_SIZE = 256
     private const val HI_MAX = 1200
     private const val NEGATIVE_TTL_MS = 7L * 24 * 3600 * 1000
+    // 近期封面高清内存缓存：用于全屏滑动切歌预加载，消除相邻曲目滑入后再异步换图的二次闪烁
+    private val hiResMemCache = LruCache<String, ImageBitmap>(18)
+    private val _cacheTick = MutableStateFlow(0)
+    val cacheTick: StateFlow<Int> = _cacheTick.asStateFlow()
+
+    fun getHiResFromMemory(path: String): ImageBitmap? =
+        if (path.isEmpty()) null else hiResMemCache.get(path)
+
+    /** 快速取磁盘缩略图（<2ms）并注入内存，避免切歌/滑动时短暂显示兜底渐变图。 */
+    suspend fun loadFastPreview(context: Context, path: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (path.isEmpty()) return@withContext null
+        hiResMemCache.get(path)?.let { return@withContext it }
+        AudioCache.getFromMemory(path)?.bitmap?.let { return@withContext it }
+        loadThumb(context, path)?.asImageBitmap()?.also { thumbImg ->
+            AudioCache.putCoverInMemory(path, thumbImg)
+            _cacheTick.value++
+        }
+    }
 
     fun pathToKey(path: String): String {
         val md = MessageDigest.getInstance("MD5")
@@ -44,6 +67,9 @@ object CoverArtCache {
     // ── 解码辅助 ─────────────────────────────────────────────────────────────
 
     fun readEmbeddedPicture(path: String): ByteArray? {
+        if (DsdParser.isDsdPath(path)) {
+            DsdParser.readEmbeddedCover(path)?.let { return it }
+        }
         val r = android.media.MediaMetadataRetriever()
         return try {
             r.setDataSource(path)
@@ -139,6 +165,7 @@ object CoverArtCache {
     /** 删除指定歌曲的全部封面数据（缩略图、高清图、旧缓存、封面状态、主题色），下次重新获取。 */
     fun invalidate(context: Context, path: String) {
         AudioCache.removeFromMemory(path)
+        hiResMemCache.remove(path)
         hiFile(context, path).delete()
         thumbFile(context, path).delete()
         File(legacyDir(context), "${pathToKey(path)}.webp").delete()
@@ -152,13 +179,34 @@ object CoverArtCache {
 
     fun invalidateAll(context: Context) {
         AudioCache.clearMemory()
+        hiResMemCache.evictAll()
         dir(context).deleteRecursively()
         dir(context).mkdirs()
         legacyDir(context).deleteRecursively()
     }
 
+    /** 仅从本地预加载邻近曲目高清封面到内存，不触发联网与全局主题刷新。 */
+    suspend fun preloadLocal(context: Context, path: String) = withContext(Dispatchers.IO) {
+        if (path.isEmpty() || hiResMemCache.get(path) != null) return@withContext
+        // 先快速预热磁盘缩略图，保证即便用户立刻手滑也有真实封面可用
+        if (AudioCache.getFromMemory(path)?.bitmap == null) {
+            loadThumb(context, path)?.asImageBitmap()?.let {
+                AudioCache.putCoverInMemory(path, it)
+                _cacheTick.value++
+            }
+        }
+        val bmp = readEmbeddedPicture(path)?.let { decodeSampled(it, 1080) }
+            ?: loadBitmapFromDisk(context, path)
+            ?: loadAlbumArtFromMediaStore(context, path)
+        bmp?.asImageBitmap()?.let { img ->
+            hiResMemCache.put(path, img)
+            AudioCache.putCoverInMemory(path, img)
+            _cacheTick.value++
+        }
+    }
+
     /**
-     * 全屏 / 切歌时加载高清封面：内嵌（直接读文件）→ 之前联网存下的高清图 → 联网（带 7 天负缓存）→ 系统媒体库。
+     * 全屏 / 切歌时加载高清封面：内存高清缓存 → 内嵌 → 之前联网存下的高清图 → 联网（带 7 天负缓存）→ 系统媒体库。
      * 仅在 path 仍为当前播放时更新全局主题。
      */
     suspend fun loadCover(
@@ -172,6 +220,15 @@ object CoverArtCache {
         if (path.isEmpty()) return@withContext null
 
         val requestPath = path
+        if (!forceNetwork) {
+            hiResMemCache.get(path)?.let { cached ->
+                AudioCache.putCoverInMemory(path, cached)
+                if (updateGlobalTheme && requestPath == PlayerStateHolder.currentPath) {
+                    PlayerStateHolder.updateFromBitmap(cached.asAndroidBitmap(), requestPath, force = false)
+                }
+                return@withContext cached
+            }
+        }
         var bitmap: Bitmap? = null
         var fromNetwork = false
 
@@ -205,6 +262,7 @@ object CoverArtCache {
                 }
             } catch (_: Exception) {}
             val image = bmp.asImageBitmap()
+            hiResMemCache.put(path, image)
             AudioCache.putCoverInMemory(path, image)
             if (updateGlobalTheme && requestPath == PlayerStateHolder.currentPath) {
                 PlayerStateHolder.updateFromBitmap(bmp, requestPath, force = fromNetwork || forceNetwork)
