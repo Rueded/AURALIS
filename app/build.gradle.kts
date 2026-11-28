@@ -13,8 +13,8 @@ android {
         applicationId = "com.auralis.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 18
-        versionName = "13.0"
+        versionCode = 19
+        versionName = "13.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -87,6 +87,7 @@ dependencies {
     implementation("net.jthink:jaudiotagger:3.0.1")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation("com.google.zxing:core:3.5.3")
 
     // 桌面小组件：用 Glance 而不是传统 RemoteViews 手搓 XML 布局，
     // 复用 Compose 的写法（虽然渲染机制不同），维护成本低很多

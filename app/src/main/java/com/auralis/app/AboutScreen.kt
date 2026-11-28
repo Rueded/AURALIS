@@ -2,6 +2,7 @@ package com.auralis.app
 
 import android.graphics.Bitmap
 import android.os.Build
+import com.auralis.app.BuildConfig
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -43,7 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
-
+@androidx.media3.common.util.UnstableApi
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
@@ -73,9 +74,7 @@ fun AboutScreen(onBack: () -> Unit) {
 
     val versionName = BuildConfig.VERSION_NAME
     val versionCode = BuildConfig.VERSION_CODE.toLong()
-    val majorVersion = remember(versionName) {
-        versionName.substringBefore('.').ifBlank { versionName }
-    }
+    val displayVersion = remember(versionName) { versionName.ifBlank { "13.1" } }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -224,7 +223,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     Triple(Icons.Outlined.DirectionsCar, R.string.feature_android_auto, R.string.feature_android_auto_desc)
                 )
                 AboutGlassCard(
-                    title = stringResource(R.string.features_title, majorVersion),
+                    title = stringResource(R.string.features_title, displayVersion),
                     icon = Icons.Outlined.AutoAwesome
                 ) {
                     features.forEachIndexed { idx, (icon, titleRes, descRes) ->
@@ -375,7 +374,7 @@ private data class AcousticArchiveData(
     val signatureCover: Bitmap?,
     val chainSummary: String?
 )
-
+@androidx.media3.common.util.UnstableApi
 @Composable
 private fun AcousticArchiveDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current

@@ -717,6 +717,14 @@
     <string name="share_toggle_spec">音质徽章</string>
     <string name="share_toggle_translation">双语译文</string>
     <string name="share_lyric_font_size">歌词字号</string>
+    <string name="share_toggle_qr">搜歌二维码</string>
+    <string name="share_qr_platform_hint">扫码跳转搜索平台：</string>
+    <string name="share_qr_netease">网易云</string>
+    <string name="share_qr_qq">QQ 音乐</string>
+    <string name="share_qr_spotify">Spotify</string>
+    <string name="share_qr_apple">Apple Music</string>
+    <string name="share_qr_youtube">YouTube Music</string>
+    <string name="share_qr_scan_caption">扫码搜歌 · %1$s</string>
     <string name="share_pick_lyrics_hint">点击勾选要印在卡片上的歌词（最多 4 句）</string>
     <string name="share_action_copy">复制信息</string>
     <string name="share_action_image">分享卡片</string>

@@ -138,8 +138,8 @@ Open **Settings → Audio Quality → Audio Chain Self-Check** or tap the qualit
 ### Interface
 
 - **Pure Dark UI + Material 3**: real-time cover-palette theming (`Cover Glow`), square / vinyl scrub cover styles, unified **2dp slim progress bar** (with optional live rhythm spectrum), and animated backgrounds such as Stardust with instant live reload
-- **Share Card Studio**: generates 1080×1440 PNG music cards (`Cover Poster` & `Lyric Quote` modes, glow/obsidian backgrounds, audio spec badge, bilingual translations & AURALIS watermark) or copies formatted track info
-- **Home-first onboarding & refreshed About screen**: two-page home-screen guide on first run (skippable anytime, replayable from Settings), `RenderEffect` frosted-glass sheets, Hub-and-subpage Settings, album/artist detail screens, alphabet scrubber, and MiniPlayer swipe gestures
+- **Share Card Studio**: generates 1080×1440 PNG music cards (`Cover Poster` & `Lyric Quote` modes, adjustable lyric font size, glow/obsidian backgrounds, audio spec badge, bilingual translations, `AURALIS` watermark, and optional scannable search QR codes for NetEase / QQ Music / Spotify / Apple Music / YouTube Music) or copies formatted track info
+- **Home-first onboarding & refreshed About screen**: two-page home-screen guide on first run (skippable anytime, replayable from Settings), refreshed dark-glass About page syncing Gradle version info with a 5-tap `AURALIS` Acoustic Archive Easter egg, `RenderEffect` frosted-glass sheets, Hub-and-subpage Settings, album/artist detail screens, alphabet scrubber, and MiniPlayer swipe gestures
 - Home screen widget (Glance)
 - Android Auto
 - Listening history & insights (period top tracks and playback distribution)

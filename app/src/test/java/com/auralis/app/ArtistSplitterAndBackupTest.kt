@@ -77,4 +77,28 @@ class ArtistSplitterAndBackupTest {
         assertEquals(true, picked.splitMultiArtists)
         assertTrue(picked.bannedLyrics!!.containsAll(listOf("a", "b")))
     }
+
+    @Test
+    fun shareCardQrSearchUrlMatchesEachPlatform() {
+        assertEquals(
+            "https://music.163.com/#/search/m/?s=Aimer+Brave+Shine",
+            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.NETEASE, "Aimer", "Brave Shine")
+        )
+        assertEquals(
+            "https://y.qq.com/n/ryqq/search?w=Jay+Chou",
+            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.QQ, "Jay", "Chou")
+        )
+        assertEquals(
+            "https://open.spotify.com/search/Mili%20World",
+            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.SPOTIFY, "Mili", "World")
+        )
+        assertEquals(
+            "https://music.apple.com/search?term=Mili+World",
+            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.APPLE, "Mili", "World")
+        )
+        assertEquals(
+            "https://music.youtube.com/search?q=EGOIST",
+            ShareCardQrHelper.buildSearchUrl(ShareQrPlatform.YOUTUBE, "EGOIST", "")
+        )
+    }
 }

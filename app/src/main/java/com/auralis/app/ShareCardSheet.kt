@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.*
+import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -23,7 +23,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -36,11 +35,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLEncoder
 
 /** 分享卡片模式：封面海报 vs 歌词金句。 */
 private enum class ShareCardMode { COVER, LYRICS }
@@ -48,10 +52,58 @@ private enum class ShareCardMode { COVER, LYRICS }
 /** 分享卡片底色风格：专辑流光渐变 vs 黑曜石极简暗底。 */
 private enum class ShareCardBgStyle { COVER_GLOW, OBSIDIAN }
 
+/** 分享卡片二维码可选搜歌平台。 */
+enum class ShareQrPlatform(val labelRes: Int) {
+    NETEASE(R.string.share_qr_netease),
+    QQ(R.string.share_qr_qq),
+    SPOTIFY(R.string.share_qr_spotify),
+    APPLE(R.string.share_qr_apple),
+    YOUTUBE(R.string.share_qr_youtube)
+}
+
+internal object ShareCardQrHelper {
+    fun buildSearchUrl(platform: ShareQrPlatform, title: String, artist: String): String {
+        val rawQuery = "$title $artist".trim().ifEmpty { "AURALIS" }
+        val encoded = URLEncoder.encode(rawQuery, "UTF-8")
+        return when (platform) {
+            ShareQrPlatform.NETEASE -> "https://music.163.com/#/search/m/?s=$encoded"
+            ShareQrPlatform.QQ -> "https://y.qq.com/n/ryqq/search?w=$encoded"
+            ShareQrPlatform.SPOTIFY -> "https://open.spotify.com/search/${encoded.replace("+", "%20")}"
+            ShareQrPlatform.APPLE -> "https://music.apple.com/search?term=$encoded"
+            ShareQrPlatform.YOUTUBE -> "https://music.youtube.com/search?q=$encoded"
+        }
+    }
+
+    fun renderQrBitmap(content: String, sizePx: Int = 220): Bitmap? = try {
+        val hints = mapOf(
+            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+            EncodeHintType.CHARACTER_SET to "UTF-8",
+            EncodeHintType.MARGIN to 1
+        )
+        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+        val w = matrix.width
+        val h = matrix.height
+        val pixels = IntArray(w * h)
+        val dark = 0xFF0A0D14.toInt()
+        val light = 0xFFF5F7FA.toInt()
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            for (x in 0 until w) {
+                pixels[rowOffset + x] = if (matrix.get(x, y)) dark else light
+            }
+        }
+        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, w, 0, 0, w, h)
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
 /**
  * 全屏播放器内的分享卡片工作室：
  * 实时生成 1080×1440 高清 PNG 预览图，支持切换「封面海报 / 歌词金句」、
- * 背景风格、音质规格徽章与双语译文，并通过 FileProvider 分享图片或复制文本。
+ * 歌词字号调节、背景风格、音质规格徽章、多平台搜歌二维码与双语译文。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,6 +120,7 @@ fun ShareCardSheetContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE) }
 
     val nonBlankLyrics = remember(lrcLines) {
         lrcLines.mapIndexedNotNull { idx, line ->
@@ -84,6 +137,12 @@ fun ShareCardSheetContent(
     var showSpecBadge by remember(audioPath) { mutableStateOf(true) }
     var showTranslation by remember(audioPath) { mutableStateOf(true) }
     var lyricFontScale by remember(audioPath) { mutableFloatStateOf(1.0f) }
+
+    var showQrCode by remember { mutableStateOf(prefs.getBoolean("share_qr_enabled", true)) }
+    var qrPlatform by remember {
+        val saved = prefs.getString("share_qr_platform", ShareQrPlatform.NETEASE.name)
+        mutableStateOf(ShareQrPlatform.entries.firstOrNull { it.name == saved } ?: ShareQrPlatform.NETEASE)
+    }
 
     // 默认选中当前播放行（及紧随其后的一句非空歌词），方便用户点一下即可直接出图
     var selectedIndices by remember(audioPath, hasLyrics) {
@@ -106,15 +165,22 @@ fun ShareCardSheetContent(
     }
 
     val specLabel = remember(spec, audioPath) { buildShareSpecLabel(spec, audioPath) }
+    val qrSearchUrl = remember(showQrCode, qrPlatform, title, artist) {
+        if (showQrCode) ShareCardQrHelper.buildSearchUrl(qrPlatform, title, artist) else null
+    }
+    val qrPlatformName = stringResource(qrPlatform.labelRes)
+    val qrCaptionText = stringResource(R.string.share_qr_scan_caption, qrPlatformName)
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isExporting by remember { mutableStateOf(false) }
 
     LaunchedEffect(
         audioPath, title, artist, album, specLabel,
-        coverBitmap, mode, bgStyle, showSpecBadge, showTranslation, lyricFontScale, selectedLines, albumPalette
+        coverBitmap, mode, bgStyle, showSpecBadge, showTranslation,
+        lyricFontScale, qrSearchUrl, qrCaptionText, selectedLines, albumPalette
     ) {
         val rendered = withContext(Dispatchers.Default) {
+            val qrBmp = qrSearchUrl?.let { ShareCardQrHelper.renderQrBitmap(it, 220) }
             renderShareCardBitmap(
                 context = context,
                 title = title,
@@ -128,7 +194,9 @@ fun ShareCardSheetContent(
                 specLabel = if (showSpecBadge) specLabel else null,
                 selectedLyrics = selectedLines,
                 includeTranslation = showTranslation,
-                lyricFontScale = lyricFontScale
+                lyricFontScale = lyricFontScale,
+                qrBitmap = qrBmp,
+                qrCaption = if (qrBmp != null) qrCaptionText else null
             )
         }
         previewBitmap = rendered
@@ -164,7 +232,7 @@ fun ShareCardSheetContent(
             val previewImg: ImageBitmap? = remember(previewBitmap) { previewBitmap?.asImageBitmap() }
             Surface(
                 modifier = Modifier
-                    .heightIn(max = 280.dp)
+                    .heightIn(max = 272.dp)
                     .aspectRatio(3f / 4f),
                 shape = RoundedCornerShape(18.dp),
                 color = Color(0xFF0A0D14),
@@ -188,7 +256,7 @@ fun ShareCardSheetContent(
 
         Spacer(Modifier.height(12.dp))
 
-        // 模式、背景、附加徽章切换
+        // 模式、背景、附加徽章与二维码开关
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -232,12 +300,50 @@ fun ShareCardSheetContent(
                     leadingIcon = { Icon(Icons.Outlined.HighQuality, null, Modifier.size(15.dp)) }
                 )
             }
+            FilterChip(
+                selected = showQrCode,
+                onClick = {
+                    showQrCode = !showQrCode
+                    prefs.edit().putBoolean("share_qr_enabled", showQrCode).apply()
+                },
+                label = { Text(stringResource(R.string.share_toggle_qr), fontSize = 12.sp) },
+                leadingIcon = { Icon(Icons.Outlined.QrCode2, null, Modifier.size(15.dp)) }
+            )
             if (mode == ShareCardMode.LYRICS && hasAnyTranslation) {
                 FilterChip(
                     selected = showTranslation,
                     onClick = { showTranslation = !showTranslation },
                     label = { Text(stringResource(R.string.share_toggle_translation), fontSize = 12.sp) }
                 )
+            }
+        }
+
+        // 二维码目标搜索平台选择条
+        if (showQrCode) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.share_qr_platform_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ShareQrPlatform.entries.forEach { platform ->
+                    val selected = qrPlatform == platform
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            qrPlatform = platform
+                            prefs.edit().putString("share_qr_platform", platform.name).apply()
+                        },
+                        label = { Text(stringResource(platform.labelRes), fontSize = 11.sp) }
+                    )
+                }
             }
         }
 
@@ -286,7 +392,7 @@ fun ShareCardSheetContent(
                 border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.10f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 124.dp)
+                    .heightIn(max = 120.dp)
             ) {
                 LazyColumn(
                     state = lyricListState,
@@ -351,10 +457,11 @@ fun ShareCardSheetContent(
                         artist = artist,
                         specLabel = if (showSpecBadge) specLabel else null,
                         selectedLyrics = if (mode == ShareCardMode.LYRICS) selectedLines else emptyList(),
-                        includeTranslation = showTranslation
+                        includeTranslation = showTranslation,
+                        searchUrl = qrSearchUrl
                     )
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("Auralis Song", infoText))
+                    cm.setPrimaryClip(ClipData.newPlainText("AURALIS Song", infoText))
                     Toast.makeText(context, context.getString(R.string.share_copied_toast), Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.weight(1f)
@@ -380,7 +487,8 @@ fun ShareCardSheetContent(
                                 artist = artist,
                                 specLabel = if (showSpecBadge) specLabel else null,
                                 selectedLyrics = if (mode == ShareCardMode.LYRICS) selectedLines else emptyList(),
-                                includeTranslation = showTranslation
+                                includeTranslation = showTranslation,
+                                searchUrl = qrSearchUrl
                             )
                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "image/png"
@@ -438,7 +546,8 @@ private fun buildShareCopyText(
     artist: String,
     specLabel: String?,
     selectedLyrics: List<LrcLine>,
-    includeTranslation: Boolean
+    includeTranslation: Boolean,
+    searchUrl: String? = null
 ): String = buildString {
     append("《").append(title).append("》- ").append(artist)
     if (!specLabel.isNullOrBlank()) {
@@ -454,9 +563,12 @@ private fun buildShareCopyText(
             }
         }
     }
+    if (!searchUrl.isNullOrBlank()) {
+        append("\n\n").append(searchUrl)
+    }
 }
 
-private fun saveShareCardAndGetUri(context: Context, bmp: Bitmap): android.net.Uri? = try {
+private fun saveShareCardAndGetUri(context: Context, bmp: Bitmap): Uri? = try {
     val dir = File(context.cacheDir, "share_cards").apply { mkdirs() }
     dir.listFiles()?.forEach { old -> old.delete() }
     val outFile = File(dir, "auralis_card_${System.currentTimeMillis()}.png")
@@ -482,7 +594,9 @@ private fun renderShareCardBitmap(
     specLabel: String?,
     selectedLyrics: List<LrcLine>,
     includeTranslation: Boolean,
-    lyricFontScale: Float = 1.0f
+    lyricFontScale: Float = 1.0f,
+    qrBitmap: Bitmap? = null,
+    qrCaption: String? = null
 ): Bitmap {
     val w = 1080
     val h = 1440
@@ -507,7 +621,6 @@ private fun renderShareCardBitmap(
         }
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
 
-        // 柔光径向光斑
         val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 w * 0.28f, h * 0.24f, w * 0.85f,
@@ -534,13 +647,12 @@ private fun renderShareCardBitmap(
     val contentW = w - padX * 2f
 
     if (mode == ShareCardMode.COVER) {
-        // 封面海报模式：大尺寸居中圆角封面 + 曲目信息
-        val artSize = 720f
+        val artSize = 700f
         val artLeft = (w - artSize) / 2f
-        val artTop = 128f
+        val artTop = 122f
         drawRoundedCover(canvas, cover, seedPath, artLeft, artTop, artSize, 42f)
 
-        val titleY = artTop + artSize + 64f
+        val titleY = artTop + artSize + 60f
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFF5F7FA.toInt()
             textSize = 54f
@@ -555,10 +667,10 @@ private fun renderShareCardBitmap(
         titleLayout.draw(canvas)
         canvas.restore()
 
-        val artistY = titleY + titleLayout.height + 18f
+        val artistY = titleY + titleLayout.height + 16f
         val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = withAlpha(0xFFE6ECF5.toInt(), 0.78f)
-            textSize = 34f
+            textSize = 33f
         }
         val artistLine = if (album.isNotBlank() && album != "<unknown>") "$artist · $album" else artist
         val artistLayout = StaticLayout.Builder.obtain(artistLine, 0, artistLine.length, artistPaint, contentW.toInt())
@@ -569,9 +681,8 @@ private fun renderShareCardBitmap(
         artistLayout.draw(canvas)
         canvas.restore()
     } else {
-        // 歌词金句模式：顶部曲目栏 + 大号引导引号 + 歌词正文
         val thumbSize = 152f
-        val thumbTop = 112f
+        val thumbTop = 110f
         drawRoundedCover(canvas, cover, seedPath, padX, thumbTop, thumbSize, 24f)
 
         val metaLeft = padX + thumbSize + 30f
@@ -599,16 +710,14 @@ private fun renderShareCardBitmap(
         headerArtist.draw(canvas)
         canvas.restore()
 
-        // 装饰引号
         val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = withAlpha(readableAccent, 0.72f)
-            textSize = 128f
+            textSize = 124f
             typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
         }
-        canvas.drawText("“", padX - 6f, 430f, quotePaint)
+        canvas.drawText("“", padX - 6f, 420f, quotePaint)
 
-        // 歌词正文区
-        var cursorY = 475f
+        var cursorY = 462f
         val baseLyricSize = when {
             selectedLyrics.size <= 2 -> 50f
             selectedLyrics.size == 3 -> 43f
@@ -624,7 +733,7 @@ private fun renderShareCardBitmap(
             color = withAlpha(0xFFD8E0EE.toInt(), 0.70f)
             textSize = lyricSize * 0.66f
         }
-        val maxLyricsBottom = 1170f
+        val maxLyricsBottom = 1145f
         selectedLyrics.forEach { line ->
             if (cursorY > maxLyricsBottom) return@forEach
             val lLayout = StaticLayout.Builder.obtain(line.text, 0, line.text.length, lyricPaint, contentW.toInt())
@@ -654,39 +763,14 @@ private fun renderShareCardBitmap(
         }
     }
 
-    // 底部 Footer：分隔线 + 音质徽章 + Auralis Logo 水印
-    val footerTop = 1246f
+    // 底部 Footer：分隔线 + 音质徽章 + AURALIS 品牌 + 可选搜歌二维码
+    val footerTop = 1218f
     val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = withAlpha(0xFFFFFFFF.toInt(), 0.14f)
         strokeWidth = 2f
     }
     canvas.drawLine(padX, footerTop, w - padX, footerTop, dividerPaint)
 
-    if (!specLabel.isNullOrBlank()) {
-        val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = readableAccent
-            textSize = 24f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val badgeW = badgePaint.measureText(specLabel) + 40f
-        val badgeRect = RectF(padX, footerTop + 42f, padX + badgeW, footerTop + 98f)
-        val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = withAlpha(readableAccent, 0.14f)
-        }
-        val badgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.8f
-            color = withAlpha(readableAccent, 0.42f)
-        }
-        canvas.drawRoundRect(badgeRect, 28f, 28f, badgeFill)
-        canvas.drawRoundRect(badgeRect, 28f, 28f, badgeStroke)
-        canvas.drawText(specLabel, padX + 20f, footerTop + 78f, badgePaint)
-    }
-
-    // 右下角 Auralis Logo + 文字品牌标识
-    val logoSize = 62f
-    val logoRight = w - padX
-    val logoTop = footerTop + 39f
     val logoBmp = try {
         BitmapFactory.decodeResource(context.resources, R.drawable.auralis_logo)
     } catch (_: Exception) {
@@ -705,23 +789,91 @@ private fun renderShareCardBitmap(
     val brandName = "AURALIS"
     val subText = "Hi-Res Audio"
     val brandTextW = maxOf(brandTextPaint.measureText(brandName), subBrandPaint.measureText(subText))
+    val logoSize = 60f
 
-    if (logoBmp != null) {
-        val logoStartX = logoRight - brandTextW - 18f - logoSize
-        val logoRect = RectF(logoStartX, logoTop, logoStartX + logoSize, logoTop + logoSize)
-        val save = canvas.save()
-        val path = Path().apply { addRoundRect(logoRect, 16f, 16f, Path.Direction.CW) }
-        canvas.clipPath(path)
-        canvas.drawBitmap(logoBmp, null, logoRect, Paint(Paint.FILTER_BITMAP_FLAG))
-        canvas.restoreToCount(save)
-        val textX = logoStartX + logoSize + 16f
-        canvas.drawText(brandName, textX, logoTop + 30f, brandTextPaint)
-        canvas.drawText(subText, textX, logoTop + 55f, subBrandPaint)
+    if (qrBitmap != null) {
+        // 左侧：AURALIS 品牌标志 + 下方音质规格徽章
+        val brandTop = footerTop + 34f
+        var textX = padX
+        if (logoBmp != null) {
+            val logoRect = RectF(padX, brandTop, padX + logoSize, brandTop + logoSize)
+            val save = canvas.save()
+            val path = Path().apply { addRoundRect(logoRect, 15f, 15f, Path.Direction.CW) }
+            canvas.clipPath(path)
+            canvas.drawBitmap(logoBmp, null, logoRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            canvas.restoreToCount(save)
+            textX = padX + logoSize + 16f
+        }
+        canvas.drawText(brandName, textX, brandTop + 29f, brandTextPaint)
+        canvas.drawText(subText, textX, brandTop + 54f, subBrandPaint)
+
+        if (!specLabel.isNullOrBlank()) {
+            drawSpecPill(canvas, specLabel, readableAccent, padX, footerTop + 114f)
+        }
+
+        // 右侧：白底圆角搜歌二维码卡片 + 底部提示文字
+        val qrCardSize = 128f
+        val qrLeft = w - padX - qrCardSize
+        val qrTop = footerTop + 28f
+        val qrCardRect = RectF(qrLeft, qrTop, qrLeft + qrCardSize, qrTop + qrCardSize)
+        val qrBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF5F7FA.toInt() }
+        canvas.drawRoundRect(qrCardRect, 16f, 16f, qrBgPaint)
+        val qrInset = 8f
+        val qrDst = RectF(qrLeft + qrInset, qrTop + qrInset, qrLeft + qrCardSize - qrInset, qrTop + qrCardSize - qrInset)
+        canvas.drawBitmap(qrBitmap, null, qrDst, Paint(Paint.FILTER_BITMAP_FLAG))
+
+        if (!qrCaption.isNullOrBlank()) {
+            val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = withAlpha(0xFFDCE4F2.toInt(), 0.72f)
+                textSize = 18f
+            }
+            val capW = captionPaint.measureText(qrCaption)
+            val capX = (qrLeft + (qrCardSize - capW) / 2f).coerceAtMost(w - padX - capW)
+            canvas.drawText(qrCaption, capX, qrTop + qrCardSize + 24f, captionPaint)
+        }
     } else {
-        canvas.drawText(brandName, logoRight - brandTextPaint.measureText(brandName), logoTop + 40f, brandTextPaint)
+        // 无二维码：左放音质徽章，右放 AURALIS 品牌水印
+        if (!specLabel.isNullOrBlank()) {
+            drawSpecPill(canvas, specLabel, readableAccent, padX, footerTop + 48f)
+        }
+        val logoRight = w - padX
+        val logoTop = footerTop + 46f
+        if (logoBmp != null) {
+            val logoStartX = logoRight - brandTextW - 18f - logoSize
+            val logoRect = RectF(logoStartX, logoTop, logoStartX + logoSize, logoTop + logoSize)
+            val save = canvas.save()
+            val path = Path().apply { addRoundRect(logoRect, 15f, 15f, Path.Direction.CW) }
+            canvas.clipPath(path)
+            canvas.drawBitmap(logoBmp, null, logoRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            canvas.restoreToCount(save)
+            val textX = logoStartX + logoSize + 16f
+            canvas.drawText(brandName, textX, logoTop + 29f, brandTextPaint)
+            canvas.drawText(subText, textX, logoTop + 54f, subBrandPaint)
+        } else {
+            canvas.drawText(brandName, logoRight - brandTextPaint.measureText(brandName), logoTop + 38f, brandTextPaint)
+        }
     }
 
     return bmp
+}
+
+private fun drawSpecPill(canvas: Canvas, specLabel: String, accentArgb: Int, left: Float, top: Float) {
+    val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accentArgb
+        textSize = 23f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val badgeW = badgePaint.measureText(specLabel) + 36f
+    val badgeRect = RectF(left, top, left + badgeW, top + 52f)
+    val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(accentArgb, 0.14f) }
+    val badgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.8f
+        color = withAlpha(accentArgb, 0.42f)
+    }
+    canvas.drawRoundRect(badgeRect, 26f, 26f, badgeFill)
+    canvas.drawRoundRect(badgeRect, 26f, 26f, badgeStroke)
+    canvas.drawText(specLabel, left + 18f, top + 34f, badgePaint)
 }
 
 private fun drawRoundedCover(
@@ -747,7 +899,6 @@ private fun drawRoundedCover(
     val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
     canvas.clipPath(clip)
     if (cover != null) {
-        // CenterCrop 比例裁剪，避免非正方形封面被拉伸变形
         val scale = maxOf(size / cover.width.toFloat(), size / cover.height.toFloat())
         val drawW = cover.width * scale
         val drawH = cover.height * scale
