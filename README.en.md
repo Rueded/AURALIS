@@ -191,6 +191,10 @@ Go to [Releases](https://github.com/Rueded/AURALIS/releases) and download the fi
 | `SHA256SUMS.txt` | SHA-256 checksums for verifying APK integrity |
 | `*.idsig` / `Source code` | Incremental signature sidecar and source archives — regular users can ignore these |
 
+> **Migrating from `debug.apk` to signed `release.apk`**:  
+> The `debug` build and signed `release` build use different signing keys, so Android cannot install `release.apk` directly over an existing `debug.apk` (it will fail with a signature mismatch).  
+> If you previously installed a `debug` build, first back up your library data in **Settings → Cloud Backup → Back up now** (saves favorites, playlists, listening history, EQ presets, and preferences — and remember your backup passphrase if enabled). Then **uninstall the `debug` app**, download and install `AURALIS_v*-release.apk`, and tap **Restore from cloud** under **Settings → Cloud Backup**.
+
 **Requirements**: Android 10 (API 29) or later. USB bit-perfect needs Android 14 (API 34) or later and a compatible USB DAC.
 
 ### First run
