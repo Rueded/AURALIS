@@ -55,7 +55,7 @@ jobs:
               --key-pass "pass:${KEY_PASS}" \
               --out dist/AURALIS-release.apk \
               dist/AURALIS-aligned.apk
-            rm -f release.keystore dist/AURALIS-aligned.apk
+            rm -f release.keystore dist/AURALIS-aligned.apk dist/*.idsig
             echo "signed=true" >> "$GITHUB_OUTPUT"
           elif [ -f "$UNSIGNED" ]; then
             cp "$UNSIGNED" dist/AURALIS-release-unsigned.apk

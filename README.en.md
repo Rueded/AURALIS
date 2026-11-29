@@ -181,7 +181,15 @@ Takes 20 seconds of PCM around the one-third mark, applies a Hann window, runs a
 
 ### Install
 
-Download the latest APK from [Releases](https://github.com/Rueded/AURALIS/releases) and install it.
+Go to [Releases](https://github.com/Rueded/AURALIS/releases) and download the file matching your device:
+
+| File | Description |
+|---|---|
+| `AURALIS_v*-release.apk` | **Recommended for daily use (signed Android release build)** — smaller size and optimal runtime performance; install this on phones/tablets |
+| `AURALIS_v*-debug.apk` | Debug build for testing and log collection only; uses a debug key, so uninstall the other variant before switching between `release` and `debug` |
+| `AuralisHub-win64.exe` / `Setup.bat` | **Windows companion app (Auralis PC Hub)** for wireless transfers, ReplayGain tagging, and LAN sync (pick the standalone `.exe`, or `Setup.bat` for source setup) |
+| `SHA256SUMS.txt` | SHA-256 checksums for verifying APK integrity |
+| `*.idsig` / `Source code` | Incremental signature sidecar and source archives — regular users can ignore these |
 
 **Requirements**: Android 10 (API 29) or later. USB bit-perfect needs Android 14 (API 34) or later and a compatible USB DAC.
 

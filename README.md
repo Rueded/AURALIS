@@ -181,7 +181,15 @@ flowchart LR
 
 ### 安装
 
-从 [Releases](https://github.com/Rueded/AURALIS/releases) 下载最新的 APK，安装即可。
+前往 [Releases](https://github.com/Rueded/AURALIS/releases) 页面，按设备与用途选择对应文件下载：
+
+| 文件 | 用途说明 |
+|---|---|
+| `AURALIS_v*-release.apk` | **日常使用推荐（Android 正式签名版）**，体积更小、运行性能最佳，普通手机/平板下载安装这个即可 |
+| `AURALIS_v*-debug.apk` | 调试测试版，仅在排查崩溃或收集日志时使用；无法与 `release` 版同时覆盖安装（若切换版本需先卸载原版本） |
+| `AuralisHub-win64.exe` / `Setup.bat` | **Windows 电脑配套端（Auralis PC Hub）**，用于跨设备传歌、ReplayGain 写入与局域网管理（二选一：免安装直开 `.exe`，或用 `Setup.bat` 源码部署） |
+| `SHA256SUMS.txt` | 安装包 SHA-256 校验值清单，可供核对文件完整性 |
+| `*.idsig` / `Source code` | 仅作增量签名索引或源码归档用途，普通用户无需下载 |
 
 **系统要求**：Android 10（API 29）及以上。USB Bit-perfect 需要 Android 14（API 34）及以上，并且外接支持的 USB DAC。
 
