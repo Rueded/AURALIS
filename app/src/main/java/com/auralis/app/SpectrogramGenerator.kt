@@ -2,6 +2,7 @@ package com.auralis.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.media.AudioFormat
 import android.media.MediaCodec
@@ -10,17 +11,154 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.util.Log
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteOrder
 import kotlin.math.log10
 import kotlin.math.sqrt
 
 object SpectrogramGenerator {
     private const val TAG = "SpectrogramGenerator"
+    private const val CACHE_DIR_NAME = "spek_cache_v2"
+    private const val MAX_DISK_CACHE_BYTES = 150L * 1024L * 1024L
+    private const val MAX_DISK_CACHE_ENTRIES = 150
+
+    private val memoryCache = LruCache<String, Result>(8)
+
+    private fun cacheDir(context: Context): File =
+        File(context.applicationContext.filesDir, CACHE_DIR_NAME).apply { if (!exists()) mkdirs() }
+
+    private fun activeLocaleTag(context: Context): String {
+        val locales = context.resources.configuration.locales
+        return if (locales.isEmpty) "" else locales[0].toLanguageTag()
+    }
+
+    private fun cacheKeyFor(sourcePath: String, localeTag: String): String =
+        CoverArtCache.pathToKey("$sourcePath|$localeTag")
+
+    /** 从内存或磁盘持久化缓存恢复之前已经检测过的 Spek 频谱结果，避免重启 App 后重新解码计算。 */
+    suspend fun loadCached(audioPath: String, context: Context): Result? = withContext(Dispatchers.IO) {
+        if (audioPath.isBlank()) return@withContext null
+        val sourcePath = CueSheetParser.sourcePath(audioPath)
+        val file = File(sourcePath)
+        if (!file.exists()) return@withContext null
+
+        val localeTag = activeLocaleTag(context)
+        val key = cacheKeyFor(sourcePath, localeTag)
+        val expectedSize = file.length()
+        val expectedMtime = file.lastModified()
+
+        memoryCache.get(key)?.let { cached ->
+            // 内存缓存同样检查磁盘元数据是否被修改
+            val metaFile = File(cacheDir(context), "$key.json")
+            if (metaFile.exists()) {
+                val meta = runCatching { JSONObject(metaFile.readText()) }.getOrNull()
+                if (meta != null &&
+                    meta.optLong("fileSize", -1L) == expectedSize &&
+                    meta.optLong("lastModified", -1L) == expectedMtime
+                ) {
+                    return@withContext cached
+                }
+            }
+        }
+
+        val dir = cacheDir(context)
+        val metaFile = File(dir, "$key.json")
+        val pngFile = File(dir, "$key.png")
+        if (!metaFile.exists() || !pngFile.exists()) return@withContext null
+
+        return@withContext try {
+            val meta = JSONObject(metaFile.readText())
+            if (meta.optLong("fileSize", -1L) != expectedSize ||
+                meta.optLong("lastModified", -1L) != expectedMtime ||
+                meta.optString("locale", "") != localeTag
+            ) {
+                null
+            } else {
+                val bmp = BitmapFactory.decodeFile(pngFile.absolutePath) ?: return@withContext null
+                val result = Result(
+                    bitmap = bmp,
+                    cutoffHz = meta.optDouble("cutoffHz", 0.0).toFloat(),
+                    verdict = meta.optString("verdict", ""),
+                    verdictDetails = meta.optString("verdictDetails", ""),
+                    isLossless = meta.optBoolean("isLossless", false),
+                    sampleRate = meta.optInt("sampleRate", 44100),
+                    level = meta.optInt("level", 0),
+                    isFullTrack = meta.optBoolean("isFullTrack", false),
+                    durationUs = meta.optLong("durationUs", 0L)
+                )
+                if (result.verdict.isBlank()) {
+                    null
+                } else {
+                    memoryCache.put(key, result)
+                    result
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read Spek cache: ${e.message}")
+            null
+        }
+    }
+
+    private fun saveToCache(sourcePath: String, file: File, result: Result, context: Context) {
+        try {
+            val localeTag = activeLocaleTag(context)
+            val key = cacheKeyFor(sourcePath, localeTag)
+            memoryCache.put(key, result)
+
+            val dir = cacheDir(context)
+            val pngTmp = File(dir, "$key.png.tmp")
+            val pngFile = File(dir, "$key.png")
+            FileOutputStream(pngTmp).use { fos ->
+                result.bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            }
+            if (!pngTmp.renameTo(pngFile)) {
+                pngTmp.copyTo(pngFile, overwrite = true)
+                pngTmp.delete()
+            }
+
+            val meta = JSONObject().apply {
+                put("fileSize", file.length())
+                put("lastModified", file.lastModified())
+                put("locale", localeTag)
+                put("cutoffHz", result.cutoffHz.toDouble())
+                put("verdict", result.verdict)
+                put("verdictDetails", result.verdictDetails)
+                put("isLossless", result.isLossless)
+                put("sampleRate", result.sampleRate)
+                put("level", result.level)
+                put("isFullTrack", result.isFullTrack)
+                put("durationUs", result.durationUs)
+            }
+            val metaFile = File(dir, "$key.json")
+            metaFile.writeText(meta.toString())
+            trimDiskCache(dir)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to save Spek cache: ${e.message}")
+        }
+    }
+
+    private fun trimDiskCache(dir: File) {
+        val metas = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return
+        var totalBytes = dir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+        if (metas.size <= MAX_DISK_CACHE_ENTRIES && totalBytes <= MAX_DISK_CACHE_BYTES) return
+        val sortedOldest = metas.sortedBy { it.lastModified() }
+        var remaining = metas.size
+        for (meta in sortedOldest) {
+            if (remaining <= MAX_DISK_CACHE_ENTRIES && totalBytes <= MAX_DISK_CACHE_BYTES) break
+            val png = File(dir, meta.name.removeSuffix(".json") + ".png")
+            totalBytes -= meta.length() + if (png.exists()) png.length() else 0L
+            meta.delete()
+            png.delete()
+            remaining--
+        }
+    }
 
     data class Result(
         val bitmap: Bitmap,
@@ -166,7 +304,8 @@ object SpectrogramGenerator {
         fullTrack: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
     ): Result? = withContext(Dispatchers.IO) {
-        val file = File(audioPath)
+        val sourcePath = CueSheetParser.sourcePath(audioPath)
+        val file = File(sourcePath)
         if (!file.exists()) {
             Log.e(TAG, "Audio file does not exist: $audioPath")
             return@withContext null
@@ -179,7 +318,7 @@ object SpectrogramGenerator {
             }
         } catch (e: Exception) {
             try {
-                extractor.setDataSource(audioPath)
+                extractor.setDataSource(sourcePath)
             } catch (e2: Exception) {
                 Log.e(TAG, "Failed to set data source: ${e2.message}")
                 extractor.release()
@@ -213,7 +352,7 @@ object SpectrogramGenerator {
         // 双重校验时长：某些无损/压缩音轨 MediaFormat 返回 0 或偏差较大，用 MediaMetadataRetriever 修正
         try {
             val mmr = MediaMetadataRetriever()
-            mmr.setDataSource(audioPath)
+            mmr.setDataSource(sourcePath)
             val ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             if (ms > 0L) {
                 val mmrUs = ms * 1000L
@@ -698,8 +837,10 @@ object SpectrogramGenerator {
             onProgress?.invoke(1.0f)
         }
 
+        val finalResult = Result(bmp, cutoffHz, verdict, verdictDetails, isLossless, sampleRate, level, fullTrack, finalDurationUs)
+        saveToCache(sourcePath, file, finalResult, context)
         Log.d(TAG, "Acoustic detection completed: $cutoffHz Hz -> $verdict")
-        return@withContext Result(bmp, cutoffHz, verdict, verdictDetails, isLossless, sampleRate, level, fullTrack, finalDurationUs)
+        return@withContext finalResult
     }
 
     private fun fft(re: FloatArray, im: FloatArray) {

@@ -21,7 +21,7 @@ Bit-perfect · DSD (DoP) · Audio chain self-check · Multi-source lyrics · LAN
 
 [Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
 
-<img src="docs/screenshots/hero.jpg" width="860" alt="AURALIS">
+<img src="docs/screenshots/land.jpg" width="860" alt="AURALIS">
 
 </div>
 
@@ -99,21 +99,26 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 ## Screenshots
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/player.jpg" width="250" alt="Player"><br><sub>Player</sub></td><td align="center"><img src="docs/screenshots/lyrics.jpg" width="250" alt="Lyrics"><br><sub>Lyrics</sub></td><td align="center"><img src="docs/screenshots/library.jpg" width="250" alt="Library"><br><sub>Library</sub></td></tr>
-<tr><td align="center"><img src="docs/screenshots/details.jpg" width="250" alt="Song details"><br><sub>Song details</sub></td><td align="center"><img src="docs/screenshots/spectrogram.jpg" width="250" alt="Spectrogram"><br><sub>Spectrogram</sub></td><td align="center"><img src="docs/screenshots/nearby.jpg" width="250" alt="Nearby transfer"><br><sub>Nearby transfer</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/fullscreen.jpg" width="250" alt="Player"><br><sub>Player</sub></td><td align="center"><img src="docs/screenshots/lyrics.jpg" width="250" alt="Lyrics"><br><sub>Lyrics</sub></td><td align="center"><img src="docs/screenshots/main.jpg" width="250" alt="Library"><br><sub>Library</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/audiochain.jpg" width="250" alt="Audio chain self-check"><br><sub>Audio chain self-check</sub></td><td align="center"><img src="docs/screenshots/details.jpg" width="250" alt="Song details"><br><sub>Song details</sub></td><td align="center"><img src="docs/screenshots/spek.jpg" width="250" alt="Full-track spectrogram"><br><sub>Full-track spectrogram</sub></td></tr>
 </table>
 
 <details>
-<summary><b>More screenshots (vinyl cover, stardust background, equalizer, landscape)</b></summary>
+<summary><b>More screenshots (vinyl cover, equalizer, Nearby transfer, artist & history, landscape modes)</b></summary>
 
 <br>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/vinyl.jpg" width="200" alt="Vinyl cover"><br><sub>Vinyl cover</sub></td><td align="center"><img src="docs/screenshots/starry-cover.jpg" width="200" alt="Stardust background"><br><sub>Stardust background</sub></td><td align="center"><img src="docs/screenshots/equalizer.jpg" width="200" alt="Equalizer"><br><sub>Equalizer</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/vinyl.jpg" width="240" alt="Vinyl cover"><br><sub>Vinyl cover</sub></td><td align="center"><img src="docs/screenshots/eq.jpg" width="240" alt="Equalizer"><br><sub>Equalizer</sub></td><td align="center"><img src="docs/screenshots/nearby.jpg" width="240" alt="Nearby transfer"><br><sub>Nearby transfer</sub></td></tr>
 </table>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/player-land.jpg" width="400" alt="Landscape player"><br><sub>Landscape player</sub></td><td align="center"><img src="docs/screenshots/starry-lyrics-land.jpg" width="400" alt="Landscape lyrics (stardust)"><br><sub>Landscape lyrics (stardust)</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/artist.jpg" width="280" alt="Artist view"><br><sub>Artist view</sub></td><td align="center"><img src="docs/screenshots/history.jpg" width="280" alt="Listening history"><br><sub>Listening history</sub></td></tr>
+</table>
+
+<table>
+<tr><td align="center"><img src="docs/screenshots/horizon_land.jpg" width="400" alt="Landscape lyrics (Horizon)"><br><sub>Landscape lyrics (Horizon)</sub></td><td align="center"><img src="docs/screenshots/stardust_land.jpg" width="400" alt="Landscape lyrics (Stardust)"><br><sub>Landscape lyrics (Stardust)</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/vinyl_land.jpg" width="400" alt="Landscape vinyl"><br><sub>Landscape vinyl</sub></td><td align="center"><img src="docs/screenshots/oled_land.jpg" width="400" alt="Landscape pure OLED"><br><sub>Landscape pure OLED</sub></td></tr>
 </table>
 
 </details>

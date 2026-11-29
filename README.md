@@ -21,7 +21,7 @@ Bit-perfect · DSD (DoP) · 音频链路自检 · 多源歌词 · 局域网互�
 
 [Bit-perfect](#bit-perfect-无损输出) · [截图](#截图) · [特性](#特性) · [快速开始](#快速开始) · [工作原理](#工作原理) · [构建](#从源码构建) · [常见问题](#常见问题) · [贡献](#参与贡献)
 
-<img src="docs/screenshots/hero.jpg" width="860" alt="AURALIS">
+<img src="docs/screenshots/land.jpg" width="860" alt="AURALIS">
 
 </div>
 
@@ -99,21 +99,26 @@ flowchart LR
 ## 截图
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/player.jpg" width="250" alt="播放页"><br><sub>播放页</sub></td><td align="center"><img src="docs/screenshots/lyrics.jpg" width="250" alt="歌词页"><br><sub>歌词页</sub></td><td align="center"><img src="docs/screenshots/library.jpg" width="250" alt="曲库"><br><sub>曲库</sub></td></tr>
-<tr><td align="center"><img src="docs/screenshots/details.jpg" width="250" alt="歌曲详情"><br><sub>歌曲详情</sub></td><td align="center"><img src="docs/screenshots/spectrogram.jpg" width="250" alt="频谱分析"><br><sub>频谱分析</sub></td><td align="center"><img src="docs/screenshots/nearby.jpg" width="250" alt="Nearby 互传"><br><sub>Nearby 互传</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/fullscreen.jpg" width="250" alt="播放页"><br><sub>播放页</sub></td><td align="center"><img src="docs/screenshots/lyrics.jpg" width="250" alt="歌词页"><br><sub>歌词页</sub></td><td align="center"><img src="docs/screenshots/main.jpg" width="250" alt="曲库"><br><sub>曲库</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/audiochain.jpg" width="250" alt="音频链路自检"><br><sub>音频链路自检</sub></td><td align="center"><img src="docs/screenshots/details.jpg" width="250" alt="歌曲详情"><br><sub>歌曲详情</sub></td><td align="center"><img src="docs/screenshots/spek.jpg" width="250" alt="全曲频谱分析"><br><sub>全曲频谱分析</sub></td></tr>
 </table>
 
 <details>
-<summary><b>更多截图（唱片封面、星尘背景、均衡器、横屏）</b></summary>
+<summary><b>更多截图（唱片封面、均衡器、Nearby 互传、歌手与统计、横屏多种背景）</b></summary>
 
 <br>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/vinyl.jpg" width="200" alt="唱片封面"><br><sub>唱片封面</sub></td><td align="center"><img src="docs/screenshots/starry-cover.jpg" width="200" alt="星尘背景"><br><sub>星尘背景</sub></td><td align="center"><img src="docs/screenshots/equalizer.jpg" width="200" alt="均衡器"><br><sub>均衡器</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/vinyl.jpg" width="240" alt="唱片封面"><br><sub>唱片封面</sub></td><td align="center"><img src="docs/screenshots/eq.jpg" width="240" alt="均衡器"><br><sub>均衡器</sub></td><td align="center"><img src="docs/screenshots/nearby.jpg" width="240" alt="Nearby 互传"><br><sub>Nearby 互传</sub></td></tr>
 </table>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/player-land.jpg" width="400" alt="横屏播放页"><br><sub>横屏播放页</sub></td><td align="center"><img src="docs/screenshots/starry-lyrics-land.jpg" width="400" alt="横屏歌词页（星尘背景）"><br><sub>横屏歌词页（星尘背景）</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/artist.jpg" width="280" alt="歌手详情"><br><sub>歌手详情</sub></td><td align="center"><img src="docs/screenshots/history.jpg" width="280" alt="年度听歌统计"><br><sub>年度听歌统计</sub></td></tr>
+</table>
+
+<table>
+<tr><td align="center"><img src="docs/screenshots/horizon_land.jpg" width="400" alt="横屏歌词页（律动地平线）"><br><sub>横屏歌词页（律动地平线）</sub></td><td align="center"><img src="docs/screenshots/stardust_land.jpg" width="400" alt="横屏歌词页（星云微粒）"><br><sub>横屏歌词页（星云微粒）</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/vinyl_land.jpg" width="400" alt="横屏唱片封面"><br><sub>横屏唱片封面</sub></td><td align="center"><img src="docs/screenshots/oled_land.jpg" width="400" alt="横屏纯黑 OLED"><br><sub>横屏纯黑 OLED</sub></td></tr>
 </table>
 
 </details>

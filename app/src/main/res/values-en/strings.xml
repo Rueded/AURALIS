@@ -340,23 +340,23 @@
     <string name="preset_name_custom">Custom</string>
 
     <!-- Spectrogram acoustic audit verdicts -->
-    <string name="verdict_lossy_format">ℹ️ Lossy format (%1$s)</string>
+    <string name="verdict_lossy_format">Lossy format (%1$s)</string>
     <string name="verdict_lossy_format_detail">This file is encoded as %1$s, which is not a lossless format. Bitrate: %2$s. %3$s</string>
     <string name="verdict_bitrate_approx">about %1$d kbps</string>
     <string name="verdict_bitrate_unknown">unknown</string>
     <string name="verdict_note_cliff">The spectrum is cut off sharply at %1$s kHz, a typical low-pass of lossy encoders.</string>
     <string name="verdict_note_nocliff">No sharp cutoff; the highs extend to about %1$s kHz, which suggests a high bitrate.</string>
-    <string name="verdict_no_trace">✅ No signs of lossy encoding found</string>
+    <string name="verdict_no_trace">No signs of lossy encoding found</string>
     <string name="verdict_no_trace_detail">The spectrum shows no sharp high-frequency cutoff typical of MP3/AAC, and extends to about %1$s kHz. Note: high-bitrate transcodes (MP3 V0, AAC 256 kbps and above) leave no obvious trace in the spectrum and cannot be detected by this check, so this does not guarantee a genuine lossless file.</string>
-    <string name="verdict_inconclusive">ℹ️ Little high-frequency content, inconclusive</string>
+    <string name="verdict_inconclusive">Little high-frequency content, inconclusive</string>
     <string name="verdict_inconclusive_detail">There is almost no energy above about %1$s kHz, but also no sharp cutoff typical of lossy encoding. This looks like a recording that simply has little high-frequency content (voice, acoustic instruments, old recordings); the spectrum alone cannot decide.</string>
-    <string name="verdict_ambiguous">⚠️ Sharp low-pass, source uncertain</string>
+    <string name="verdict_ambiguous">Sharp low-pass, source uncertain</string>
     <string name="verdict_ambiguous_detail">The spectrum is cut off sharply at %1$s kHz. It may be a 256-320 kbps MP3/AAC transcode, or the filtering of a CD-era master; the spectrum alone cannot tell them apart.</string>
-    <string name="verdict_likely_lossy">❌ Likely a lossy transcode</string>
+    <string name="verdict_likely_lossy">Likely a lossy transcode</string>
     <string name="verdict_likely_lossy_detail">The spectrum is cut off sharply at %1$s kHz, matching the low-pass of an MP3/AAC at %2$s. Genuine lossless files rarely have such a cliff at this frequency.</string>
     <string name="verdict_class_128">about 128 kbps</string>
     <string name="verdict_class_192">about 160-224 kbps</string>
-    <string name="verdict_upsampled">⚠️ Possibly upsampled from a lower sample rate</string>
+    <string name="verdict_upsampled">Possibly upsampled from a lower sample rate</string>
     <string name="verdict_upsampled_detail">The sample rate is %1$s kHz, but the highs are cut off near %2$s kHz (typical of a 44.1/48 kHz source), so this is probably an upsampled fake hi-res file.</string>
 
     <!-- Full-screen player background animation modes -->

@@ -340,23 +340,23 @@
     <string name="preset_name_custom">自定义</string>
 
     <!-- 频谱声学鉴定结论 -->
-    <string name="verdict_lossy_format">ℹ️ 有损压缩格式（%1$s）</string>
+    <string name="verdict_lossy_format">有损压缩格式（%1$s）</string>
     <string name="verdict_lossy_format_detail">这个文件本身就是 %1$s 编码，不是无损格式。码率：%2$s。%3$s</string>
     <string name="verdict_bitrate_approx">约 %1$d kbps</string>
     <string name="verdict_bitrate_unknown">未知</string>
     <string name="verdict_note_cliff">频谱在 %1$s kHz 处被陡峭截断，这是有损编码常见的低通特征。</string>
     <string name="verdict_note_nocliff">频谱没有明显截断，高频延伸到约 %1$s kHz，属于较高码率。</string>
-    <string name="verdict_no_trace">✅ 未发现有损编码痕迹</string>
+    <string name="verdict_no_trace">未发现有损编码痕迹</string>
     <string name="verdict_no_trace_detail">频谱没有出现 MP3/AAC 等有损编码常见的陡峭高频截止，高频延伸到约 %1$s kHz。注意：高码率转码（MP3 V0、AAC 256 kbps 以上）在频谱上留不下明显痕迹，这个检验无法识别它们，所以这不等于\"一定是真无损\"。</string>
-    <string name="verdict_inconclusive">ℹ️ 高频内容较少，无法判断</string>
+    <string name="verdict_inconclusive">高频内容较少，无法判断</string>
     <string name="verdict_inconclusive_detail">约 %1$s kHz 以上几乎没有能量，但没有出现有损编码的陡峭截止。更像是录音本身高频就少（人声、原声乐器、老录音），仅凭频谱无法下结论。</string>
-    <string name="verdict_ambiguous">⚠️ 高频有陡峭低通，来源存疑</string>
+    <string name="verdict_ambiguous">高频有陡峭低通，来源存疑</string>
     <string name="verdict_ambiguous_detail">频谱在 %1$s kHz 处被陡峭截断。可能是 256~320 kbps 的 MP3/AAC 转码，也可能是 CD 母带本身带有的滤波，仅凭频谱无法区分。</string>
-    <string name="verdict_likely_lossy">❌ 很可能是有损转码</string>
+    <string name="verdict_likely_lossy">很可能是有损转码</string>
     <string name="verdict_likely_lossy_detail">频谱在 %1$s kHz 处被陡峭截断，相当于 %2$s 的 MP3/AAC 低通；真无损很少在这个频率出现这样的悬崖。</string>
     <string name="verdict_class_128">128 kbps 左右</string>
     <string name="verdict_class_192">160~224 kbps 左右</string>
-    <string name="verdict_upsampled">⚠️ 疑似由低采样率音源升频</string>
+    <string name="verdict_upsampled">疑似由低采样率音源升频</string>
     <string name="verdict_upsampled_detail">采样率是 %1$s kHz，但高频在 %2$s kHz 附近就被截断（典型的 44.1/48 kHz 音源），多半是升频出来的伪高解析。</string>
 
     <!-- 全屏播放器背景动效模式 -->

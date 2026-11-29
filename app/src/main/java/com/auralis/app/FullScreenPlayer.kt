@@ -288,6 +288,12 @@ fun FullScreenPlayer(
             isFullTrackDetecting = false
             detectionProgress = 0f
             showSpectrogramViewer = false
+            if (audioPath.isNotBlank()) {
+                val cached = SpectrogramGenerator.loadCached(audioPath, context)
+                if (cached != null && spectrogramResult == null) {
+                    spectrogramResult = cached
+                }
+            }
         }
 
         val doDeleteLyrics: () -> Unit = {
@@ -2921,10 +2927,14 @@ fun FullScreenPlayer(
         if (showInfoDialog) AlertDialog(
             onDismissRequest = { showInfoDialog = false },
             modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .widthIn(max = 520.dp)
-                .padding(vertical = 12.dp),
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+                .systemBarsPadding()
+                .padding(vertical = 16.dp)
+                .fillMaxWidth(0.88f)
+                .widthIn(max = 480.dp),
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            ),
             shape = RoundedCornerShape(24.dp),
             containerColor = rememberGlassSurfaceStyle(strong = true).fill,
             tonalElevation = 0.dp,
@@ -3143,10 +3153,14 @@ fun FullScreenPlayer(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = if (res.level == 0) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    imageVector = when (res.level) {
+                                        0 -> Icons.Rounded.CheckCircle
+                                        1 -> Icons.Rounded.WarningAmber
+                                        else -> Icons.Rounded.ErrorOutline
+                                    },
                                     contentDescription = null,
                                     tint = badgeColor,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column {
