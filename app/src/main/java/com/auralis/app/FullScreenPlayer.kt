@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
@@ -1708,9 +1709,14 @@ fun FullScreenPlayer(
 
         @Composable
         fun ControlsSection(isLandscapeLayout: Boolean) {
-            ProgressPart(isLandscapeLayout)
-            TransportRow(compact = false, isLandscapeLayout = isLandscapeLayout)
-            ToolsRow()
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                ProgressPart(isLandscapeLayout)
+                TransportRow(compact = false, isLandscapeLayout = isLandscapeLayout)
+                ToolsRow()
+            }
         }
 
 
@@ -2294,13 +2300,14 @@ fun FullScreenPlayer(
                       } else {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(top = 4.dp, end = centerCompensationPad)) {
                             val totalW = maxWidth
+                            val totalH = maxHeight
                             val densityPx = LocalDensity.current
                             val leftW = totalW * 0.40f
                             val gapW = 24.dp
                             val rightW = totalW - leftW - gapW
                             val leftGapPx = with(densityPx) { (leftW + gapW).toPx() }
                             val bottomControlsSpace by animateDpAsState(
-                                targetValue = if (fsLyricsActive) 0.dp else 148.dp,
+                                targetValue = if (fsLyricsActive) 0.dp else 184.dp,
                                 animationSpec = tween(340, easing = FastOutSlowInEasing),
                                 label = "tabletBottomSpace"
                             )
@@ -2311,6 +2318,7 @@ fun FullScreenPlayer(
                                         .width(leftW)
                                         .fillMaxHeight()
                                         .align(Alignment.CenterStart)
+                                        .padding(bottom = bottomControlsSpace * 0.65f)
                                         .graphicsLayer {
                                             alpha = (1f - fsProgress * 1.45f).coerceIn(0f, 1f)
                                             translationX = -leftGapPx * 0.18f * fsProgress
@@ -2319,7 +2327,7 @@ fun FullScreenPlayer(
                                             scaleY = s
                                         },
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Top
+                                    verticalArrangement = Arrangement.Center
                                 ) {
                                     PlayerTitleSection(
                                         title = title,
@@ -2331,12 +2339,13 @@ fun FullScreenPlayer(
                                         modifier = Modifier.fillMaxWidth()
                                     )
 
-                                    Spacer(Modifier.height(if (isCompactLandscape) 16.dp else 32.dp))
+                                    Spacer(Modifier.height(18.dp))
 
-                                    val imageSize = if (isCompactLandscape) 120.dp else 200.dp
+                                    val leftAvailH = (totalH - bottomControlsSpace * 0.65f).coerceAtLeast(220.dp)
+                                    val imageSize = minOf(leftW * 0.72f, leftAvailH * 0.52f).coerceIn(172.dp, 244.dp)
                                     val imageModifier = Modifier.playerCoverFrame(
                                         size = imageSize,
-                                        corner = 16.dp,
+                                        corner = 18.dp,
                                         glowColor = accentColorAnim.value
                                     )
 
@@ -2911,6 +2920,11 @@ fun FullScreenPlayer(
 
         if (showInfoDialog) AlertDialog(
             onDismissRequest = { showInfoDialog = false },
+            modifier = Modifier
+                .fillMaxWidth(0.90f)
+                .widthIn(max = 520.dp)
+                .padding(vertical = 12.dp),
+            properties = DialogProperties(usePlatformDefaultWidth = false),
             shape = RoundedCornerShape(24.dp),
             containerColor = rememberGlassSurfaceStyle(strong = true).fill,
             tonalElevation = 0.dp,
@@ -2930,49 +2944,17 @@ fun FullScreenPlayer(
                 ) {
                     val info = songDetailsInfo
                     if (info != null) {
-                        // 1. Audio Specs Card
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.GraphicEq,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = stringResource(R.string.detail_section_audio_specs),
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                                    ) {
-                                        Text(
-                                            text = "${info.qualityLabel} · ${info.extName}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                                Spacer(Modifier.height(8.dp))
-
+                            // 1. Audio Specs Card
+                            DetailSectionCard(
+                                icon = Icons.Outlined.GraphicEq,
+                                title = stringResource(R.string.detail_section_audio_specs),
+                                badge = "${info.qualityLabel} · ${info.extName}",
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 DetailRow(stringResource(R.string.detail_sample_rate), info.sampleRateKhz)
                                 DetailRow(
                                     stringResource(R.string.detail_bit_depth),
@@ -2982,70 +2964,26 @@ fun FullScreenPlayer(
                                 DetailRow(stringResource(R.string.detail_bitrate), "${info.bitrateKbps} kbps")
                                 DetailRow(stringResource(R.string.detail_gain), info.gain)
                             }
-                        }
 
-                        // 2. Basic Info Card
-                        Spacer(Modifier.height(10.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Audiotrack,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.detail_section_basic),
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                                Spacer(Modifier.height(8.dp))
-
+                            // 2. Basic Info Card
+                            DetailSectionCard(
+                                icon = Icons.Outlined.Audiotrack,
+                                title = stringResource(R.string.detail_section_basic),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 DetailRow(stringResource(R.string.detail_title), info.title)
                                 DetailRow(stringResource(R.string.detail_artist), info.artist)
                                 DetailRow(stringResource(R.string.detail_album), info.album)
                                 DetailRow(stringResource(R.string.detail_genre), info.genre)
                                 DetailRow(stringResource(R.string.detail_year), info.year)
                             }
-                        }
 
-                        // 3. File & Footprint Card
-                        Spacer(Modifier.height(10.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.detail_section_file_stats),
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                                Spacer(Modifier.height(8.dp))
-
+                            // 3. File & Footprint Card
+                            DetailSectionCard(
+                                icon = Icons.Outlined.Folder,
+                                title = stringResource(R.string.detail_section_file_stats),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 DetailRow(stringResource(R.string.detail_size), info.sizeStr)
                                 DetailRow(stringResource(R.string.detail_duration), formatTime(info.durationMs))
                                 DetailRow(stringResource(R.string.detail_play_count), "${info.playCount} ${stringResource(R.string.detail_play_count_unit)}")
@@ -3063,9 +3001,9 @@ fun FullScreenPlayer(
                         )
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
 
                     // --- Spectrogram Section ---
                     Row(
@@ -4601,11 +4539,67 @@ private fun KeepScreenOnToggle(isOn: Boolean, onToggle: () -> Unit) {
     }
 }
 @Composable
+private fun DetailSectionCard(
+    icon: ImageVector,
+    title: String,
+    badge: String? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                if (!badge.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+            Spacer(Modifier.height(4.dp))
+            content()
+        }
+    }
+}
+
+@Composable
 private fun DetailRow(label: String, value: String, isMono: Boolean = false) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp),
+            .padding(vertical = 1.5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

@@ -1381,9 +1381,12 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
                             3 -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
-                                val albumGroups = remember(allSongs, lowerQuery, albumSortType, albumSortAsc) {
+                                val albumGroups = remember(allSongs, lowerQuery, albumSortType, albumSortAsc, albumDetailSortType, albumDetailSortAsc) {
                                     val base = allSongs.groupBy { it.album }
-                                        .toList()
+                                        .entries
+                                        .map { (album, songs) ->
+                                            album to sortSongsList(songs, albumDetailSortType, albumDetailSortAsc)
+                                        }
                                         .filter { it.first.lowercase().contains(lowerQuery) || it.second.any { s -> s.artist.lowercase().contains(lowerQuery) } }
                                     val sorted = when (albumSortType) {
                                         "Artist" -> base.sortedBy { it.second.firstOrNull()?.artist?.lowercase().orEmpty() }
@@ -1492,7 +1495,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                             4 -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
                                 val splitMultiArtists = rememberPrefBoolean(prefs, "split_multi_artists", true)
-                                val artistGroups = remember(allSongs, lowerQuery, artistSortType, artistSortAsc, splitMultiArtists) {
+                                val artistGroups = remember(allSongs, lowerQuery, artistSortType, artistSortAsc, artistDetailSortType, artistDetailSortAsc, splitMultiArtists) {
                                     val buckets = LinkedHashMap<String, Pair<String, LinkedHashSet<Song>>>()
                                     allSongs.forEach { song ->
                                         val names = if (splitMultiArtists) ArtistSplitter.split(song.artist) else listOf(song.artist)
@@ -1516,8 +1519,8 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                         }
                                     }
                                     val base = buckets.values
-                                        .map { it.first to it.second.toList() }
                                         .filter { it.first.lowercase().contains(lowerQuery) }
+                                        .map { it.first to sortSongsList(it.second.toList(), artistDetailSortType, artistDetailSortAsc) }
                                     val sorted = when (artistSortType) {
                                         "Count" -> base.sortedBy { it.second.size }
                                         "Albums" -> base.sortedBy { pair -> pair.second.map { it.album }.distinct().size }
@@ -1624,21 +1627,21 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
                             5 -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
-                                val folderGroups = remember(allSongs, lowerQuery, folderSortType, folderSortAsc) {
+                                val folderGroups = remember(allSongs, lowerQuery, folderSortType, folderSortAsc, folderDetailSortType, folderDetailSortAsc) {
                                     val grouped = allSongs
                                         .groupBy { song ->
                                             val physical = CueSheetParser.sourcePath(song.data)
                                             physical.substringBeforeLast('/', "").ifBlank { "/" }
                                         }
                                         .entries
-                                        .map { (dirPath, songs) ->
+                                        .mapNotNull { (dirPath, songs) ->
                                             val folderName = dirPath.substringAfterLast('/', dirPath).ifBlank { "/" }
-                                            Triple(dirPath, folderName, songs)
-                                        }
-                                        .filter { (dirPath, folderName, _) ->
-                                            lowerQuery.isEmpty() ||
+                                            val matches = lowerQuery.isEmpty() ||
                                                 folderName.lowercase().contains(lowerQuery) ||
                                                 dirPath.lowercase().contains(lowerQuery)
+                                            if (matches) {
+                                                Triple(dirPath, folderName, sortSongsList(songs, folderDetailSortType, folderDetailSortAsc))
+                                            } else null
                                         }
                                     val sorted = when (folderSortType) {
                                         "Count" -> grouped.sortedBy { it.third.size }

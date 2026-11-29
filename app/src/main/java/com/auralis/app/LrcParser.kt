@@ -1,6 +1,7 @@
 package com.auralis.app
 
 import java.io.File
+import java.util.Locale
 
 /** 逐字歌词里的一个字 / 词：[startMs, endMs) 区间内被"唱到"。 */
 data class LrcWord(val startMs: Long, val endMs: Long, val text: String)
@@ -30,37 +31,34 @@ object LrcParser {
     /** 从字符串解析（供 OnlineLyricsRepository 使用） */
     fun parseRaw(raw: String): List<LrcLine> {
         if (raw.isBlank()) return emptyList()
-        val lines = mutableListOf<LrcLine>()
-        raw.lines().forEach { line ->
-            val trimmed = line.trim()
-            // JSON 格式（网易云/部分平台的逐字歌词格式）
-            if (trimmed.startsWith("{") && trimmed.contains("\"t\":")) {
-                val timeMatch = JSON_TIME_RE.find(line)
-                val textParts = JSON_TEXT_RE.findAll(line)
-                if (timeMatch != null) {
-                    val timeMs = timeMatch.groupValues[1].toLong()
-                    val text = textParts.joinToString("") { it.groupValues[1] }
-                    if (text.isNotBlank()) lines.add(LrcLine(timeMs, text))
-                }
-            } else {
-                // 标准 LRC 格式 [mm:ss.xx]
-                val m = STANDARD_RE.find(line) ?: return@forEach
-                val (min, sec, ms, text) = m.destructured
-                val timeMs = min.toLong() * 60_000 +
-                        sec.toLong() * 1_000 +
-                        ms.padEnd(3, '0').toLong()
-                val words = if (text.contains('<')) parseWords(text) else null
-                if (words != null && words.isNotEmpty()) {
-                    val plain = words.joinToString("") { it.text }.trim()
-                    if (plain.isNotBlank()) lines.add(LrcLine(timeMs, plain, words))
-                } else {
-                    val plain = WORD_TAG_RE.replace(text, "").trim()
-                    if (plain.isBlank()) return@forEach
-                    lines.add(LrcLine(timeMs, plain))
-                }
-            }
+        val explicitOrigFirst = raw.contains(ORIG_FIRST_MARKER)
+        val lines = raw.lines().mapNotNull(::parseSingleLine)
+        return mergeBilingual(lines.sortedBy { it.timeMs }, explicitOrigFirst)
+    }
+
+    private fun parseSingleLine(line: String): LrcLine? {
+        val trimmed = line.trim()
+        // JSON 格式（网易云/部分平台的逐字歌词格式）
+        if (trimmed.startsWith("{") && trimmed.contains("\"t\":")) {
+            val timeMatch = JSON_TIME_RE.find(line) ?: return null
+            val timeMs = timeMatch.groupValues[1].toLong()
+            val text = JSON_TEXT_RE.findAll(line).joinToString("") { it.groupValues[1] }
+            return if (text.isNotBlank()) LrcLine(timeMs, text) else null
         }
-        return mergeBilingual(lines.sortedBy { it.timeMs })
+        // 标准 LRC 格式 [mm:ss.xx]
+        val m = STANDARD_RE.find(line) ?: return null
+        val (min, sec, ms, text) = m.destructured
+        val timeMs = min.toLong() * 60_000 +
+            sec.toLong() * 1_000 +
+            ms.padEnd(3, '0').toLong()
+        val words = if (text.contains('<')) parseWords(text) else null
+        return if (!words.isNullOrEmpty()) {
+            val plain = words.joinToString("") { it.text }.trim()
+            if (plain.isNotBlank()) LrcLine(timeMs, plain, words) else null
+        } else {
+            val plain = WORD_TAG_RE.replace(text, "").trim()
+            if (plain.isNotBlank()) LrcLine(timeMs, plain) else null
+        }
     }
 
     private fun tagTimeMs(m: MatchResult): Long {
@@ -94,10 +92,10 @@ object LrcParser {
         val lineRe = Regex("""^\[(\d+),(\d+)](.*)$""")
         val markerRe = Regex("""\((\d+),(\d+),-?\d+\)""")
         fun ts(ms: Long): String {
-            val cs = (ms / 10) % 100
+            val remMs = ms % 1000
             val sec = (ms / 1000) % 60
             val min = ms / 60000
-            return String.format("%02d:%02d.%02d", min, sec, cs)
+            return String.format(Locale.US, "%02d:%02d.%03d", min, sec, remMs)
         }
         val out = StringBuilder()
         yrc.lines().forEach { raw ->
@@ -125,65 +123,200 @@ object LrcParser {
         return out.toString()
     }
 
+    private const val ORIG_FIRST_MARKER = "[x-auralis-role:orig-first]"
+
     private val CREDIT_RE = Regex("""^\s*(作词|作曲|编曲|制作人?|词|曲|混音|母带|录音|监制|Lyrics?|Compos(?:er|ed)|Arrange(?:r|d)?|Produc(?:er|ed))\s*[:：]""", RegexOption.IGNORE_CASE)
 
+    private data class ScriptStats(val han: Int, val kana: Int, val hangul: Int, val latin: Int, val letters: Int)
+
+    private fun scriptStats(text: String): ScriptStats {
+        var han = 0
+        var kana = 0
+        var hangul = 0
+        var latin = 0
+        var letters = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            i += Character.charCount(cp)
+            if (!Character.isLetter(cp)) continue
+            letters++
+            when (Character.UnicodeScript.of(cp)) {
+                Character.UnicodeScript.HAN -> han++
+                Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA -> kana++
+                Character.UnicodeScript.HANGUL -> hangul++
+                Character.UnicodeScript.LATIN -> latin++
+                else -> Unit
+            }
+        }
+        return ScriptStats(han, kana, hangul, latin, letters)
+    }
+
     /**
-     * 双语歌词：时间戳相同（≤50ms）的相邻两行合并成"原文 + 译文"，显示时译文放在原文下面（小一号）。
-     * 作词作曲之类的制作人员信息经常全部挤在 00:00，不能当成译文合并。
+     * 判断两行是否能配成一组双语歌词：时间差 ≤ 50ms，文本不同，非制作人员信息，
+     * 且最多只有一行带逐字信息（逐字信息只可能属于原文）。
      */
-    private fun mergeBilingual(sorted: List<LrcLine>): List<LrcLine> {
-        val out = ArrayList<LrcLine>(sorted.size)
+    private fun canPairBilingual(a: LrcLine, b: LrcLine): Boolean =
+        isSamePair(a, b) &&
+            a.translation == null &&
+            !(a.words != null && b.words != null) &&
+            a.text != b.text &&
+            !CREDIT_RE.containsMatchIn(a.text) &&
+            !CREDIT_RE.containsMatchIn(b.text)
+
+    /**
+     * 双语歌词：时间戳相近（≤50ms）的相邻两行合并成"原文 + 译文"，显示时译文放在原文下面。
+     * 先在整首歌维度识别语种与主方向（避免同一首歌内逐行判断不一致导致原文/译文上下互跳）；
+     * 若来自双通道明确拼接（[ORIG_FIRST_MARKER]），直接锁死原文在前、译文在后。
+     */
+    private fun mergeBilingual(sorted: List<LrcLine>, explicitOrigFirst: Boolean = false): List<LrcLine> {
+        val rawUnits = ArrayList<Pair<LrcLine, LrcLine?>>(sorted.size)
         var i = 0
         while (i < sorted.size) {
             val a = sorted[i]
             val b = sorted.getOrNull(i + 1)
-            if (b != null && isSamePair(a, b) && a.translation == null && b.words == null &&
-                a.text != b.text && !CREDIT_RE.containsMatchIn(a.text) && !CREDIT_RE.containsMatchIn(b.text)) {
-                // 有些本地双语 LRC 把译文排在原文前面。系统语言是中文时，"汉字占绝大多数"的那一行当译文、
-                // 另一行（英文 / 日文 / 韩文）当原文——避免迷你歌词显示成译文。两行都带逐字信息时不对调。
-                if (a.words == null && java.util.Locale.getDefault().language == "zh" &&
-                    hanRatio(a.text) > 0.6f && hanRatio(b.text) < 0.25f && b.text.any { it.isLetter() }) {
-                    out.add(b.copy(timeMs = a.timeMs, translation = a.text))
-                } else {
-                    out.add(a.copy(translation = b.text))
-                }
+            if (b != null && canPairBilingual(a, b)) {
+                rawUnits.add(a to b)
                 i += 2
             } else {
-                out.add(a)
+                rawUnits.add(a to null)
                 i += 1
+            }
+        }
+
+        // 统计整首歌的双语语种特征与文件默认方向
+        var jpPairs = 0
+        var krPairs = 0
+        var zhForeignPairs = 0
+        var origFirstVotes = 0
+        var transFirstVotes = 0
+        var tieOrigFirstVotes = 0
+        var tieTransFirstVotes = 0
+
+        if (!explicitOrigFirst) {
+            rawUnits.forEach { (a, b) ->
+                if (b == null) return@forEach
+                fun vote(origFirst: Boolean) {
+                    if (origFirst) origFirstVotes++ else transFirstVotes++
+                    if (a.timeMs == b.timeMs) {
+                        if (origFirst) tieOrigFirstVotes++ else tieTransFirstVotes++
+                    }
+                }
+                if (a.words != null && b.words == null) { vote(true); return@forEach }
+                if (b.words != null && a.words == null) { vote(false); return@forEach }
+                val sa = scriptStats(a.text)
+                val sb = scriptStats(b.text)
+                if ((sa.kana > 0 && sb.kana == 0) || (sb.kana > 0 && sa.kana == 0)) {
+                    jpPairs++
+                    vote(sa.kana > 0)
+                } else if ((sa.hangul > 0 && sb.hangul == 0) || (sb.hangul > 0 && sa.hangul == 0)) {
+                    krPairs++
+                    vote(sa.hangul > 0)
+                } else if (sa.han > 0 && sa.kana == 0 && sa.hangul == 0 && sb.han == 0 && sb.letters > 0) {
+                    zhForeignPairs++
+                    vote(false)
+                } else if (sb.han > 0 && sb.kana == 0 && sb.hangul == 0 && sa.han == 0 && sa.letters > 0) {
+                    zhForeignPairs++
+                    vote(true)
+                }
+            }
+        }
+        val majoritySwap = !explicitOrigFirst && if (tieOrigFirstVotes + tieTransFirstVotes > 0) {
+            tieTransFirstVotes > tieOrigFirstVotes
+        } else {
+            transFirstVotes > origFirstVotes
+        }
+
+        fun shouldSwap(a: LrcLine, b: LrcLine): Boolean {
+            if (a.words != null && b.words == null) return false
+            if (b.words != null && a.words == null) return true
+            if (explicitOrigFirst) return false
+
+            val sa = scriptStats(a.text)
+            val sb = scriptStats(b.text)
+
+            if (jpPairs > 0) {
+                if (sa.kana > 0 && sb.kana == 0) return false
+                if (sb.kana > 0 && sa.kana == 0) return true
+            }
+            if (krPairs > 0) {
+                if (sa.hangul > 0 && sb.hangul == 0) return false
+                if (sb.hangul > 0 && sa.hangul == 0) return true
+            }
+            if (jpPairs > 0 || krPairs > 0 || zhForeignPairs > 0) {
+                // 混合行或外语副歌行（例如日/韩歌中的纯英文句 vs 中文译文）同样统一遵循外语为原文、汉字为译文
+                if (sa.han > 0 && sa.kana == 0 && sa.hangul == 0 && sb.han == 0 && sb.letters > 0) return true
+                if (sb.han > 0 && sb.kana == 0 && sb.hangul == 0 && sa.han == 0 && sa.letters > 0) return false
+            }
+            return majoritySwap
+        }
+
+        val out = ArrayList<LrcLine>(rawUnits.size)
+        rawUnits.forEach { (a, b) ->
+            if (b == null) {
+                out.add(a)
+            } else if (shouldSwap(a, b)) {
+                out.add(b.copy(timeMs = a.timeMs, translation = a.text))
+            } else {
+                out.add(a.copy(translation = b.text))
             }
         }
         return out
     }
 
     /**
-     * 把译文 LRC 并入原文 LRC：每条译文按"最近的原文时间戳（±400ms）"改写成和原文完全相同的时间戳，
-     * 这样 [parseRaw] 就能把它们配成一对。没有对应原文的译文行会被丢掉。
+     * 把译文 LRC 并入原文 LRC：每条译文按"最近的原文时间戳（±400ms）"配对，
+     * 以 3 位毫秒精度直接紧跟在对应原文行后面，并写入 [ORIG_FIRST_MARKER] 锁定原文在上、译文在下。
      */
     fun mergeTranslationRaw(origRaw: String, transRaw: String): String {
-        val orig = parseRaw(origRaw)
-        if (orig.isEmpty()) return origRaw
-        val trans = parseRaw(transRaw)
+        val rawLines = origRaw.lines()
+        val origEntries = ArrayList<Pair<Int, LrcLine>>()
+        rawLines.forEachIndexed { idx, line ->
+            parseSingleLine(line)?.let { origEntries.add(idx to it) }
+        }
+        if (origEntries.isEmpty()) return origRaw
+
+        val trans = transRaw.lines()
+            .mapNotNull(::parseSingleLine)
+            .filter { it.text.trim().let { s -> s.isNotEmpty() && s != "//" } }
+            .sortedBy { it.timeMs }
         if (trans.isEmpty()) return origRaw
-        fun ts(ms: Long): String = String.format("[%02d:%02d.%02d]", ms / 60000, (ms / 1000) % 60, (ms / 10) % 100)
-        val sb = StringBuilder(origRaw.trimEnd()).append('\n')
+
         val used = HashSet<Int>()
+        val matchedTransByRawIdx = HashMap<Int, String>()
+        val matchedTimeByRawIdx = HashMap<Int, Long>()
         trans.forEach { t ->
-            var best = -1; var bestD = Long.MAX_VALUE
-            for (k in orig.indices) {
+            var best = -1
+            var bestD = Long.MAX_VALUE
+            for (k in origEntries.indices) {
                 if (k in used) continue
-                val d = kotlin.math.abs(orig[k].timeMs - t.timeMs)
+                val d = kotlin.math.abs(origEntries[k].second.timeMs - t.timeMs)
                 if (d < bestD) { bestD = d; best = k }
             }
-            if (best >= 0 && bestD <= 400L) { used.add(best); sb.append(ts(orig[best].timeMs)).append(t.text).append('\n') }
+            if (best >= 0 && bestD <= 400L) {
+                used.add(best)
+                val (rawIdx, origLine) = origEntries[best]
+                matchedTransByRawIdx[rawIdx] = t.text
+                matchedTimeByRawIdx[rawIdx] = origLine.timeMs
+            }
+        }
+        if (matchedTransByRawIdx.isEmpty()) return origRaw
+
+        fun ts(ms: Long): String =
+            String.format(Locale.US, "[%02d:%02d.%03d]", ms / 60000, (ms / 1000) % 60, ms % 1000)
+
+        val sb = StringBuilder()
+        if (!origRaw.contains(ORIG_FIRST_MARKER)) {
+            sb.append(ORIG_FIRST_MARKER).append('\n')
+        }
+        rawLines.forEachIndexed { idx, line ->
+            sb.append(line).append('\n')
+            val tText = matchedTransByRawIdx[idx]
+            val tMs = matchedTimeByRawIdx[idx]
+            if (tText != null && tMs != null) {
+                sb.append(ts(tMs)).append(tText).append('\n')
+            }
         }
         return sb.toString()
-    }
-
-    private fun hanRatio(t: String): Float {
-        val letters = t.count { it.isLetter() }
-        if (letters == 0) return 0f
-        val han = t.count { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
-        return han.toFloat() / letters
     }
 }

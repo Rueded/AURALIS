@@ -66,45 +66,13 @@ object QQMusicLyricsFetcher {
                 if (!transBase64.isNullOrEmpty()) {
                     val transBytes = android.util.Base64.decode(transBase64, android.util.Base64.DEFAULT)
                     val transLrc = String(transBytes, Charset.forName("UTF-8")).trim()
-                    mergeLyrics(rawLrc, transLrc)
+                    LrcParser.mergeTranslationRaw(rawLrc, transLrc)
                 } else {
                     rawLrc
                 }
             }
         } catch (e: Exception) {
             null
-        }
-    }
-
-    private fun mergeLyrics(lrc: String, trans: String): String {
-        try {
-            val mainLines = lrc.lines()
-            val transLines = trans.lines()
-            val transMap = mutableMapOf<String, String>()
-            val timeReg = Regex("\\[\\d{2}:\\d{2}\\.\\d{2,3}\\]")
-            
-            for (line in transLines) {
-                val match = timeReg.find(line) ?: continue
-                val text = line.substring(match.range.last + 1).trim()
-                if (text.isNotEmpty()) {
-                    transMap[match.value] = text
-                }
-            }
-            
-            val merged = mutableListOf<String>()
-            for (line in mainLines) {
-                merged.add(line)
-                val match = timeReg.find(line)
-                if (match != null) {
-                    val transText = transMap[match.value]
-                    if (transText != null && transText.isNotEmpty()) {
-                        merged.add("${match.value}$transText")
-                    }
-                }
-            }
-            return merged.joinToString("\n")
-        } catch (e: Exception) {
-            return lrc
         }
     }
 
