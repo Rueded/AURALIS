@@ -288,22 +288,26 @@ fun SettingsScreen(
                             )
                             SettingsDivider()
                             val currentLang by LocalizationManager.language.collectAsState()
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)
                             ) {
-                                Icon(Icons.Outlined.Language, null, tint = mutedIcon, modifier = Modifier.size(22.dp))
-                                Spacer(Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.language_label), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        stringResource(R.string.language_subtitle),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.Language, null, tint = mutedIcon, modifier = Modifier.size(22.dp))
+                                    Spacer(Modifier.width(14.dp))
+                                    Column {
+                                        Text(stringResource(R.string.language_label), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            stringResource(R.string.language_subtitle),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.padding(start = 36.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     AppLanguage.entries.forEach { lang ->
                                         FilterChip(
                                             selected = currentLang == lang,
@@ -311,7 +315,7 @@ fun SettingsScreen(
                                                 LocalizationManager.setLanguage(context, lang)
                                                 activity.recreate()
                                             },
-                                            label = { Text(lang.displayName, fontSize = 12.sp) }
+                                            label = { Text(stringResource(lang.labelRes), fontSize = 12.sp) }
                                         )
                                     }
                                 }
@@ -672,20 +676,6 @@ fun SettingsScreen(
                                             onValueChangeFinished = { prefs.edit().putFloat("reactive_sensitivity", sensitivity).apply() },
                                             valueRange = 0.5f..3.0f,
                                             modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-                                var controlStyleSel by remember { mutableStateOf(prefs.getString("control_style", "glass") ?: "glass") }
-                                Text(stringResource(R.string.control_style_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("glass" to stringResource(R.string.control_style_glass), "solid" to stringResource(R.string.control_style_solid)).forEach { (key, label) ->
-                                        FilterChip(
-                                            selected = controlStyleSel == key,
-                                            onClick = { controlStyleSel = key; prefs.edit().putString("control_style", key).apply() },
-                                            label = { Text(label, fontSize = 12.sp) }
                                         )
                                     }
                                 }

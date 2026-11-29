@@ -4,15 +4,17 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
-enum class AppLanguage(val code: String, val displayName: String) {
-    ZH("zh", "中文"),
-    EN("en", "English")
+enum class AppLanguage(val code: String, @StringRes val labelRes: Int) {
+    SYSTEM("system", R.string.language_follow_system),
+    ZH("zh", R.string.language_zh),
+    EN("en", R.string.language_en)
 }
 
 /**
@@ -39,15 +41,33 @@ object LocalizationManager {
     private const val PREFS_NAME = "MusicSyncPrefs"
     private const val KEY_LANGUAGE = "app_language"
 
-    private val _language = MutableStateFlow(AppLanguage.ZH)
+    private val _language = MutableStateFlow(AppLanguage.SYSTEM)
     val language: StateFlow<AppLanguage> = _language.asStateFlow()
+
+    /** 解析系统语言：简体/繁体中文均匹配为 zh，其余任意语言默认回退为 en。 */
+    private fun resolveSystemLocaleCode(): String {
+        val sysLang = runCatching {
+            val locales = Resources.getSystem().configuration.locales
+            if (!locales.isEmpty) locales[0]?.language else null
+        }.getOrNull().orEmpty().ifBlank { Locale.getDefault().language }
+        return if (sysLang.equals("zh", ignoreCase = true)) AppLanguage.ZH.code else AppLanguage.EN.code
+    }
+
+    fun resolveEffectiveLocaleCode(lang: AppLanguage): String = when (lang) {
+        AppLanguage.SYSTEM -> resolveSystemLocaleCode()
+        AppLanguage.ZH -> AppLanguage.ZH.code
+        AppLanguage.EN -> AppLanguage.EN.code
+    }
 
     /** 直接读 SharedPreferences，不依赖 _language 这个 StateFlow——
      *  因为 attachBaseContext() 运行时机比 init() 还早，这时候 StateFlow 可能还没被赋过值。 */
     fun readSavedLanguage(context: Context): AppLanguage {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val saved = prefs.getString(KEY_LANGUAGE, null)
-        return if (saved == AppLanguage.EN.code) AppLanguage.EN else AppLanguage.ZH
+        return when (prefs.getString(KEY_LANGUAGE, null)) {
+            AppLanguage.ZH.code -> AppLanguage.ZH
+            AppLanguage.EN.code -> AppLanguage.EN
+            else -> AppLanguage.SYSTEM
+        }
     }
 
     /** App 启动时调用一次，把上次选的语言同步进 [language] 这个 StateFlow（给用到它的地方用，比如设置页高亮当前选项）。 */
@@ -90,9 +110,10 @@ object LocalizationManager {
      * 只在这份新鲜拷贝上覆盖 locale——这样横竖屏切换和语言切换两件事互不干扰。
      */
     fun wrapContext(base: Context, lang: AppLanguage): Context {
+        val effectiveCode = resolveEffectiveLocaleCode(lang)
         fun buildConfigContext(): Context {
             val config = Configuration(base.resources.configuration)
-            config.setLocale(Locale(lang.code))
+            config.setLocale(Locale(effectiveCode))
             return base.createConfigurationContext(config)
         }
         return object : ContextWrapper(base) {

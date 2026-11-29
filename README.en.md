@@ -8,7 +8,7 @@
 
 Bypasses the system mixer and sends raw PCM straight to your USB DAC.
 
-Bit-perfect · Native DSD (DSF/DFF) · Hardware Offload · Audio Chain Self-Check · Multi-Source Lyrics · LAN Transfer · Android Auto
+Bit-perfect · DSD (DoP) · Audio chain self-check · Multi-source lyrics · LAN transfer · Android Auto
 
 [![License](https://img.shields.io/github/license/Rueded/AURALIS?style=flat-square&color=blue)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square)](https://developer.android.com)
@@ -54,28 +54,47 @@ flowchart LR
 **How it works**
 
 1. Detect a connected USB audio device (`TYPE_USB_DEVICE` / `TYPE_USB_HEADSET`)
-2. Read the track's true sample rate and bit depth stored in the database by `jaudiotagger` / `DsdParser` (preferring higher bit depths supported by the DAC when bit depth is unknown)
-3. On Android 14+, query `getSupportedMixerAttributes()` first to pick the best hardware-declared `MIXER_BEHAVIOR_BIT_PERFECT` endpoint, then call `AudioManager.setPreferredMixerAttributes()`
-4. **Per-track adaptive renegotiation**: automatically renegotiates on every track change (44.1 / 88.2 / 96 / 176.4 / 192 kHz) and enables **DoP v1.1** for DSD tracks when a compatible USB DAC endpoint is available
-5. Turning the switch off or disconnecting the USB device clears the preference and restores system mixing
+2. Read the track's real sample rate and bit depth (written to the database during the scan by jaudiotagger or the DSD parser)
+3. List the bit-perfect formats the DAC declares with `getSupportedMixerAttributes()` and pick the closest one; when bit depth is unknown, prefer the higher one
+4. Call `AudioManager.setPreferredMixerAttributes()` requesting `MIXER_BEHAVIOR_BIT_PERFECT`
+5. Renegotiate on every track change and when the DAC is plugged or unplugged
+6. Turning the switch off or unplugging the DAC restores system mixing
 
 **Requirements**
 
-- **USB bit-perfect**: Android 14 (API 34) or later + a USB DAC exposing `MIXER_BEHAVIOR_BIT_PERFECT` endpoints (most standard USB-C headphone dongles only expose standard USB audio output)
-- **Hardware audio offload**: Android 10 (API 29) or later, mutually exclusive with USB bit-perfect; hands off decoding to the SoC's audio DSP for supported formats and falls back to software rendering automatically otherwise
+- Android 14 (API 34) or later
+- A USB DAC that exposes bit-perfect endpoints. Typical USB-C headphone dongles only offer standard USB audio output and are not covered
+
+Hardware offload and bit-perfect are mutually exclusive; turning one on turns the other off.
 
 **Limits while active**
 
-| Feature | USB bit-perfect | Hardware offload |
+| Feature | Bit-perfect | Hardware offload |
 |---|---|---|
-| Equalizer | Bypassed (no mixer hook available) | Depends on SoC DSP (usually disabled) |
+| Equalizer | Bypassed; there is nowhere to attach system effects | Depends on the chip, usually disabled |
 | Playback speed | Locked at 1.0x | Locked at 1.0x |
-| Crossfade | Disabled automatically | Disabled automatically |
-| Spectrum / visualizer | Active (zeroed during DoP) | Not passed through app PCM sink when on DSP |
+| Crossfade | Disabled automatically | Disabled automatically or unsupported |
+| Spectrum / visualizer | Works (not shown during DoP) | Unavailable once the DSP takes over; the app gets no PCM |
 
 **Checking that it's active**
 
-Open **Settings → Audio Quality → Audio Chain Self-Check** or tap the quality badge on the player screen to inspect the active output device, hardware-reported capabilities, live `AudioSink` format, `getSupportedMixerAttributes()` Bit-Perfect endpoints, real DSP Offload state (via `AudioOffloadListener.onOffloadedPlayback`), and active DSD path. If your DAC has a sample-rate indicator LED, compare against that.
+Open Settings → Audio Quality → Audio Chain Self-Check, or tap the quality badge on the player screen. It shows the output device, hardware capabilities, the current AudioSink format, the bit-perfect formats the DAC declares, whether the DSP really took over offload, and the current DSD path. If your DAC has a sample-rate indicator, compare against that.
+
+## DSD playback
+
+Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in parser and decoder. DST-compressed DFF is not supported. The "DSD output mode" setting has three options:
+
+| Mode | Behavior |
+|---|---|
+| Auto | DoP v1.1 when conditions are met, otherwise 24-bit PCM |
+| DoP v1.1 | Same as Auto: prefers DoP, falls back to PCM |
+| 24-bit PCM | Always converts to PCM |
+
+**DoP conditions**: bit-perfect is active and the DAC supports the matching DoP format (DSD64 needs 176.4 kHz / 24-bit). During DoP, the equalizer and other effects are turned off and volume is set to 1.0, because any processing corrupts the DoP data.
+
+**PCM conversion**: FIR decimation to 24-bit PCM. DSD64 outputs 88.2 kHz, DSD128 and above output 176.4 kHz, falling back to other formats if the device does not support them. The "DSD path" line in the UI shows which one is in use.
+
+**Finding the files**: Android's media library does not index `.dsf` / `.dff`. Grant "All files access" in Settings → Library for automatic discovery, or use "Import audio / DSD files", or "Open with" from a file manager.
 
 ## Screenshots
 
@@ -105,20 +124,19 @@ Open **Settings → Audio Quality → Audio Chain Self-Check** or tap the qualit
 
 | | |
 |---|---|
-| **Formats** | FLAC, WAV, MP3, AAC and more via Media3 ExoPlayer; **native `.dsf` / `.dff` (DSD64/128/256/512)** via pure-Kotlin parser + custom Media3 extractor/decoder with adaptive up-to-**768-tap Blackman-Harris FIR** decimation to 24-bit PCM (DSD64 → 88.2 kHz, DSD128/256 → 176.4 kHz), or **DoP v1.1** for compatible USB DACs |
-| **USB bit-perfect** | Per-track adaptive renegotiation (see [above](#bit-perfect-output)) |
-| **Hardware offload** | Toggle in Settings → Audio Quality; offloads supported formats to SoC DSP, mutually exclusive with bit-perfect |
-| **PCM output precision** | Hot-switchable `16-bit Safe` / `Auto` / `32-bit Float` without closing the player |
-| **Audio Chain Self-Check** | Live diagnostic panel in Settings → Audio Quality showing output device, hardware caps, `AudioSink`, DSP Offload status, and `getSupportedMixerAttributes()` USB endpoints |
-| **Open With & file import** | Appears in Android "Open With" for `.dsf`, `.dff`, `.flac`, `.wav`, etc.; manual picker & Android 11+ "All files access" toggle in Settings → Library for DSD discovery |
-| **Equalizer** | System `Equalizer` / `BassBoost` / `LoudnessEnhancer` with ReplayGain; bypassed automatically in bit-perfect or DoP mode |
+| **Formats** | FLAC, WAV, MP3, AAC and more via Media3 ExoPlayer; for DSF / DFF see [DSD playback](#dsd-playback) |
+| **USB bit-perfect** | See [above](#bit-perfect-output) |
+| **Hardware offload** | Optional, off by default (Settings → Audio Quality). Hands decoding to the audio DSP to save power; only works for formats the chip supports and falls back to normal playback otherwise. Mutually exclusive with bit-perfect |
+| **PCM output precision** | 16-bit safe, Auto (32-bit float with a USB DAC; integer output when bit-perfect is active), or 32-bit float; switching does not restart the player |
+| **Equalizer** | System `Equalizer` / `BassBoost` / `LoudnessEnhancer` with ReplayGain; bypassed under bit-perfect, DoP or offload |
 | **Also** | Crossfade, sleep timer, playback speed, A-B loop, skip leading/trailing silence, level-based loudness matching |
+| **Open with** | `.dsf`, `.dff`, `.flac`, `.wav` and others can be played or imported from a file manager; Settings → Library has a manual import too |
 
-### Metadata & Library
+### Metadata and library
 
 - The scan reads specs with `jaudiotagger` and `MediaExtractor` in one pass and writes to Room (`OnConflictStrategy.IGNORE`); playback reads from the database
 - Detail panel: format, sample rate, bit depth, channels (including 12-channel spatial audio detection), bitrate, ReplayGain, file size, duration, play count, last played, modified time, path
-- **Multi-artist splitting & tab-aware sorting**: smartly splits collaborations (`,`, `/`, `、`, `&`, `feat.`, etc.) while preserving whitelisted bands (toggleable in **Settings → Library**), includes an artist picker when tapping multi-artist tracks in the player, and switches sort options dynamically per tab (All Songs, Albums, Artists, Playlists)
+- Multi-artist splitting on `,`, `/`, `、`, `&`, `feat.` and similar, with a whitelist for band names (toggle in Settings → Library). Tapping a multi-artist track asks which artist to open; the sort menu follows the current tab (All Songs, Albums, Artists, Playlists)
 - Chinese and English UI
 
 ### Cover art and lyrics
@@ -127,23 +145,23 @@ Open **Settings → Audio Quality → Audio Chain Self-Check** or tap the qualit
 - **Lyrics**: NetEase, QQ Music, KuGou and LRCLIB, with a priority order you can change in settings. Word-by-word lyrics are used when NetEase has them, and translations can be shown under each line
 - **Strict matching**: scored on title, artist and duration. Title similarity below 0.85 is rejected outright, and a total below 0.75 is not used
 - Results are cached as local `.lrc` files
-- Floating lyrics: a draggable system overlay (off by default on first launch; enable in **Settings → Lyrics**)
+- Floating lyrics: a draggable system overlay, off by default; enable it in Settings → Lyrics
 
 ### Sync and transfer
 
-- **PC Sync & ReplayGain Hub ([`pc-hub/`](pc-hub/README.en.md))**: companion Windows server (standalone `AuralisHub-win64.exe` and `Setup.bat` FFmpeg helper attached to GitHub Releases — no Python required) that computes multi-format EBU R128 ReplayGain and streams tracks via Waitress 256 KB chunks to AURALIS (supports Wi-Fi or `adb reverse` USB tunnel; Home quick-sync shortcut is hidden by default and unlocks in **Settings → Connectivity & Sync** once both save path and IP are configured)
+- **PC Hub** ([`pc-hub/`](pc-hub/README.en.md)): a companion Windows tool. It watches a music folder on your PC, measures loudness with FFmpeg and writes ReplayGain tags (tags only, no re-encoding), and serves tracks and `.lrc` lyrics over HTTP so the phone can sync what it is missing. Works over Wi-Fi or USB with `adb reverse`. Once the save path and PC IP are set in Settings → Connectivity & Sync, a sync button appears on the Home screen
 - **LAN transfer**: devices found over mDNS, counted as online only after a ping succeeds; batch push supported
 - **Nearby**: no router needed. Bluetooth discovery, then automatic upgrade to Wi-Fi Direct or hotspot
-- **Google Drive backup**: incremental per-device merge across favorites, history, playlists, EQ presets, lyric blacklist, and app preferences (theme, audio/EQ, lyrics, sorting, language). Sensitive settings (such as the NetEase cookie) are encrypted with AES-256-GCM; with a backup passphrase the key comes from PBKDF2 (600,000 iterations), held in Android Keystore and never uploaded
+- **Google Drive backup**: incremental per-device merge across favorites, history, playlists, EQ presets, and app preferences (appearance, audio, lyrics, sorting, language). Sensitive settings (such as the NetEase cookie) are encrypted with AES-256-GCM; with a backup passphrase the key comes from PBKDF2 (600,000 iterations), held in Android Keystore and never uploaded
 
 ### Interface
 
-- **Pure Dark UI + Material 3**: real-time cover-palette theming (`Cover Glow`), square / vinyl scrub cover styles, unified **2dp slim progress bar** (with optional live rhythm spectrum), and animated backgrounds such as Stardust with instant live reload
-- **Share Card Studio**: generates 1080×1440 PNG music cards (`Cover Poster` & `Lyric Quote` modes, adjustable lyric font size, glow/obsidian backgrounds, audio spec badge, bilingual translations, `AURALIS` watermark, and optional **no-login direct-track QR codes** for Universal `song.link` / NetEase / QQ Music / Spotify / Apple Music / YouTube Music with mobile app deep-link support) or copies formatted track info
-- **Home-first onboarding & refreshed About screen**: two-page home-screen guide on first run (skippable anytime, replayable from Settings), refreshed dark-glass About page syncing Gradle version info with a 5-tap `AURALIS` Acoustic Archive Easter egg, `RenderEffect` frosted-glass sheets, Hub-and-subpage Settings, album/artist detail screens, alphabet scrubber, and MiniPlayer swipe gestures
+- Jetpack Compose and Material 3, with a theme taken from the cover (including a cover glow background), square or vinyl cover styles, animated backgrounds such as Stardust, and an optional live rhythm bar on the progress bar
+- Share card: generated from the full-screen player as a 1080×1440 PNG in two layouts, Cover Poster and Lyric Quote, with optional quality badge and translation, plus a QR code. The QR points to the track page on song.link, NetEase, QQ Music, Spotify, Apple Music or YouTube Music when one is found, and to a search page otherwise
+- A two-page first-run guide, replayable from Settings
 - Home screen widget (Glance)
 - Android Auto
-- Listening history & insights (period top tracks and playback distribution)
+- Listening history and insights (period top tracks and playback distribution)
 
 ### Spectrogram and lossless check (experimental)
 
@@ -163,8 +181,8 @@ Download the latest APK from [Releases](https://github.com/Rueded/AURALIS/releas
 
 ### First run
 
-1. Grant audio access; AURALIS starts scanning your library. To discover `.dsf` / `.dff` files (which Android's MediaStore ignores), enable **"All files access"** in **Settings → Library** or use the manual file picker / **"Open With"** from a file manager
-2. In **Settings → Audio Quality**, enable USB bit-perfect (or hardware offload) as needed, and check the **Audio Chain Self-Check** card at the bottom to verify device capabilities
+1. Grant audio access; AURALIS starts scanning your library. `.dsf` / `.dff` files are not indexed by Android, so enable "All files access" in Settings → Library, or use manual import or "Open with" from a file manager
+2. To use bit-perfect, turn it on in Settings → Audio Quality and plug in a USB DAC; the Audio Chain Self-Check card shows what the device supports
 3. For lyrics floating over other apps, grant the "Display over other apps" permission
 
 <br>
@@ -178,7 +196,7 @@ flowchart LR
     end
     subgraph Playback
         B[PlaybackService<br/>Media3 ExoPlayer · Offload]
-        C[DsdExtractor / DsdDecoder<br/>768-Tap FIR · DoP v1.1]
+        C[DsdExtractor / DsdDecoder<br/>FIR decimation · DoP v1.1]
         D2[AudioMixerAttributes<br/>Bit-perfect]
     end
     subgraph Data
@@ -217,7 +235,7 @@ flowchart LR
 | Storage | Room, DataStore |
 | Concurrency | Kotlin Coroutines, Flow |
 | Networking | OkHttp, Gson, NanoHTTPD, Nearby Connections |
-| Signal processing | 768-Tap Blackman-Harris FIR · DoP v1.1 · 2048-point FFT with Hann window |
+| Signal processing | FIR decimation · DoP v1.1 · 2048-point FFT with Hann window |
 
 <br>
 
@@ -276,6 +294,24 @@ It depends on whether the player asks the system for it. Android 14 provides the
 </details>
 
 <details>
+<summary><b>Why isn't my DSD file using DoP?</b></summary>
+
+<br>
+
+DoP needs bit-perfect to be active and the DAC to support the matching rate (176.4 kHz for DSD64, 352.8 kHz for DSD128). Otherwise it converts to 24-bit PCM. The "DSD path" line in the UI shows which one is in use.
+
+</details>
+
+<details>
+<summary><b>Can hardware offload and bit-perfect run together?</b></summary>
+
+<br>
+
+No; turning one on turns the other off. Offload is for saving power and only works for formats the chip supports, while bit-perfect is about not touching the data.
+
+</details>
+
+<details>
 <summary><b>Why doesn't the equalizer work with bit-perfect on?</b></summary>
 
 <br>
@@ -315,11 +351,10 @@ Room currently uses `fallbackToDestructiveMigration`, so a database version bump
 
 ## Known limitations
 
-- Bit-perfect depends on Android 14+ APIs and a USB DAC exposing `MIXER_BEHAVIOR_BIT_PERFECT` endpoints; older Android versions and typical USB headphone dongles use the standard USB mixing path
+- Bit-perfect depends on Android 14+ APIs and a USB DAC with bit-perfect endpoints; older Android versions and typical USB headphone dongles use standard USB audio output
 - Bit-perfect is currently requested for stereo only; multichannel content is out of scope
-- Supports uncompressed DSF / DSDIFF (`.dsf` / `.dff`), **not** DST-compressed frames; native DoP v1.1 requires a USB DAC with a matching Bit-perfect endpoint, otherwise DSD uses the 768-tap FIR → 24-bit PCM path
-- Auto-scanning `.dsf` / `.dff` on Android 11+ requires "All files access" permission (or manual import / Open With)
-- When Hardware Offload is active on the DSP, EQ, playback speed, crossfade, and spectrum visualizers may not operate
+- DSD: DST-compressed DFF is not supported; DoP needs a DAC that supports the matching rate, otherwise it converts to PCM; the PCM path is real-time filtering, not native DSD output
+- With hardware offload on the DSP, the equalizer, speed, crossfade and spectrum may not work
 - The lossless check is a heuristic estimate
 - Cover art and lyrics rely on unofficial third-party endpoints
 - The database uses destructive migration

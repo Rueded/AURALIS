@@ -50,7 +50,10 @@
     <string name="sleep_timer_title">Sleep Timer</string>
     <string name="sleep_timer_subtitle">Pause playback after a timer</string>
     <string name="language_label">Language</string>
-    <string name="language_subtitle">Only part of the UI is translated so far, more coming</string>
+    <string name="language_subtitle">Full Chinese &amp; English support (follows system, defaults to English)</string>
+    <string name="language_follow_system">System</string>
+    <string name="language_zh">中文</string>
+    <string name="language_en">English</string>
 
     <!-- Nearby Auralis / Listen Together -->
     <string name="no_nearby_devices">No online Auralis devices nearby</string>
@@ -810,4 +813,7 @@
     <string name="split_multi_artists_title">Split collaborating artists</string>
     <string name="split_multi_artists_subtitle">Index tracks with commas, slashes, or feat. under each artist (keeps band-name whitelist intact)</string>
     <string name="choose_artist_title">Choose an artist</string>
+    <string name="about_github_title">Open Source</string>
+    <string name="about_github_desc">AURALIS is open source under GNU GPLv3. If you enjoy using it, consider starring the repository or sharing feedback on GitHub.</string>
+    <string name="about_github_star_cta">View &amp; Star on GitHub</string>
 </resources>

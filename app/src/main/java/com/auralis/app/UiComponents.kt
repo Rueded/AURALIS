@@ -993,6 +993,10 @@ fun CollectionDetailView(
     isPlaying: Boolean,
     allowMarquee: Boolean,
     isArtistAvatar: Boolean = false,
+    sortType: String = "Name",
+    isAscending: Boolean = true,
+    sortOptions: List<Pair<String, String>> = emptyList(),
+    onSortChange: ((type: String, asc: Boolean) -> Unit)? = null,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     onShuffleAll: () -> Unit,
@@ -1022,6 +1026,14 @@ fun CollectionDetailView(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (onSortChange != null && sortOptions.isNotEmpty()) {
+                SortDropdownButton(
+                    sortType = sortType,
+                    isAscending = isAscending,
+                    sortOptions = sortOptions,
+                    onSortChange = onSortChange
+                )
+            }
         }
 
         // Hero Header Card

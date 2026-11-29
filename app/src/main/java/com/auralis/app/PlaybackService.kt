@@ -665,27 +665,67 @@ class PlaybackService : MediaLibraryService() {
             .getString("pcm_output_precision", "safe16")
         return when (pref) {
             "float32" -> true
-            "auto" -> desiredBitPerfect || findUsbDac() != null
+            // Bit-perfect 生效时保持整数输出，避免 24-bit 数据（含 DoP）被转成 float
+            "auto" -> !desiredBitPerfect && findUsbDac() != null
             else -> false
         }
     }
 
     private fun isBitPerfectReadyForDoP(dopRate: Int): Boolean {
         if (!desiredBitPerfect || !isCurrentlyBitPerfect) return false
+        if (activeFloatOutput) return false
         if (activeMixerRate != dopRate) return false
         return activeMixerEncoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
             activeMixerEncoding == AudioFormat.ENCODING_PCM_32BIT
     }
 
+    // DoP 开始前的音量与音效状态，DoP 结束时恢复
+    private var dopOverrideActive = false
+    private var savedDopTrackPath = ""
+    private var savedTargetVolume = 1.0f
+    private var savedEqEnabled = false
+    private var savedBassEnabled = false
+    private var savedLoudEnabled = false
+
     private fun ensureUnityGainForDoP() {
+        val dopPath = currentTrackPath
         crossfadeHandler.post {
             try {
+                if (!dopOverrideActive) {
+                    dopOverrideActive = true
+                    savedTargetVolume = targetVolume
+                    savedEqEnabled = equalizer?.enabled == true
+                    savedBassEnabled = bassBoost?.enabled == true
+                    savedLoudEnabled = loudnessEnhancer?.enabled == true
+                }
+                savedDopTrackPath = dopPath
                 targetVolume = 1.0f
                 player?.volume = 1.0f
                 player2?.volume = 1.0f
                 if (equalizer?.enabled == true) equalizer?.enabled = false
                 if (bassBoost?.enabled == true) bassBoost?.enabled = false
                 if (loudnessEnhancer?.enabled == true) loudnessEnhancer?.enabled = false
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun restoreAfterDoP() {
+        crossfadeHandler.post {
+            try {
+                if (!dopOverrideActive) return@post
+                dopOverrideActive = false
+                // 仅在同一首曲目内退出 DoP 时恢复旧音量，避免覆盖已切换到新曲目的 ReplayGain 增益
+                if (currentTrackPath == savedDopTrackPath) {
+                    targetVolume = savedTargetVolume
+                    if (!isCrossfading) {
+                        player?.volume = savedTargetVolume
+                        player2?.volume = savedTargetVolume
+                    }
+                }
+                savedDopTrackPath = ""
+                if (savedEqEnabled) equalizer?.enabled = true
+                if (savedBassEnabled) bassBoost?.enabled = true
+                if (savedLoudEnabled) loudnessEnhancer?.enabled = true
             } catch (_: Exception) {}
         }
     }
@@ -778,7 +818,7 @@ class PlaybackService : MediaLibraryService() {
                         isBitPerfectDoPReady = { dopRate -> isBitPerfectReadyForDoP(dopRate) },
                         onRenderInfoChanged = { info ->
                             _dsdRenderInfo.value = info
-                            if (info.isDop) ensureUnityGainForDoP()
+                            if (info.isDop) ensureUnityGainForDoP() else restoreAfterDoP()
                         }
                     )
                 )
@@ -878,7 +918,12 @@ class PlaybackService : MediaLibraryService() {
             .edit().putString("pcm_output_precision", modePref).apply()
         val targetFloat = resolveShouldUseFloatOutput()
         if (targetFloat == activeFloatOutput) return
-        crossfadeHandler.post { rebuildPlayersForPrecision(targetFloat) }
+        crossfadeHandler.post {
+            if (desiredBitPerfect && DsdParser.isDsdPath(currentTrackPath)) {
+                negotiateBitPerfectForPath(currentTrackPath, showToast = false)
+            }
+            rebuildPlayersForPrecision(targetFloat)
+        }
     }
 
     fun inspectOutputDiagnostics(): OutputDiagnostics {
@@ -1459,7 +1504,8 @@ class PlaybackService : MediaLibraryService() {
             val dsd = DsdParser.parseHeader(path)
             if (dsd != null) {
                 val mode = currentDsdOutputMode()
-                val reqSr = if (mode != DsdOutputMode.PCM) (dsd.sampleRate / 16)
+                val allowDop = mode != DsdOutputMode.PCM && !resolveShouldUseFloatOutput()
+                val reqSr = if (allowDop) (dsd.sampleRate / 16)
                 else if (dsd.sampleRate >= 5_644_800) 176_400 else 88_200
                 tryEnableUsbBitPerfect(reqSr, 24, showToast = showToast)
                 return

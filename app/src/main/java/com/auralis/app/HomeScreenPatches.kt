@@ -47,6 +47,72 @@ import java.io.FileOutputStream
 // ══════════════════════════════════════════════════════════════════════════════
 // HomeHeader — 替换原来的 Row { OutlinedTextField + Sort + Settings + Sync }
 // ══════════════════════════════════════════════════════════════════════════════
+@Composable
+fun SortDropdownButton(
+    sortType: String,
+    isAscending: Boolean,
+    sortOptions: List<Pair<String, String>>,
+    onSortChange: (type: String, asc: Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (sortOptions.isEmpty()) return
+    val primary = MaterialTheme.colorScheme.primary
+    var expandedSort by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        IconButton(onClick = { expandedSort = true }) {
+            Icon(
+                Icons.Filled.Sort,
+                stringResource(R.string.action_sort),
+                tint = if (expandedSort) primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        DropdownMenu(
+            expanded = expandedSort,
+            onDismissRequest = { expandedSort = false },
+            shape = RoundedCornerShape(16.dp),
+            containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+            tonalElevation = 0.dp
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (isAscending) stringResource(R.string.sort_ascending_az)
+                        else stringResource(R.string.sort_descending_za),
+                        color = primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                leadingIcon = { Icon(Icons.Filled.SwapVert, null, tint = primary) },
+                onClick = {
+                    onSortChange(sortType, !isAscending)
+                    expandedSort = false
+                }
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp))
+            sortOptions.forEach { (type, label) ->
+                val selected = sortType == type
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            label,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    trailingIcon = if (selected) {
+                        { Icon(Icons.Filled.Check, null, tint = primary, modifier = Modifier.size(18.dp)) }
+                    } else null,
+                    onClick = {
+                        val newAsc = if (sortType == type) isAscending else true
+                        onSortChange(type, newAsc)
+                        expandedSort = false
+                    }
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeHeader(
@@ -68,7 +134,6 @@ fun HomeHeader(
     showSyncButton: Boolean = false
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    var expandedSort by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxWidth()) {
         // ── 标题行 ──────────────────────────────────────────────────────────
@@ -104,64 +169,13 @@ fun HomeHeader(
                 }
             }
 
-            // 修复：极具高级感的内联排序菜单（按当前所在页签动态切换选项）
-            if (showSortButton && sortOptions.isNotEmpty()) {
-                Box {
-                    IconButton(onClick = { expandedSort = true }) {
-                        Icon(
-                            Icons.Filled.Sort, stringResource(R.string.action_sort),
-                            tint = if (expandedSort) primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = expandedSort,
-                        onDismissRequest = { expandedSort = false },
-                        shape = RoundedCornerShape(16.dp),
-                        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
-                        tonalElevation = 0.dp
-                    ) {
-                        // 1. 顶部第一行：独立的升降序切换开关
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (isAscending) stringResource(R.string.sort_ascending_az) else stringResource(R.string.sort_descending_za),
-                                    color = primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            },
-                            leadingIcon = { Icon(Icons.Filled.SwapVert, null, tint = primary) },
-                            onClick = {
-                                onSortChange(sortType, !isAscending)
-                                expandedSort = false
-                            }
-                        )
-
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp))
-
-                        // 2. 下面是随当前页签动态变化的排序选项
-                        sortOptions.forEach { (type, label) ->
-                            val selected = sortType == type
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        label,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selected) primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                },
-                                trailingIcon = if (selected) {
-                                    { Icon(Icons.Filled.Check, null, tint = primary, modifier = Modifier.size(18.dp)) }
-                                } else null,
-                                onClick = {
-                                    val newAsc = if (sortType == type) isAscending else true
-                                    onSortChange(type, newAsc)
-                                    expandedSort = false
-                                }
-                            )
-                        }
-                    }
-                }
+            if (showSortButton) {
+                SortDropdownButton(
+                    sortType = sortType,
+                    isAscending = isAscending,
+                    sortOptions = sortOptions,
+                    onSortChange = onSortChange
+                )
             }
 
             IconButton(onClick = onSettingsClick) {

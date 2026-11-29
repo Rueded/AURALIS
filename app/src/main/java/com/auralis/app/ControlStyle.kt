@@ -43,7 +43,7 @@ val LocalCoverScrubState = staticCompositionLocalOf { CoverScrubState() }
  */
 val LocalVividBackground = compositionLocalOf { false }
 
-fun controlStyleFromKey(key: String?): ControlStyle = if (key == "solid") ControlStyle.SOLID else ControlStyle.GLASS
+fun controlStyleFromKey(@Suppress("UNUSED_PARAMETER") key: String?): ControlStyle = ControlStyle.GLASS
 fun coverStyleFromKey(key: String?): CoverStyle = when (key) { "vinyl" -> CoverStyle.VINYL; "fade" -> CoverStyle.FADE; else -> CoverStyle.CARD }
 
 /** 响应式监听 SharedPreferences 变更：设置页修改控件/封面/背景/歌词开关后，全屏播放器无需重开即可热生效。 */

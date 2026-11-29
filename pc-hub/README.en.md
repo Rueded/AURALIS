@@ -8,7 +8,7 @@
 - **High-Throughput LAN Sync Server**: Powered by multi-threaded Waitress WSGI, 256 KB streaming reads, and HTTP `Range` support (default port `5000`), allowing the phone to diff existing files and pull only missing tracks and `.lrc` lyrics concurrently.
 - **Bilingual Web Console (EN / ZH)**: Opens automatically in your browser on launch with a native folder picker, reference loudness control (default `-18.0 LUFS`), manual rescan/organize triggers, and live queue logs.
 
-> **Distribution Notice**: This repository and GitHub Release builds **do not bundle** `ffmpeg.exe` or any third-party encrypted audio decryption/conversion tools (such as `ncm-mp3.exe`).
+> **Distribution Notice**: This repository and GitHub Release builds **do not bundle** `ffmpeg.exe` or any third-party audio conversion tools.
 
 ---
 
@@ -64,12 +64,12 @@ If Wi-Fi speeds fluctuate or your router enforces AP/client isolation, you can t
 
 ---
 
-## Optional: External NCM Converter Note
+## Optional: external preprocessing tool
 
-For licensing, redistribution, and copyright reasons, this repository and its releases **do not include `ncm-mp3.exe` or any third-party decryption binary**.
+This repository and its releases do not include any third-party conversion tool. If your library is in standard formats (`FLAC / MP3 / M4A / OGG / OPUS / WAV / AIFF`) you do not need this; ReplayGain and transfer work as is.
 
-- If your library already consists of standard formats (`FLAC / MP3 / M4A / OGG / OPUS / WAV / AIFF`), **no extra tool is required** — all ReplayGain tagging and LAN sync features work out of the box.
-- If you supply your own converter binary, expand **Optional: External Converter Path** in the Web Console to point to it. Only process files you are authorized to access and convert, and comply with all applicable licenses and laws.
+If you want to run your own external tool on files before tagging, point to its executable under "Optional extension" in the web console. Only process files you have the right to use, and follow that tool's license.
+
 
 ---
 

@@ -50,7 +50,10 @@
     <string name="sleep_timer_title">睡眠定时器</string>
     <string name="sleep_timer_subtitle">定时暂停播放</string>
     <string name="language_label">语言</string>
-    <string name="language_subtitle">目前只翻译了部分界面，会陆续补全</string>
+    <string name="language_subtitle">完整支持简体中文与英文（默认跟随系统，非中文系统使用英文）</string>
+    <string name="language_follow_system">跟随系统</string>
+    <string name="language_zh">中文</string>
+    <string name="language_en">English</string>
 
     <!-- 附近的 Auralis / 一起听 -->
     <string name="no_nearby_devices">附近没有在线的 Auralis 设备</string>
@@ -810,4 +813,7 @@
     <string name="split_multi_artists_title">智能拆分多歌手（聚合列表）</string>
     <string name="split_multi_artists_subtitle">将合唱曲按逗号、斜杠、feat. 拆入对应歌手名下（保留内置组合白名单）</string>
     <string name="choose_artist_title">选择要查看的歌手</string>
+    <string name="about_github_title">开源仓库</string>
+    <string name="about_github_desc">AURALIS 基于 GNU GPLv3 开源。如果你喜欢这款播放器，欢迎前往 GitHub 点亮一颗 Star，或提交反馈与建议。</string>
+    <string name="about_github_star_cta">前往 GitHub 查看与 Star</string>
 </resources>

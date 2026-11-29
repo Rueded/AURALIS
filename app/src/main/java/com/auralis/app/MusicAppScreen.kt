@@ -199,6 +199,10 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     var artistSortAsc by remember { mutableStateOf(prefs.getBoolean("artist_sort_asc", true)) }
     var playlistSortType by remember { mutableStateOf(prefs.getString("playlist_sort_type", "Date") ?: "Date") }
     var playlistSortAsc by remember { mutableStateOf(prefs.getBoolean("playlist_sort_asc", false)) }
+    var albumDetailSortType by remember { mutableStateOf(prefs.getString("album_detail_sort_type", "Name") ?: "Name") }
+    var albumDetailSortAsc by remember { mutableStateOf(prefs.getBoolean("album_detail_sort_asc", true)) }
+    var artistDetailSortType by remember { mutableStateOf(prefs.getString("artist_detail_sort_type", "Name") ?: "Name") }
+    var artistDetailSortAsc by remember { mutableStateOf(prefs.getBoolean("artist_detail_sort_asc", true)) }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     var sleepTimerSeconds by remember { mutableLongStateOf(0L) }
@@ -1048,9 +1052,27 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     "Name" to stringResource(R.string.sort_by_name),
                     "Date" to stringResource(R.string.sort_by_date)
                 )
+                val albumDetailSortOptions = listOf(
+                    "Name" to stringResource(R.string.sort_by_name),
+                    "Date" to stringResource(R.string.sort_by_date),
+                    "Size" to stringResource(R.string.sort_by_size),
+                    "PlayCount" to stringResource(R.string.sort_by_play_count)
+                )
+                val artistDetailSortOptions = listOf(
+                    "Name" to stringResource(R.string.sort_by_name),
+                    "Album" to stringResource(R.string.sort_by_album),
+                    "Date" to stringResource(R.string.sort_by_date),
+                    "Size" to stringResource(R.string.sort_by_size),
+                    "PlayCount" to stringResource(R.string.sort_by_play_count)
+                )
                 val activePage = pagerState.targetPage
-                val showHeaderSort = activePage in listOf(0, 1, 3, 4, 5) &&
-                    selectedAlbumName == null && selectedArtistName == null && selectedPlaylist == null
+                val inSubView = when (activePage) {
+                    3 -> selectedAlbumName != null
+                    4 -> selectedArtistName != null
+                    5 -> selectedPlaylist != null
+                    else -> false
+                }
+                val showHeaderSort = activePage in listOf(0, 1, 3, 4, 5) && !inSubView
                 val showHomePcSync = rememberPrefBoolean(prefs, "show_home_pc_sync_button", false)
                 val pcSyncReady = SyncManager.isValidPcSyncTarget(pcServerIp) && !savedFolderUriStr.isNullOrBlank()
                 val (activeSortType, activeSortAsc, activeSortOptions) = when (activePage) {
@@ -1164,8 +1186,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                                     extraKeywords.any { kw -> song.data.lowercase().contains(kw) }
                                         }
                                     }
-                                    val sorted = when (sortType) { "Date" -> filtered.sortedBy { it.dateModified }; "Size" -> filtered.sortedBy { it.size }; else -> filtered.sortedBy { it.title } }
-                                    if (isAscending) sorted else sorted.reversed()
+                                    sortSongsList(filtered, sortType, isAscending)
                                 }
 
                                 if (pageIndex == 0) LaunchedEffect(currentProcessedSongs) { allSongsDisplayed = currentProcessedSongs }
@@ -1362,8 +1383,9 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                     }
                                     if (albumSortAsc) sorted else sorted.reversed()
                                 }
-                                val activeAlbumSongs = remember(allSongs, selectedAlbumName) {
-                                    selectedAlbumName?.let { name -> allSongs.filter { it.album == name } } ?: emptyList()
+                                val activeAlbumSongs = remember(allSongs, selectedAlbumName, albumDetailSortType, albumDetailSortAsc) {
+                                    val base = selectedAlbumName?.let { name -> allSongs.filter { it.album == name } } ?: emptyList()
+                                    sortSongsList(base, albumDetailSortType, albumDetailSortAsc)
                                 }
                                 LaunchedEffect(selectedAlbumName, activeAlbumSongs) {
                                     if (selectedAlbumName != null && activeAlbumSongs.isEmpty()) {
@@ -1424,6 +1446,17 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             isPlaying = isPlaying,
                                             allowMarquee = allowMarquee,
                                             isArtistAvatar = false,
+                                            sortType = albumDetailSortType,
+                                            isAscending = albumDetailSortAsc,
+                                            sortOptions = albumDetailSortOptions,
+                                            onSortChange = { type, asc ->
+                                                albumDetailSortType = type
+                                                albumDetailSortAsc = asc
+                                                prefs.edit()
+                                                    .putString("album_detail_sort_type", type)
+                                                    .putBoolean("album_detail_sort_asc", asc)
+                                                    .apply()
+                                            },
                                             onBack = { selectedAlbumName = null },
                                             onPlayAll = { startQueuePlayback(activeAlbumSongs, shuffle = false) },
                                             onShuffleAll = { startQueuePlayback(activeAlbumSongs, shuffle = true) },
@@ -1482,9 +1515,9 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                     }
                                     if (artistSortAsc) sorted else sorted.reversed()
                                 }
-                                val activeArtistSongs = remember(allSongs, selectedArtistName, splitMultiArtists) {
+                                val activeArtistSongs = remember(allSongs, selectedArtistName, splitMultiArtists, artistDetailSortType, artistDetailSortAsc) {
                                     val target = selectedArtistName ?: return@remember emptyList()
-                                    if (!splitMultiArtists) {
+                                    val base = if (!splitMultiArtists) {
                                         allSongs.filter { it.artist == target }
                                     } else {
                                         val targetKey = target.lowercase()
@@ -1492,6 +1525,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             ArtistSplitter.split(song.artist).any { it.lowercase() == targetKey }
                                         }
                                     }
+                                    sortSongsList(base, artistDetailSortType, artistDetailSortAsc)
                                 }
                                 LaunchedEffect(selectedArtistName, activeArtistSongs) {
                                     if (selectedArtistName != null && activeArtistSongs.isEmpty()) {
@@ -1545,6 +1579,17 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             isPlaying = isPlaying,
                                             allowMarquee = allowMarquee,
                                             isArtistAvatar = true,
+                                            sortType = artistDetailSortType,
+                                            isAscending = artistDetailSortAsc,
+                                            sortOptions = artistDetailSortOptions,
+                                            onSortChange = { type, asc ->
+                                                artistDetailSortType = type
+                                                artistDetailSortAsc = asc
+                                                prefs.edit()
+                                                    .putString("artist_detail_sort_type", type)
+                                                    .putBoolean("artist_detail_sort_asc", asc)
+                                                    .apply()
+                                            },
                                             onBack = { selectedArtistName = null },
                                             onPlayAll = { startQueuePlayback(activeArtistSongs, shuffle = false) },
                                             onShuffleAll = { startQueuePlayback(activeArtistSongs, shuffle = true) },
@@ -2424,4 +2469,17 @@ suspend fun androidx.compose.foundation.lazy.LazyListState.smoothJumpTo(index: I
         scrollToItem(if (index > current) (index - 6).coerceAtLeast(0) else index + 6)
     }
     animateScrollToItem(index, scrollOffset)
+}
+
+/** 统一歌曲列表排序，供主曲库、收藏及专辑/歌手详情共用。 */
+private fun sortSongsList(songs: List<Song>, sortType: String, ascending: Boolean): List<Song> {
+    if (songs.size <= 1) return songs
+    val sorted = when (sortType) {
+        "Date" -> songs.sortedBy { it.dateModified }
+        "Size" -> songs.sortedBy { it.size }
+        "Album" -> songs.sortedWith(compareBy({ it.album.lowercase() }, { it.title.lowercase() }))
+        "PlayCount" -> songs.sortedWith(compareBy({ it.playCount }, { it.title.lowercase() }))
+        else -> songs.sortedBy { it.title.lowercase() }
+    }
+    return if (ascending) sorted else sorted.reversed()
 }
