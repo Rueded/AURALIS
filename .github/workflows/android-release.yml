@@ -45,7 +45,7 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk dist/AURALIS-debug.apk
           UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
           if [ -n "$KEYSTORE_B64" ] && [ -f "$UNSIGNED" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 -d > release.keystore
             BUILD_TOOLS=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
             "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" dist/AURALIS-aligned.apk
             "$BUILD_TOOLS/apksigner" sign \
