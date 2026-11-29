@@ -360,12 +360,10 @@
     <string name="verdict_upsampled_detail">The sample rate is %1$s kHz, but the highs are cut off near %2$s kHz (typical of a 44.1/48 kHz source), so this is probably an upsampled fake hi-res file.</string>
 
     <!-- Full-screen player background animation modes -->
-    <string name="bgmode_static">Static Gradient</string>
-    <string name="bgmode_breathing">Breathing Pulse</string>
-    <string name="bgmode_fluid">Fluid Drift</string>
-    <string name="bgmode_horizon">Deep Horizon</string>
-    <string name="bgmode_classic_eq">Fine EQ (Pro)</string>
-    <string name="bgmode_stardust">Stardust Flare</string>
+    <string name="bgmode_fluid_aurora">Fluid Aurora</string>
+    <string name="bgmode_horizon">Reactive Horizon</string>
+    <string name="bgmode_stardust">Stardust</string>
+    <string name="bgmode_oled_minimal">OLED Minimal</string>
 
     <!-- PC sync -->
     <string name="cannot_connect_to_pc">Can\'t connect to the PC</string>
@@ -646,7 +644,6 @@
     <string name="tablet_panel_minimal">Minimal</string>
     <string name="tablet_panel_queue">Queue</string>
     <string name="tablet_panel_full">Full</string>
-    <string name="bgmode_aurora">Cover glow</string>
     <string name="queue_panel_title">Queue</string>
     <string name="word_lyrics_title">Word-by-word lyrics</string>
     <string name="word_lyrics_subtitle">Highlight the current line word by word. Whatever platform the lyrics come from, NetEase is also checked for a word-level version (only NetEase provides it for now)</string>
@@ -816,4 +813,14 @@
     <string name="about_github_title">Open Source</string>
     <string name="about_github_desc">AURALIS is open source under GNU GPLv3. If you enjoy using it, consider starring the repository or sharing feedback on GitHub.</string>
     <string name="about_github_star_cta">View &amp; Star on GitHub</string>
+    <string name="tab_folders">Folders</string>
+    <string name="empty_folders_title">No folders found</string>
+    <string name="empty_folders_subtitle">Folders will appear once your library finishes scanning</string>
+    <string name="audio_diag_copy">Copy report</string>
+    <string name="audio_diag_copied">Audio diagnostics copied</string>
+    <string name="local_rg_scan_title">Compute ReplayGain on device</string>
+    <string name="local_rg_scan_subtitle">Analyze tracks missing loudness tags locally using K-weighted loudness (-18.0 LUFS)</string>
+    <string name="local_rg_scan_running">Analyzing (%1$d/%2$d): %3$s</string>
+    <string name="local_rg_scan_done">Done: updated ReplayGain for %1$d tracks</string>
+    <string name="local_rg_scan_none">All eligible tracks already have ReplayGain</string>
 </resources>

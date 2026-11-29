@@ -1,0 +1,76 @@
+name: Build Android APK & Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Grant execute permission for Gradle wrapper
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --console=plain
+
+      - name: Build APK
+        run: ./gradlew assembleRelease assembleDebug --console=plain
+
+      - name: Sign Release APK if keystore secret is configured
+        id: sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/AURALIS-debug.apk
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ -n "$KEYSTORE_B64" ] && [ -f "$UNSIGNED" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            BUILD_TOOLS=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" dist/AURALIS-aligned.apk
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks release.keystore \
+              --ks-pass "pass:${KEYSTORE_PASS}" \
+              --ks-key-alias "${KEY_ALIAS}" \
+              --key-pass "pass:${KEY_PASS}" \
+              --out dist/AURALIS-release.apk \
+              dist/AURALIS-aligned.apk
+            rm -f release.keystore dist/AURALIS-aligned.apk
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [ -f "$UNSIGNED" ]; then
+            cp "$UNSIGNED" dist/AURALIS-release-unsigned.apk
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AURALIS-Android-APK
+          path: dist/
+
+      - name: Attach APKs and SHA256SUMS to GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

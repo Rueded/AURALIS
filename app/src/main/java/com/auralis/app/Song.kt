@@ -25,7 +25,11 @@ data class Song(
     val replayGain: Float = 0f,
     // 新增：存储高级音频参数
     val bitDepth: Int = 16,       // 位深度 (默认 16)
-    val samplingRate: Int = 44100 // 采样率 (默认 44100)
+    val samplingRate: Int = 44100, // 采样率 (默认 44100)
+    // CUE 分轨字段（普通单曲均为 0 / ""）
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
+    val cuePath: String = ""
 )
 
 // 记录每一次真实的收听，用于年月日统计

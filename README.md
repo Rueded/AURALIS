@@ -124,11 +124,11 @@ flowchart LR
 
 | | |
 |---|---|
-| **格式** | FLAC、WAV、MP3、AAC 等，由 Media3 ExoPlayer 解码；DSF / DFF 见 [DSD 播放](#dsd-播放) |
+| **格式** | FLAC、WAV、MP3、AAC 与 `.cue` 分轨镜像（支持 UTF-8 / GB18030），由 Media3 ExoPlayer 解码；DSF / DFF 见 [DSD 播放](#dsd-播放) |
 | **USB Bit-perfect** | 见 [上文](#bit-perfect-无损输出) |
 | **硬件卸载** | 可选，默认关闭（设置 → 音频质量）。把解码交给音频 DSP 以省电，只对芯片支持的格式有效，不支持时自动退回普通播放；与 Bit-perfect 互斥 |
 | **PCM 输出精度** | 16-bit 安全、自动（USB DAC 时用 32-bit float，开着 Bit-perfect 时用整数输出）、32-bit float，切换时不用重启播放器 |
-| **均衡器** | 系统 `Equalizer` / `BassBoost` / `LoudnessEnhancer`，支持 ReplayGain；Bit-perfect、DoP 或硬件卸载开启时旁路 |
+| **均衡器** | 系统 `Equalizer` / `BassBoost` / `LoudnessEnhancer`，支持 ReplayGain（可从 PC Hub 写入或用设置 → 音乐库内的手机端响度扫描计算）；Bit-perfect、DoP 或硬件卸载开启时旁路 |
 | **其他** | 淡入淡出、睡眠定时、变速、A-B 循环、跳过首尾静音、基于电平的音量均衡 |
 | **打开方式** | 在文件管理器里用「打开方式」可直接播放或导入 `.dsf`、`.dff`、`.flac`、`.wav` 等；设置 → 音乐库 也可以手动导入 |
 
@@ -136,8 +136,9 @@ flowchart LR
 
 - 扫描阶段用 `jaudiotagger` 与 `MediaExtractor` 一次读完规格，并通过 Room（`OnConflictStrategy.IGNORE`）入库，播放时直接读库
 - 详情面板：格式、采样率、位深、声道数（含 12 声道空间音频检测）、码率、ReplayGain、文件大小、时长、播放次数、最近播放、修改时间、路径
-- 多歌手拆分：按 `,`、`/`、`、`、`&`、`feat.` 等分隔符拆开，并保留乐队名白名单（设置 → 音乐库 可开关）。点击多位歌手时可选跳转到哪一位；排序菜单会随当前页签（全部歌曲、专辑、歌手、歌单）切换
-- 中英双语界面
+- **文件夹浏览与分轨**：提供独立的「文件夹」页签按物理目录整理曲库，支持 `.cue` 整轨镜像按音轨区间裁剪播放
+- 多歌手拆分：按 `,`、`/`、`、`、`&`、`feat.` 等分隔符拆开，并保留乐队名白名单（设置 → 音乐库 可开关）。点击多位歌手时可选跳转到哪一位；排序菜单随当前页签切换，并在专辑、歌手、文件夹详情页内提供独立曲目排序
+- 跟随系统语言的中英双语界面（非中文系统默认使用英文）
 
 ### 封面与歌词
 
@@ -156,7 +157,7 @@ flowchart LR
 
 ### 界面
 
-- Jetpack Compose + Material 3，封面取色的动态主题（包括封面光晕背景），方形或唱片封面，星尘等动态背景，进度条上可叠加实时律动条
+- Jetpack Compose + Material 3，4 款播放器背景：Android 13+ AGSL 封面流体光晕（含防色带胶片噪点与低版本回退）、律动地平线、星云微粒与极简纯黑，切到歌词页或队列时背景自动降暗；统一透明玻璃按钮与带等级色圆点的音质徽章、可叠加实时律动条
 - 分享卡片：在全屏播放器里生成 1080×1440 的 PNG，有「封面海报」和「歌词金句」两种版式，可带音质规格和双语译文，并附二维码。二维码优先解析到各平台（song.link、网易云、QQ 音乐、Spotify、Apple Music、YouTube Music）的单曲页，找不到时退回搜索页
 - 首次打开有两页的操作引导，可在设置里重新显示
 - 桌面小组件（Glance）
@@ -229,13 +230,13 @@ flowchart LR
 
 | 层 | 选型 |
 |---|---|
-| UI | Jetpack Compose, Material 3, Glance |
+| UI | Jetpack Compose, Material 3, Glance, AGSL RuntimeShader |
 | 播放 | AndroidX Media3 1.10 (ExoPlayer, Session) |
-| 音频解析 | jaudiotagger, DsdParser (.dsf/.dff), MediaExtractor, MediaMetadataRetriever |
-| 存储 | Room, DataStore |
+| 音频解析 | jaudiotagger, DsdParser (.dsf/.dff), CueSheetParser (.cue), MediaExtractor, MediaMetadataRetriever |
+| 存储 | Room (增量 Migration), DataStore |
 | 并发 | Kotlin Coroutines, Flow |
 | 网络 | OkHttp, Gson, NanoHTTPD, Nearby Connections |
-| 信号处理 | FIR 抽取滤波 · DoP v1.1 · 2048 点 FFT + 汉宁窗 |
+| 信号处理 | FIR 抽取滤波 · DoP v1.1 · K 加权响度 (-18 LUFS) · 2048 点 FFT + 汉宁窗 |
 
 <br>
 
@@ -339,15 +340,19 @@ Bit-perfect 让音频绕过系统混音器直达 USB DAC，系统级音效没有
 </details>
 
 <details>
-<summary><b>升级后曲库数据没了</b></summary>
+<summary><b>升级后曲库数据还会被清空吗？</b></summary>
 
 <br>
 
-Room 目前使用 `fallbackToDestructiveMigration`，数据库版本升级时会清空重建，不做增量迁移。升级前建议先用 Google Drive 备份。
+不再会。数据库（`AppDatabase`）已从破坏性迁移升级为正式增量 Migration，版本升级时会自动新增字段并保留原有的收藏、播放记录、歌单和 EQ 预设。跨设备或重装前仍建议配合 Google Drive 备份。
 
 </details>
 
 <br>
+
+## USB DAC 兼容性反馈
+
+可以在 **设置 → 音频质量 → 音频链路自检 → 复制诊断报告** 一键导出硬件接口与 Bit-Perfect / DoP 实际表现，并通过仓库的 [USB DAC 兼容性 Issue 模板](https://github.com/Rueded/AURALIS/issues/new/choose) 提交实测型号。
 
 ## 已知局限
 
@@ -357,7 +362,6 @@ Room 目前使用 `fallbackToDestructiveMigration`，数据库版本升级时会
 - 开启硬件卸载且由 DSP 接管时，均衡器、变速、淡入淡出和频谱可能失效
 - 频谱鉴定为启发式估算
 - 封面和歌词依赖非官方的第三方接口
-- 数据库使用破坏性迁移
 
 ## 参与贡献
 

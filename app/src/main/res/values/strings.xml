@@ -360,12 +360,10 @@
     <string name="verdict_upsampled_detail">采样率是 %1$s kHz，但高频在 %2$s kHz 附近就被截断（典型的 44.1/48 kHz 音源），多半是升频出来的伪高解析。</string>
 
     <!-- 全屏播放器背景动效模式 -->
-    <string name="bgmode_static">静态渐变</string>
-    <string name="bgmode_breathing">呼吸律动</string>
-    <string name="bgmode_fluid">流体漫游</string>
-    <string name="bgmode_horizon">深邃地平线</string>
-    <string name="bgmode_classic_eq">极细 EQ (Pro)</string>
-    <string name="bgmode_stardust">星云耀斑 (Flare)</string>
+    <string name="bgmode_fluid_aurora">流体光晕</string>
+    <string name="bgmode_horizon">律动地平线</string>
+    <string name="bgmode_stardust">星云微粒</string>
+    <string name="bgmode_oled_minimal">极简纯黑</string>
 
     <!-- 电脑同步 -->
     <string name="cannot_connect_to_pc">无法连接到电脑</string>
@@ -646,7 +644,6 @@
     <string name="tablet_panel_minimal">极简</string>
     <string name="tablet_panel_queue">队列</string>
     <string name="tablet_panel_full">完整</string>
-    <string name="bgmode_aurora">封面光晕</string>
     <string name="queue_panel_title">播放队列</string>
     <string name="word_lyrics_title">逐字歌词</string>
     <string name="word_lyrics_subtitle">当前行按演唱进度逐字点亮。不论歌词来自哪个平台，都会再去网易云找一份逐字版本（目前只有网易云提供逐字）</string>
@@ -816,4 +813,14 @@
     <string name="about_github_title">开源仓库</string>
     <string name="about_github_desc">AURALIS 基于 GNU GPLv3 开源。如果你喜欢这款播放器，欢迎前往 GitHub 点亮一颗 Star，或提交反馈与建议。</string>
     <string name="about_github_star_cta">前往 GitHub 查看与 Star</string>
+    <string name="tab_folders">文件夹</string>
+    <string name="empty_folders_title">暂无文件夹</string>
+    <string name="empty_folders_subtitle">扫描到曲库后将按物理目录汇总显示</string>
+    <string name="audio_diag_copy">复制诊断报告</string>
+    <string name="audio_diag_copied">已复制音频链路诊断报告</string>
+    <string name="local_rg_scan_title">手机端自动计算 ReplayGain</string>
+    <string name="local_rg_scan_subtitle">无需电脑，按 K 加权响度 (-18.0 LUFS) 扫描缺失标签的歌曲并写入曲库</string>
+    <string name="local_rg_scan_running">正在分析 (%1$d/%2$d)：%3$s</string>
+    <string name="local_rg_scan_done">完成：已为 %1$d 首曲目写入 ReplayGain</string>
+    <string name="local_rg_scan_none">所有支持格式的曲目均已有 ReplayGain 值</string>
 </resources>

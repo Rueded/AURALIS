@@ -898,11 +898,11 @@ class PlaybackService : MediaLibraryService() {
     fun applyDsdOutputMode(modePref: String) {
         getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
             .edit().putString("dsd_output_mode", modePref).apply()
-        if (desiredBitPerfect && DsdParser.isDsdPath(currentTrackPath)) {
+        if (desiredBitPerfect && DsdParser.isDsdPath(CueSheetParser.sourcePath(currentTrackPath))) {
             negotiateBitPerfectForPath(currentTrackPath, showToast = true)
         }
         val active = getActivePlayer() ?: return
-        if (DsdParser.isDsdPath(active.currentMediaItem?.mediaId)) {
+        if (DsdParser.isDsdPath(CueSheetParser.sourcePath(active.currentMediaItem?.mediaId ?: ""))) {
             val items = List(active.mediaItemCount) { active.getMediaItemAt(it) }
             val idx = active.currentMediaItemIndex.coerceAtLeast(0)
             val pos = active.currentPosition.coerceAtLeast(0L)
@@ -919,7 +919,7 @@ class PlaybackService : MediaLibraryService() {
         val targetFloat = resolveShouldUseFloatOutput()
         if (targetFloat == activeFloatOutput) return
         crossfadeHandler.post {
-            if (desiredBitPerfect && DsdParser.isDsdPath(currentTrackPath)) {
+            if (desiredBitPerfect && DsdParser.isDsdPath(CueSheetParser.sourcePath(currentTrackPath))) {
                 negotiateBitPerfectForPath(currentTrackPath, showToast = false)
             }
             rebuildPlayersForPrecision(targetFloat)
@@ -951,7 +951,7 @@ class PlaybackService : MediaLibraryService() {
             ?.distinct()?.joinToString("/")?.ifBlank { "16bit+" } ?: "16bit+"
 
         var codecOffloadOk: Boolean? = null
-        val trackPath = currentTrackPath
+        val trackPath = CueSheetParser.sourcePath(currentTrackPath)
         if (Build.VERSION.SDK_INT >= 29 && trackPath.isNotBlank() && !DsdParser.isDsdPath(trackPath)) {
             try {
                 val lower = trackPath.lowercase()
@@ -1500,8 +1500,9 @@ class PlaybackService : MediaLibraryService() {
             tryEnableUsbBitPerfect(0, 0, showToast = showToast)
             return
         }
-        if (DsdParser.isDsdPath(path)) {
-            val dsd = DsdParser.parseHeader(path)
+        val physicalPath = CueSheetParser.sourcePath(path)
+        if (DsdParser.isDsdPath(physicalPath)) {
+            val dsd = DsdParser.parseHeader(physicalPath)
             if (dsd != null) {
                 val mode = currentDsdOutputMode()
                 val allowDop = mode != DsdOutputMode.PCM && !resolveShouldUseFloatOutput()
@@ -1799,12 +1800,10 @@ class PlaybackService : MediaLibraryService() {
                         uriStr.startsWith("auralis://cover") -> {
                             val path = uri.getQueryParameter("path") ?: ""
                             if (path.isNotEmpty()) {
-                                // 内嵌封面
+                                val physicalPath = CueSheetParser.sourcePath(path)
+                                // 内嵌封面（兼容 DSD 与 CUE 分轨物理路径）
                                 try {
-                                    val retriever = android.media.MediaMetadataRetriever()
-                                    retriever.setDataSource(path)
-                                    val pic = retriever.embeddedPicture
-                                    retriever.release()
+                                    val pic = CoverArtCache.readEmbeddedPicture(physicalPath)
                                     if (pic != null) {
                                         finalBitmap = android.graphics.BitmapFactory.decodeByteArray(pic, 0, pic.size)
                                         Log.d("PlaybackService", "内嵌封面解析成功")
@@ -1812,14 +1811,15 @@ class PlaybackService : MediaLibraryService() {
                                 } catch (e: Exception) {
                                     Log.w("PlaybackService", "内嵌封面解析失败: ${e.message}")
                                 }
-                                // 磁盘缓存
+                                // 磁盘缓存（先按原 path，再按物理 path 兼容 CUE 分轨）
                                 if (finalBitmap == null) {
                                     finalBitmap = CoverArtCache.loadBitmapFromDisk(this@PlaybackService, path)
+                                        ?: if (physicalPath != path) CoverArtCache.loadBitmapFromDisk(this@PlaybackService, physicalPath) else null
                                     if (finalBitmap != null) Log.d("PlaybackService", "磁盘缓存封面命中")
                                 }
                                 // MediaStore
                                 if (finalBitmap == null) {
-                                    finalBitmap = CoverArtCache.loadAlbumArtFromMediaStore(this@PlaybackService, path)
+                                    finalBitmap = CoverArtCache.loadAlbumArtFromMediaStore(this@PlaybackService, physicalPath)
                                     if (finalBitmap != null) Log.d("PlaybackService", "MediaStore 封面命中")
                                 }
                                 // 网络（网易云优先）

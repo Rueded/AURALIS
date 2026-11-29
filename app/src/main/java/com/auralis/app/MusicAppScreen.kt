@@ -203,6 +203,10 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     var albumDetailSortAsc by remember { mutableStateOf(prefs.getBoolean("album_detail_sort_asc", true)) }
     var artistDetailSortType by remember { mutableStateOf(prefs.getString("artist_detail_sort_type", "Name") ?: "Name") }
     var artistDetailSortAsc by remember { mutableStateOf(prefs.getBoolean("artist_detail_sort_asc", true)) }
+    var folderSortType by remember { mutableStateOf(prefs.getString("folder_sort_type", "Name") ?: "Name") }
+    var folderSortAsc by remember { mutableStateOf(prefs.getBoolean("folder_sort_asc", true)) }
+    var folderDetailSortType by remember { mutableStateOf(prefs.getString("folder_detail_sort_type", "Name") ?: "Name") }
+    var folderDetailSortAsc by remember { mutableStateOf(prefs.getBoolean("folder_detail_sort_asc", true)) }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     var sleepTimerSeconds by remember { mutableLongStateOf(0L) }
@@ -224,6 +228,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var selectedAlbumName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedArtistName by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedFolderPath by rememberSaveable { mutableStateOf<String?>(null) }
     var songToShareToNearby by remember { mutableStateOf<Song?>(null) }
 
     LaunchedEffect(isScrolling) {
@@ -278,6 +283,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         stringResource(R.string.tab_recent),
         stringResource(R.string.tab_albums),
         stringResource(R.string.tab_artists),
+        stringResource(R.string.tab_folders),
         stringResource(R.string.tab_playlists),
         stringResource(R.string.tab_history)
     )
@@ -329,17 +335,28 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     }
 
     fun buildMediaItemForSong(s: Song): androidx.media3.common.MediaItem {
+        val physicalPath = CueSheetParser.sourcePath(s.data)
         val artworkUri = android.net.Uri.parse("auralis://cover?path=" + java.net.URLEncoder.encode(s.data, "UTF-8"))
         val metadata = androidx.media3.common.MediaMetadata.Builder()
             .setTitle(s.title)
             .setArtist(s.artist)
             .setArtworkUri(artworkUri)
             .build()
-        return androidx.media3.common.MediaItem.Builder().setMediaId(s.data).setUri(s.data).setMediaMetadata(metadata).build()
+        val builder = androidx.media3.common.MediaItem.Builder()
+            .setMediaId(s.data)
+            .setUri(physicalPath)
+            .setMediaMetadata(metadata)
+        if (s.cuePath.isNotEmpty() || s.endMs > s.startMs || s.startMs > 0L) {
+            val clip = androidx.media3.common.MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(s.startMs.coerceAtLeast(0L))
+            if (s.endMs > s.startMs) clip.setEndPositionMs(s.endMs)
+            builder.setClippingConfiguration(clip.build())
+        }
+        return builder.build()
     }
 
     fun startQueuePlayback(list: List<Song>, shuffle: Boolean) {
-        val validSongs = list.filter { java.io.File(it.data).exists() }
+        val validSongs = list.filter { java.io.File(CueSheetParser.sourcePath(it.data)).exists() }
         if (validSongs.isNotEmpty()) {
             mediaController?.let { controller ->
                 val startIndex = if (shuffle) kotlin.random.Random.nextInt(validSongs.size) else 0
@@ -355,7 +372,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     val onSongClickAction: (Song, Int, List<Song>) -> Unit = { song, index, currentList ->
         // 1. 核心防御：在播放前检查物理文件是否还存活（content:// URI 直接放行）
         val isContentUri = song.data.startsWith("content://")
-        val file = if (isContentUri) null else java.io.File(song.data)
+        val file = if (isContentUri) null else java.io.File(CueSheetParser.sourcePath(song.data))
         if (file != null && !file.exists()) {
             // 发现幽灵文件！提示用户并自动清理数据库
             android.widget.Toast.makeText(context, context.getString(R.string.file_deleted_externally_cleanup), android.widget.Toast.LENGTH_SHORT).show()
@@ -408,33 +425,15 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 }
 
                 if (existingIndex != -1) {
-                    // 场景 A：已经在队列里了（不论原本排在前面还是后面），把它挪到下一首位置，绝不重复插入！
-                    // moveMediaItem 之后，若原位置在目标位置之前，目标下标要减 1 做修正
                     val targetIdx = if (existingIndex < nextIdx) nextIdx - 1 else nextIdx
                     controller.moveMediaItem(existingIndex, targetIdx)
                     Toast.makeText(context, context.getString(R.string.moved_to_play_next), Toast.LENGTH_SHORT).show()
                 } else {
-                    // 场景 B：完全是一首新歌，正常插入
-                    val artworkUri = android.net.Uri.parse("auralis://cover?path=" + java.net.URLEncoder.encode(song.data, "UTF-8"))
-                    val metadata = MediaMetadata.Builder()
-                        .setTitle(song.title)
-                        .setArtist(song.artist)
-                        .setArtworkUri(artworkUri)
-                        .build()
-                    val mediaItem = MediaItem.Builder().setMediaId(song.data).setUri(song.data).setMediaMetadata(metadata).build()
-                    controller.addMediaItem(nextIdx, mediaItem)
+                    controller.addMediaItem(nextIdx, buildMediaItemForSong(song))
                     Toast.makeText(context, context.getString(R.string.added_to_play_next), Toast.LENGTH_SHORT).show()
                 }
             } else {
-                // 如果当前什么都没在播放，就直接播放这首歌
-                val artworkUri = android.net.Uri.parse("auralis://cover?path=" + java.net.URLEncoder.encode(song.data, "UTF-8"))
-                val metadata = MediaMetadata.Builder()
-                    .setTitle(song.title)
-                    .setArtist(song.artist)
-                    .setArtworkUri(artworkUri)
-                    .build()
-                val mediaItem = MediaItem.Builder().setMediaId(song.data).setUri(song.data).setMediaMetadata(metadata).build()
-                controller.setMediaItem(mediaItem)
+                controller.setMediaItem(buildMediaItemForSong(song))
                 controller.prepare()
                 controller.play()
             }
@@ -1065,20 +1064,27 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     "Size" to stringResource(R.string.sort_by_size),
                     "PlayCount" to stringResource(R.string.sort_by_play_count)
                 )
+                val folderSortOptions = listOf(
+                    "Name" to stringResource(R.string.sort_by_name),
+                    "Count" to stringResource(R.string.sort_by_song_count),
+                    "Date" to stringResource(R.string.sort_by_date)
+                )
                 val activePage = pagerState.targetPage
                 val inSubView = when (activePage) {
                     3 -> selectedAlbumName != null
                     4 -> selectedArtistName != null
-                    5 -> selectedPlaylist != null
+                    5 -> selectedFolderPath != null
+                    6 -> selectedPlaylist != null
                     else -> false
                 }
-                val showHeaderSort = activePage in listOf(0, 1, 3, 4, 5) && !inSubView
+                val showHeaderSort = activePage in listOf(0, 1, 3, 4, 5, 6) && !inSubView
                 val showHomePcSync = rememberPrefBoolean(prefs, "show_home_pc_sync_button", false)
                 val pcSyncReady = SyncManager.isValidPcSyncTarget(pcServerIp) && !savedFolderUriStr.isNullOrBlank()
                 val (activeSortType, activeSortAsc, activeSortOptions) = when (activePage) {
                     3 -> Triple(albumSortType, albumSortAsc, albumSortOptions)
                     4 -> Triple(artistSortType, artistSortAsc, artistSortOptions)
-                    5 -> Triple(playlistSortType, playlistSortAsc, playlistSortOptions)
+                    5 -> Triple(folderSortType, folderSortAsc, folderSortOptions)
+                    6 -> Triple(playlistSortType, playlistSortAsc, playlistSortOptions)
                     else -> Triple(sortType, isAscending, songSortOptions)
                 }
                 HomeHeader(
@@ -1101,6 +1107,10 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                 prefs.edit().putString("artist_sort_type", type).putBoolean("artist_sort_asc", asc).apply()
                             }
                             5 -> {
+                                folderSortType = type; folderSortAsc = asc
+                                prefs.edit().putString("folder_sort_type", type).putBoolean("folder_sort_asc", asc).apply()
+                            }
+                            6 -> {
                                 playlistSortType = type; playlistSortAsc = asc
                                 prefs.edit().putString("playlist_sort_type", type).putBoolean("playlist_sort_asc", asc).apply()
                             }
@@ -1613,6 +1623,135 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                             }
 
                             5 -> {
+                                val lowerQuery = searchQuery.lowercase().trim()
+                                val folderGroups = remember(allSongs, lowerQuery, folderSortType, folderSortAsc) {
+                                    val grouped = allSongs
+                                        .groupBy { song ->
+                                            val physical = CueSheetParser.sourcePath(song.data)
+                                            physical.substringBeforeLast('/', "").ifBlank { "/" }
+                                        }
+                                        .entries
+                                        .map { (dirPath, songs) ->
+                                            val folderName = dirPath.substringAfterLast('/', dirPath).ifBlank { "/" }
+                                            Triple(dirPath, folderName, songs)
+                                        }
+                                        .filter { (dirPath, folderName, _) ->
+                                            lowerQuery.isEmpty() ||
+                                                folderName.lowercase().contains(lowerQuery) ||
+                                                dirPath.lowercase().contains(lowerQuery)
+                                        }
+                                    val sorted = when (folderSortType) {
+                                        "Count" -> grouped.sortedBy { it.third.size }
+                                        "Date" -> grouped.sortedBy { entry -> entry.third.maxOfOrNull { it.dateModified } ?: 0L }
+                                        else -> grouped.sortedBy { it.second.lowercase() }
+                                    }
+                                    if (folderSortAsc) sorted else sorted.reversed()
+                                }
+                                val activeFolderSongs = remember(allSongs, selectedFolderPath, folderDetailSortType, folderDetailSortAsc) {
+                                    val target = selectedFolderPath ?: return@remember emptyList()
+                                    val base = allSongs.filter { song ->
+                                        val dir = CueSheetParser.sourcePath(song.data).substringBeforeLast('/', "").ifBlank { "/" }
+                                        dir == target
+                                    }
+                                    sortSongsList(base, folderDetailSortType, folderDetailSortAsc)
+                                }
+                                LaunchedEffect(selectedFolderPath, activeFolderSongs) {
+                                    if (selectedFolderPath != null && activeFolderSongs.isEmpty()) {
+                                        selectedFolderPath = null
+                                    }
+                                }
+                                BackHandler(enabled = selectedFolderPath != null && pagerState.currentPage == 5) {
+                                    selectedFolderPath = null
+                                }
+                                AnimatedContent(
+                                    targetState = selectedFolderPath,
+                                    transitionSpec = {
+                                        (fadeIn(tween(200)) + slideInHorizontally(tween(240)) { if (targetState != null) it / 4 else -it / 4 }) togetherWith
+                                            (fadeOut(tween(150)) + slideOutHorizontally(tween(200)) { if (targetState != null) -it / 4 else it / 4 })
+                                    },
+                                    label = "folderDetailTransition"
+                                ) { targetDir ->
+                                    if (targetDir == null) {
+                                        if (folderGroups.isEmpty()) {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                EmptyStateView(
+                                                    icon = Icons.Filled.Folder,
+                                                    title = stringResource(R.string.empty_folders_title),
+                                                    subtitle = stringResource(R.string.empty_folders_subtitle)
+                                                )
+                                            }
+                                        } else {
+                                            LazyColumn(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentPadding = PaddingValues(vertical = 8.dp)
+                                            ) {
+                                                items(folderGroups, key = { it.first }) { (dirPath, folderName, songs) ->
+                                                    val displayDir = dirPath
+                                                        .removePrefix("/storage/emulated/0")
+                                                        .ifBlank { "/" }
+                                                    AlbumRow(
+                                                        albumName = folderName,
+                                                        artistName = displayDir,
+                                                        songCount = songs.size,
+                                                        coverSong = songs.firstOrNull(),
+                                                        onClick = { selectedFolderPath = dirPath }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val folderTitle = targetDir.substringAfterLast('/', targetDir).ifBlank { "/" }
+                                        val displayDir = targetDir.removePrefix("/storage/emulated/0").ifBlank { "/" }
+                                        val totalMs = remember(activeFolderSongs) { activeFolderSongs.sumOf { it.duration.coerceAtLeast(0L) } }
+                                        val totalSec = totalMs / 1000L
+                                        val hrs = totalSec / 3600L
+                                        val mins = (totalSec % 3600L) / 60L
+                                        val secs = totalSec % 60L
+                                        val durationText = if (hrs > 0) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs) else String.format(Locale.US, "%d:%02d", mins, secs)
+                                        CollectionDetailView(
+                                            title = folderTitle,
+                                            subtitle = displayDir,
+                                            statsText = stringResource(R.string.album_summary_stats, activeFolderSongs.size, durationText),
+                                            coverSong = activeFolderSongs.firstOrNull(),
+                                            songs = activeFolderSongs,
+                                            currentAudioPath = currentAudioPath,
+                                            isPlaying = isPlaying,
+                                            allowMarquee = allowMarquee,
+                                            isArtistAvatar = false,
+                                            sortType = folderDetailSortType,
+                                            isAscending = folderDetailSortAsc,
+                                            sortOptions = albumDetailSortOptions,
+                                            onSortChange = { type, asc ->
+                                                folderDetailSortType = type
+                                                folderDetailSortAsc = asc
+                                                prefs.edit()
+                                                    .putString("folder_detail_sort_type", type)
+                                                    .putBoolean("folder_detail_sort_asc", asc)
+                                                    .apply()
+                                            },
+                                            onBack = { selectedFolderPath = null },
+                                            onPlayAll = { startQueuePlayback(activeFolderSongs, shuffle = false) },
+                                            onShuffleAll = { startQueuePlayback(activeFolderSongs, shuffle = true) },
+                                            onSongClick = { song, index -> onSongClickAction(song, index, activeFolderSongs) },
+                                            onPlayNext = onSongPlayNextAction,
+                                            onAddToPlaylist = { songToAddToPlaylist = it },
+                                            onDelete = onSongDeleteAction,
+                                            onShareToNearby = { song ->
+                                                scope.launch {
+                                                    val liveDevices = NsdHelper.discovered.value
+                                                    if (liveDevices.isEmpty()) {
+                                                        Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        songToShareToNearby = song
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            6 -> {
                                 if (selectedPlaylist == null) {
                                     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
                                         FilledTonalButton(
@@ -1719,7 +1858,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                 }
                             }
 
-                            6 -> {
+                            7 -> {
                                 HistoryScreen(
                                     onPlaySong = { song, list ->
                                         val idx = list.indexOfFirst { it.data == song.data }.coerceAtLeast(0)

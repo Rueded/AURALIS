@@ -1,11 +1,30 @@
 package com.auralis.app
 
+import android.graphics.Paint
+import android.graphics.RuntimeShader
+import android.os.Build
+import android.os.SystemClock
 import androidx.compose.animation.Animatable
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -15,29 +34,87 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 
-enum class BackgroundMode(val label: String) {
-    STATIC("静态渐变"),
-    BREATHING("呼吸律动"),
-    FLUID("流体漫游"),
-    HORIZON("深邃地平线"),
-    CLASSIC_EQ("极细 EQ (Pro)"),
-    STARDUST("星云耀斑 (Flare)"),
-    AURORA("封面光晕 (Aurora)")
+enum class BackgroundMode {
+    FLUID_AURORA,
+    HORIZON,
+    STARDUST,
+    OLED_MINIMAL
 }
+
+/** 兼容旧版 7 种 bg_mode 名称，平滑映射到精简后的 4 款背景模式。 */
+fun backgroundModeFromPref(raw: String?): BackgroundMode = when (raw) {
+    "FLUID_AURORA", "AURORA", "FLUID", "BREATHING" -> BackgroundMode.FLUID_AURORA
+    "HORIZON", "CLASSIC_EQ" -> BackgroundMode.HORIZON
+    "STARDUST" -> BackgroundMode.STARDUST
+    "OLED_MINIMAL", "STATIC" -> BackgroundMode.OLED_MINIMAL
+    else -> BackgroundMode.FLUID_AURORA
+}
+
+private const val AGSL_FLUID_AURORA_SRC = """
+uniform float2 uResolution;
+uniform float uTime;
+uniform float uSmooth;
+uniform float uBurst;
+uniform float3 uBase;
+uniform float3 uColor0;
+uniform float3 uColor1;
+uniform float3 uColor2;
+uniform float uDim;
+
+float hash21(float2 p) {
+    p = fract(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / max(uResolution, float2(1.0));
+    float aspect = uResolution.x / max(uResolution.y, 1.0);
+    float2 p = float2((uv.x - 0.5) * aspect, uv.y - 0.5);
+
+    float t = uTime;
+    float2 q = float2(
+        sin(p.y * 2.1 + t * 0.9) + cos(p.x * 1.8 - t * 0.7),
+        cos(p.x * 2.2 - t * 0.8) + sin(p.y * 1.7 + t * 1.1)
+    );
+    float2 r = p + 0.22 * q;
+
+    float w0 = exp(-1.85 * dot(r - float2(-0.30 * aspect, -0.24), r - float2(-0.30 * aspect, -0.24)));
+    float w1 = exp(-1.65 * dot(r - float2(0.30 * aspect, 0.12),  r - float2(0.30 * aspect, 0.12)));
+    float w2 = exp(-2.15 * dot(r - float2(-0.06 * aspect, 0.32), r - float2(-0.06 * aspect, 0.32)));
+
+    float pulse = 1.0 + uSmooth * 0.22;
+    float3 col = uBase * 0.42;
+    col = mix(col, uColor0, clamp(w0 * 0.86 * pulse, 0.0, 0.90));
+    col = mix(col, uColor1, clamp(w1 * 0.80 * pulse, 0.0, 0.86));
+    col += uColor2 * clamp(w2 * (0.34 + uSmooth * 0.20), 0.0, 0.54);
+
+    float vig = smoothstep(1.18, 0.18, length(p * float2(0.82, 0.92)));
+    col *= mix(0.45, 1.0, vig);
+    col *= mix(1.0, 0.76, smoothstep(0.55, 1.0, uv.y));
+    col *= (1.0 - clamp(uDim, 0.0, 0.65));
+
+    float grain = (hash21(fragCoord) - 0.5) * 0.018;
+    col = clamp(col + grain, 0.0, 1.0);
+    return half4(half3(col), 1.0);
+}
+"""
 
 /**
  * 零重组颜色平滑过渡：仅在 drawBehind 绘制阶段读取 .value，
- * 切歌时以原生刷新率（60/120fps）渐变颜色而完全不触发 Composable 重组。
+ * 切歌时以原生刷新率渐变颜色而完全不触发 Composable 重组。
  */
 @Composable
 internal fun rememberSmoothColor(target: Color, durationMs: Int = 850): State<Color> {
@@ -58,168 +135,228 @@ fun ReactiveBackground(
     isPlaying: Boolean,
     audioSessionId: Int,
     modifier: Modifier = Modifier,
-    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+    dimForOverlay: Boolean = false,
+    content: @Composable BoxScope.() -> Unit
 ) {
     val surface = MaterialTheme.colorScheme.surface
     val smoothPrimary = rememberSmoothColor(dominantColor)
     val smoothSecondary = rememberSmoothColor(palette?.secondary ?: dominantColor)
     val smoothAccent = rememberSmoothColor(palette?.accent ?: palette?.secondary ?: dominantColor)
     val smoothSurface = rememberSmoothColor(surface, durationMs = 500)
+    val dimAlpha by animateFloatAsState(
+        targetValue = if (dimForOverlay) 0.36f else 0f,
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "bgOverlayDim"
+    )
+
     when (mode) {
-        BackgroundMode.STATIC     -> StaticGradientBackground(smoothPrimary, smoothSecondary, smoothSurface, modifier, content)
-        BackgroundMode.BREATHING  -> BreathingGradientBackground(smoothPrimary, smoothSecondary, smoothSurface, isPlaying, modifier, content)
-        BackgroundMode.FLUID      -> AppleFluidBackground(palette, smoothPrimary, smoothSecondary, smoothAccent, isPlaying, modifier, content)
-        BackgroundMode.HORIZON    -> PremiumHorizonBackground(smoothPrimary, smoothSecondary, isPlaying, modifier, content)
-        BackgroundMode.CLASSIC_EQ -> ClassicLineEqBackground(smoothPrimary, smoothSecondary, isPlaying, modifier, content)
-        BackgroundMode.STARDUST   -> StardustBackground(smoothPrimary, smoothAccent, isPlaying, modifier, content)
-        BackgroundMode.AURORA     -> AuroraWashBackground(palette, dominantColor, isPlaying, modifier, content)
+        BackgroundMode.FLUID_AURORA -> FluidAuroraBackground(
+            palette = palette,
+            dominantColor = dominantColor,
+            isPlaying = isPlaying,
+            dimAlpha = dimAlpha,
+            modifier = modifier,
+            content = content
+        )
+        BackgroundMode.HORIZON -> PremiumHorizonBackground(
+            dominantColorState = smoothPrimary,
+            accentState = smoothAccent,
+            isPlaying = isPlaying,
+            dimAlpha = dimAlpha,
+            modifier = modifier,
+            content = content
+        )
+        BackgroundMode.STARDUST -> StardustBackground(
+            dominantColorState = smoothPrimary,
+            accentState = smoothAccent,
+            isPlaying = isPlaying,
+            dimAlpha = dimAlpha,
+            modifier = modifier,
+            content = content
+        )
+        BackgroundMode.OLED_MINIMAL -> OledMinimalBackground(
+            dominantColorState = smoothPrimary,
+            accentState = smoothSecondary,
+            surfaceState = smoothSurface,
+            dimAlpha = dimAlpha,
+            modifier = modifier,
+            content = content
+        )
     }
 }
 
-/**
- * smooth：连续包络，跟着音量本身连续起伏（攻击稍快、回落更慢），没有"从 0 忽然炸到顶"的观感。
- *         给流体漫游、极光绸缎这类"面积型"效果用——面积越大，瞬时尖峰造成的视觉冲击也越大，
- *         这类效果必须用连续量驱动才不会看起来像打雷闪电。
- * burst： 瞬态峰值，只在突然显著变响时才冒出来，衰减很快。给星云耀斑的射线闪光、
- *         地平线的强调波纹、EQ 柱子顶端的小亮点这类"小面积点缀"用，这类效果本来就该是
- *         偶发的强调，不是持续驱动。
- * 以前只有一个 displayAmp（其实就是现在的 burst），所有效果不分青红皂白全用这一个瞬态量，
- * 这就是"流体漫游""极细 EQ"看起来发飘/发假的根本原因——不是数据不好，是拿错了数据。
- */
-private data class AudioLevels(val smooth: Float, val burst: Float)
+private class AudioLevelStates(
+    val smooth: State<Float>,
+    val burst: State<Float>
+)
 
 @Composable
-private fun rememberAudioLevels(isPlaying: Boolean): AudioLevels {
-    val context = androidx.compose.ui.platform.LocalContext.current
+private fun rememberAudioLevelStates(isPlaying: Boolean): AudioLevelStates {
+    val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("MusicSyncPrefs", android.content.Context.MODE_PRIVATE) }
-    var smoothLevel by remember { mutableFloatStateOf(0f) }
-    var burstLevel by remember { mutableFloatStateOf(0f) }
+    val smoothState = remember { mutableFloatStateOf(0f) }
+    val burstState = remember { mutableFloatStateOf(0f) }
     var movingAverage by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(isPlaying) {
         if (isPlaying) {
+            var sens = prefs.getFloat("reactive_sensitivity", 1.5f)
+            var tick = 0
             while (isActive) {
-                val bassEnergy   = VisualizerData.fftBands.slice(0..5).average().toFloat() * 6f
-                val midEnergy    = VisualizerData.fftBands.slice(6..45).average().toFloat() * 4f
+                if (tick++ % 30 == 0) sens = prefs.getFloat("reactive_sensitivity", 1.5f)
+                val bassEnergy = VisualizerData.fftBands.slice(0..5).average().toFloat() * 6f
+                val midEnergy = VisualizerData.fftBands.slice(6..45).average().toFloat() * 4f
                 val trebleEnergy = VisualizerData.fftBands.slice(46..110).average().toFloat() * 3f
 
-                val combinedAmp = (bassEnergy * 0.6f + midEnergy * 0.3f + trebleEnergy * 0.1f)
-                    .coerceIn(0f, 1f)
-
-                val raw = combinedAmp
-                val sens = prefs.getFloat("reactive_sensitivity", 1.5f)
-
-                // 灵敏度同时作用于"连续量"（流体漫游等）——以前只作用于瞬态闪光，所以怎么拖滑块都没感觉
+                val raw = (bassEnergy * 0.6f + midEnergy * 0.3f + trebleEnergy * 0.1f).coerceIn(0f, 1f)
                 val scaled = (raw * (sens / 1.5f)).coerceIn(0f, 1f)
-                smoothLevel += (if (scaled > smoothLevel) 0.22f else 0.05f) * (scaled - smoothLevel)
+                val curSmooth = smoothState.floatValue
+                smoothState.floatValue = curSmooth + (if (scaled > curSmooth) 0.16f else 0.05f) * (scaled - curSmooth)
 
                 movingAverage += 0.05f * (raw - movingAverage)
                 val threshold = movingAverage * 1.10f
                 val burst = if (raw > threshold && threshold > 0.001f) (raw - threshold) * 10.0f * sens else 0f
                 val target = burst.coerceIn(0f, 1f)
-                if (target > burstLevel) burstLevel = target else {
-                    burstLevel *= 0.88f
-                    if (burstLevel < 0.01f) burstLevel = 0f
+                val curBurst = burstState.floatValue
+                burstState.floatValue = if (target > curBurst) target else {
+                    val decayed = curBurst * 0.88f
+                    if (decayed < 0.01f) 0f else decayed
                 }
                 delay(16L)
             }
-        } else { smoothLevel = 0f; burstLevel = 0f; movingAverage = 0f }
+        } else {
+            smoothState.floatValue = 0f
+            burstState.floatValue = 0f
+            movingAverage = 0f
+        }
     }
-    return AudioLevels(smooth = smoothLevel, burst = burstLevel)
+    return remember { AudioLevelStates(smoothState, burstState) }
 }
 
-// ==========================================
-// 封面光晕 (Aurora)：整屏被封面主色"染透"的高饱和渐变，随低频轻轻起伏
-// ==========================================
 private fun vividOf(c: Color, value: Float = 0.78f): Color {
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(c.toArgb(), hsv)
-    hsv[1] = (hsv[1] * 1.25f).coerceIn(0.55f, 1f)
-    hsv[2] = value.coerceIn(0.45f, 0.95f)
+    hsv[1] = (hsv[1] * 1.25f).coerceIn(0.50f, 1f)
+    hsv[2] = value.coerceIn(0.42f, 0.92f)
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
 @Composable
-private fun AuroraWashBackground(palette: AlbumPalette?, dominantColor: Color, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
-    val levels = rememberAudioLevels(isPlaying)
-    // 每帧自增一次，仅用来让 drawBehind 订阅重绘；位置本身由"全局时钟"算出，不依赖本组件的动画状态。
-    var frame by remember { mutableLongStateOf(0L) }
-    // 光晕是 5 个全屏渐变 + 3 团柔光，每帧重画很贵：播放时限制到约 30fps，暂停时降到约 10fps。
-    // （位置由全局时钟算出，跳帧只是看起来略慢一点点，不会影响连续性。）
-    val auroraPlaying by rememberUpdatedState(isPlaying)
+private fun FluidAuroraBackground(
+    palette: AlbumPalette?,
+    dominantColor: Color,
+    isPlaying: Boolean,
+    dimAlpha: Float,
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val levels = rememberAudioLevelStates(isPlaying)
+    // 通过积分累加流动相位（而非 uTime * uSmooth），彻底避免鼓点起伏时相位突变闪烁
+    val flowPhase = remember { mutableFloatStateOf(0f) }
+    val playingState by rememberUpdatedState(isPlaying)
     LaunchedEffect(Unit) {
-        var n = 0
+        var lastNanos = 0L
         while (isActive) {
-            withFrameNanos { t -> if (n++ % (if (auroraPlaying) 2 else 6) == 0) frame = t }
+            withFrameNanos { t ->
+                val dt = if (lastNanos == 0L) 0f else ((t - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                lastNanos = t
+                val speed = if (playingState) (0.22f + levels.smooth.value * 0.35f) else 0.07f
+                flowPhase.floatValue = (flowPhase.floatValue + dt * speed) % 6283.185f
+            }
         }
     }
 
-    // 保持饱和大色块，文字使用高对比度白色
-    val targetBase = remember(dominantColor) { vividOf(dominantColor, 0.80f) }
-    val blobA = remember(palette, dominantColor) { vividOf(palette?.primary ?: dominantColor, 0.85f) }
-    val blobB = remember(palette, dominantColor) { vividOf(palette?.secondary ?: dominantColor, 0.70f) }
-    val light = remember(targetBase) { lerp(targetBase, Color.White, 0.28f) }
-    val targetDeep = remember(targetBase) { lerp(targetBase, Color.Black, 0.55f) }
-    // 取色器给出了 8 色色板时，5 个色块直接用其中不同色相的颜色（色彩更丰富）；否则退回旧的 4 色
-    val targetBlobs = remember(palette, blobA, blobB, light, targetBase) {
-        val sw = palette?.swatches.orEmpty()
-        if (sw.size >= 5) listOf(vividOf(sw[0], 0.85f), vividOf(sw[1], 0.78f), vividOf(sw[2], 0.80f), vividOf(sw[4], 0.72f), vividOf(sw[3], 0.90f))
-        else listOf(blobA, blobB, light, targetBase, blobA)
+    val sw = palette?.swatches.orEmpty()
+    val targetBase = remember(dominantColor) { vividOf(dominantColor, 0.72f) }
+    val targetC0 = remember(sw, dominantColor, palette) {
+        vividOf(sw.getOrNull(0) ?: palette?.primary ?: dominantColor, 0.82f)
+    }
+    val targetC1 = remember(sw, dominantColor, palette) {
+        vividOf(sw.getOrNull(1) ?: palette?.secondary ?: dominantColor, 0.74f)
+    }
+    val targetC2 = remember(sw, dominantColor, palette) {
+        vividOf(sw.getOrNull(2) ?: palette?.accent ?: dominantColor, 0.86f)
     }
 
-    // 5 个色块 + 底色均在 drawBehind 阶段平滑过渡，切歌时极光渐变流畅融合、零重组卡顿
     val animBase = rememberSmoothColor(targetBase, 950)
-    val animDeep = rememberSmoothColor(targetDeep, 950)
-    val animBlobs = List(5) { idx -> rememberSmoothColor(targetBlobs.getOrElse(idx) { targetBase }, 950) }
+    val animC0 = rememberSmoothColor(targetC0, 950)
+    val animC1 = rememberSmoothColor(targetC1, 950)
+    val animC2 = rememberSmoothColor(targetC2, 950)
 
-    Box(modifier = modifier.drawBehind {
-        @Suppress("UNUSED_VARIABLE") val subscribe = frame
-        // 全局时钟：关掉全屏再打开，色块接着上次的位置继续走，不会跳回起点
-        val t = android.os.SystemClock.elapsedRealtime() / 1000.0
-        fun wave(period: Double, phase: Double) = kotlin.math.sin(2.0 * Math.PI * t / period + phase).toFloat()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val shader = remember { RuntimeShader(AGSL_FLUID_AURORA_SRC) }
+        val paint = remember(shader) { Paint().apply { this.shader = shader } }
+        Box(modifier = modifier.drawBehind {
+            val t = flowPhase.floatValue
+            val smoothVal = levels.smooth.value
+            val burstVal = levels.burst.value
+            val b = animBase.value
+            val c0 = animC0.value
+            val c1 = animC1.value
+            val c2 = animC2.value
+            shader.setFloatUniform("uResolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+            shader.setFloatUniform("uTime", t)
+            shader.setFloatUniform("uSmooth", smoothVal)
+            shader.setFloatUniform("uBurst", burstVal)
+            shader.setFloatUniform("uBase", b.red, b.green, b.blue)
+            shader.setFloatUniform("uColor0", c0.red, c0.green, c0.blue)
+            shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue)
+            shader.setFloatUniform("uColor2", c2.red, c2.green, c2.blue)
+            shader.setFloatUniform("uDim", dimAlpha)
+            paint.shader = shader
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, paint)
+            }
+        }) { content() }
+    } else {
+        // Android 10–12 Canvas 回退：彩色高光替代纯白（不发灰），顶部/底部安全暗角护眼
+        val deepTint = lerp(animBase.value, Color.Black, 0.58f)
+        val highlightTint = lerp(animC2.value, Color.White, 0.28f)
+        val blobs = listOf(animC0, animC1, animC2)
+        Box(modifier = modifier.drawBehind {
+            val t = flowPhase.floatValue.toDouble()
+            val smoothVal = levels.smooth.value
+            fun wave(period: Double, phase: Double) = sin(t * 2.0 / period + phase).toFloat()
 
-        drawRect(Brush.verticalGradient(listOf(animBase.value, animDeep.value)))
-
-        // 5 个大色块：每个的 x / y 周期都不同，轨迹会扫过整块屏幕（含四角），而不是只在中间晃
-        val tx = doubleArrayOf(23.0, 29.0, 37.0, 31.0, 43.0)
-        val ty = doubleArrayOf(17.0, 19.0, 27.0, 23.0, 33.0)
-        val ph = doubleArrayOf(0.0, 1.7, 3.1, 4.4, 5.6)
-        for (k in animBlobs.indices) {
-            val cx = size.width * (0.5f + 0.62f * wave(tx[k], ph[k]))
-            val cy = size.height * (0.5f + 0.62f * wave(ty[k], ph[k] + 0.9))
-            drawRect(Brush.radialGradient(
-                listOf(animBlobs[k].value.copy(alpha = if (k % 2 == 0) 0.70f else 0.55f), Color.Transparent),
-                center = Offset(cx, cy),
-                radius = size.maxDimension * (0.55f + 0.08f * k)
-            ))
-        }
-
-        // 3 团柔光：同样在整屏漫游（不再固定在右下角），亮度随低频起伏，鼓点来时再闪一下
-        val pulse = (0.10f + levels.smooth * 0.55f + levels.burst * 0.25f).coerceAtMost(0.75f)
-        val bx = doubleArrayOf(19.0, 27.0, 35.0)
-        val by = doubleArrayOf(23.0, 31.0, 29.0)
-        for (k in 0 until 3) {
-            val cx = size.width * (0.5f + 0.55f * wave(bx[k], 0.6 + k * 2.1))
-            val cy = size.height * (0.5f + 0.55f * wave(by[k], 1.4 + k * 1.7))
-            drawRect(Brush.radialGradient(
-                listOf(Color.White.copy(alpha = pulse * (0.50f - 0.08f * k)), Color.Transparent),
-                center = Offset(cx, cy),
-                radius = size.maxDimension * (0.30f + 0.04f * k)
-            ))
-        }
-
-        // 四周压暗，让白色文字始终清晰
-        drawRect(Brush.radialGradient(
-            listOf(Color.Transparent, Color.Black.copy(alpha = 0.36f)),
-            center = Offset(size.width / 2f, size.height / 2f),
-            radius = size.maxDimension * 0.78f
-        ))
-    }) { content() }
+            drawRect(Brush.verticalGradient(listOf(animBase.value, deepTint)))
+            val tx = doubleArrayOf(3.2, 4.1, 5.3)
+            val ty = doubleArrayOf(2.7, 3.5, 4.7)
+            val ph = doubleArrayOf(0.0, 2.1, 4.2)
+            for (k in blobs.indices) {
+                val cx = size.width * (0.5f + 0.48f * wave(tx[k], ph[k]))
+                val cy = size.height * (0.5f + 0.48f * wave(ty[k], ph[k] + 1.0))
+                val pulse = 0.56f + smoothVal * 0.20f
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(blobs[k].value.copy(alpha = pulse), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = size.maxDimension * (0.58f + 0.08f * k)
+                    )
+                )
+            }
+            val glowPulse = (0.14f + smoothVal * 0.26f).coerceAtMost(0.45f)
+            drawRect(
+                Brush.radialGradient(
+                    listOf(highlightTint.copy(alpha = glowPulse), Color.Transparent),
+                    center = Offset(
+                        size.width * (0.5f + 0.36f * wave(3.8, 0.8)),
+                        size.height * (0.45f + 0.34f * wave(3.1, 1.9))
+                    ),
+                    radius = size.maxDimension * 0.42f
+                )
+            )
+            drawRect(
+                Brush.radialGradient(
+                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.40f)),
+                    center = Offset(size.width / 2f, size.height / 2f),
+                    radius = size.maxDimension * 0.78f
+                )
+            )
+            if (dimAlpha > 0.005f) drawRect(Color.Black.copy(alpha = dimAlpha))
+        }) { content() }
+    }
 }
 
-// ==========================================
-// 真·星云耀斑 (修复了鬼畜摇摆) —— 视觉效果不变，仅调整取值方式
-// ==========================================
 private data class StarParticle(
     val xRatio: Float,
     val yOffset: Float,
@@ -235,319 +372,178 @@ private data class StarParticle(
 )
 
 @Composable
-private fun StardustBackground(dominantColorState: State<Color>, accentState: State<Color>, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
-    val displayAmp = rememberAudioLevels(isPlaying).burst
+private fun StardustBackground(
+    dominantColorState: State<Color>,
+    accentState: State<Color>,
+    isPlaying: Boolean,
+    dimAlpha: Float,
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val levelStates = rememberAudioLevelStates(isPlaying)
     val infiniteTransition = rememberInfiniteTransition(label = "stardust")
     val phase by infiniteTransition.animateFloat(0f, 1000f, infiniteRepeatable(tween(30000, easing = LinearEasing)), label = "phase")
 
     val particles = remember {
-        List(100) {
+        List(76) {
             val rand = Math.random()
             val type = when {
-                rand > 0.75 -> 8
-                rand > 0.45 -> 6
-                rand > 0.15 -> 4
+                rand > 0.82 -> 6
+                rand > 0.65 -> 4
                 else -> 0
             }
-
             val lineCount = type / 2
             val proportions = FloatArray(lineCount)
-
-            when (type) {
-                8 -> {
-                    proportions[0] = 1.0f
-                    proportions[1] = 0.45f + Math.random().toFloat() * 0.15f
-                    proportions[2] = 0.80f + Math.random().toFloat() * 0.15f
-                    proportions[3] = 0.45f + Math.random().toFloat() * 0.15f
-                }
-                6 -> {
-                    proportions[0] = 1.0f
-                    proportions[1] = 0.6f + Math.random().toFloat() * 0.3f
-                    proportions[2] = 0.6f + Math.random().toFloat() * 0.3f
-                }
-                4 -> {
-                    proportions[0] = 1.0f
-                    proportions[1] = 0.6f + Math.random().toFloat() * 0.35f
-                }
+            for (i in 0 until lineCount) {
+                proportions[i] = if (i == 0) 1.0f else 0.55f + Math.random().toFloat() * 0.30f
             }
-
             StarParticle(
                 xRatio = Math.random().toFloat(),
                 yOffset = Math.random().toFloat(),
-                speed = 0.05f + Math.random().toFloat() * 0.15f,
-                baseSize = 0.5f + Math.random().toFloat() * 1.2f,
-                reactSensitivity = if (type == 8) 1.2f + Math.random().toFloat() * 1.5f else 0.5f + Math.random().toFloat() * 1.5f,
+                speed = 0.04f + Math.random().toFloat() * 0.14f,
+                baseSize = 0.7f + Math.random().toFloat() * 1.4f,
+                reactSensitivity = 0.5f + Math.random().toFloat() * 1.4f,
                 flareType = type,
                 initialAngle = (Math.random() * 360).toFloat(),
-                rotationSpeed = ((Math.random() - 0.5f) * 8f).toFloat(),
+                rotationSpeed = ((Math.random() - 0.5f) * 6f).toFloat(),
                 rayProportions = proportions,
-                twinkleSpeed = 0.5f + Math.random().toFloat() * 1.5f,
-                driftSpeed = 0.05f + Math.random().toFloat() * 0.5f
+                twinkleSpeed = 0.5f + Math.random().toFloat() * 1.3f,
+                driftSpeed = 0.05f + Math.random().toFloat() * 0.4f
             )
         }
     }
 
     Box(modifier = modifier.drawBehind {
+        val displayAmp = levelStates.burst.value
         val dominantColor = dominantColorState.value
         val accent = accentState.value
-        drawRect(dominantColor.copy(alpha = 0.06f))
+        drawRect(
+            Brush.verticalGradient(
+                listOf(dominantColor.copy(alpha = 0.14f), Color.Black)
+            )
+        )
 
         particles.forEach { star ->
-            val twinkle = (sin(phase * star.twinkleSpeed + star.xRatio * 100f) * 0.5f + 0.5f).toFloat()
-
+            val twinkle = (sin(phase * star.twinkleSpeed + star.xRatio * 100f) * 0.5f + 0.5f)
             val yPos = size.height - ((phase * star.speed * 8f + star.yOffset * size.height) % size.height)
-
-            val xPos = (star.xRatio * size.width) + sin(phase * star.driftSpeed + star.yOffset * 50f) * 1f
-
+            val xPos = (star.xRatio * size.width) + sin(phase * star.driftSpeed + star.yOffset * 50f) * 2.5f
             val audioReact = displayAmp * star.reactSensitivity
             val react = audioReact + (twinkle * 0.25f)
-
-            val pRadius = star.baseSize + (react * 0.8f)
-            val baseAlpha = 0.15f + (react * 1.2f)
+            val pRadius = star.baseSize + (react * 0.75f)
             val fadeOut = (yPos / size.height).coerceIn(0f, 1f)
-            val finalAlpha = (baseAlpha * fadeOut).coerceIn(0f, 1f)
-
+            val finalAlpha = ((0.18f + react * 0.95f) * fadeOut).coerceIn(0f, 0.92f)
             val centerOffset = Offset(xPos, yPos)
+            val pColor = if (star.flareType == 6) accent else lerp(dominantColor, Color.White, 0.22f)
 
-            val pColor = if (star.flareType == 8) accent else dominantColor
-
-            if (react > 0.05f) {
-                val glowRadius = pRadius * 3.5f
-                drawCircle(Brush.radialGradient(listOf(pColor.copy(alpha = finalAlpha * 0.35f), Color.Transparent), center = centerOffset, radius = glowRadius), radius = glowRadius, center = centerOffset)
-            }
-
+            val glowRadius = pRadius * 3.8f
+            drawCircle(
+                Brush.radialGradient(listOf(pColor.copy(alpha = finalAlpha * 0.30f), Color.Transparent), center = centerOffset, radius = glowRadius),
+                radius = glowRadius,
+                center = centerOffset
+            )
             drawCircle(color = pColor.copy(alpha = finalAlpha), radius = pRadius, center = centerOffset)
 
             if (star.flareType > 0) {
-                val baseFlareLen = star.baseSize * (if (star.flareType == 8) 12f else 8f) * (react + 0.3f)
-                val flareStroke = 0.6f + (react * 0.6f)
-
+                val baseFlareLen = star.baseSize * 9f * (react + 0.25f)
+                val flareStroke = 0.6f + (react * 0.45f)
                 val lineCount = star.flareType / 2
                 val angleStep = 180f / lineCount
-
                 for (i in 0 until lineCount) {
                     val currentAngle = star.initialAngle + phase * star.rotationSpeed + (i * angleStep)
                     val rad = Math.toRadians(currentAngle.toDouble()).toFloat()
-
                     val prop = star.rayProportions[i]
-                    val actualLen = baseFlareLen * prop
-                    val actualAlpha = finalAlpha * (0.5f + 0.5f * prop)
-                    val actualStroke = flareStroke * (0.6f + 0.4f * prop)
-
-                    val dx = cos(rad) * actualLen
-                    val dy = sin(rad) * actualLen
-
+                    val dx = cos(rad) * baseFlareLen * prop
+                    val dy = sin(rad) * baseFlareLen * prop
                     val startOffset = Offset(xPos - dx, yPos - dy)
                     val endOffset = Offset(xPos + dx, yPos + dy)
-
-                    val centerColor = pColor.copy(alpha = actualAlpha.coerceIn(0f, 1f))
+                    val centerColor = pColor.copy(alpha = (finalAlpha * (0.45f + 0.45f * prop)).coerceIn(0f, 1f))
                     val flareBrush = Brush.linearGradient(
                         colors = listOf(Color.Transparent, centerColor, Color.Transparent),
                         start = startOffset,
                         end = endOffset
                     )
-
-                    drawLine(brush = flareBrush, start = startOffset, end = endOffset, strokeWidth = actualStroke * 2.5f, cap = StrokeCap.Butt)
-                    drawLine(brush = flareBrush, start = startOffset, end = endOffset, strokeWidth = actualStroke * 0.5f, cap = StrokeCap.Butt)
+                    drawLine(brush = flareBrush, start = startOffset, end = endOffset, strokeWidth = flareStroke, cap = StrokeCap.Butt)
                 }
             }
         }
+        if (dimAlpha > 0.005f) drawRect(Color.Black.copy(alpha = dimAlpha))
     }) { content() }
 }
 
-// ==========================================
-// 极细 EQ —— 重新设计：真实频谱数据 + 逐柱平滑 + 统一配色
-// ==========================================
 @Composable
-private fun ClassicLineEqBackground(dominantColorState: State<Color>, accentState: State<Color>, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
-    val levels = rememberAudioLevels(isPlaying)
-
-    // 【修复 + 重做】：
-    // 1) 以前只有左边三分之一会跳：采样点用的是被 1.1kHz 低通过的频谱（见 PlaybackService），
-    // 现在 FFT 吃原始信号，并改用 dB 映射 + 高频倾斜补偿后的 fftBandsDb，整条都会动。
-    // 2) 两层：后层灰色峰值保持（慢速下落，像影子），前层主题色实时跳动。
-    val bars = rememberRhythmBars(isPlaying, 56)
-    val backColor = MaterialTheme.colorScheme.onSurface
-
-    Box(modifier = modifier.drawBehind {
-        val dominantColor = dominantColorState.value
-        val accent = accentState.value
-        @Suppress("UNUSED_VARIABLE") val subscribe = bars.tick
-        drawRect(dominantColor.copy(alpha = 0.05f))
-        val barCount = bars.barCount
-        val spacing = size.width / barCount
-        val maxBarHeight = size.height * 0.24f
-
-        for (i in 0 until barCount) {
-            val x = spacing * i + spacing / 2f
-            val h = bars.live[i]
-            val barHeight = 3f + maxBarHeight * h
-            // 灰色层：同一条山形整体右移 RHYTHM_GRAY_SHIFT_BARS 根（峰值保持），和前层错开
-            val gi = i - RHYTHM_GRAY_SHIFT_BARS
-            if (gi >= 0) {
-                val peakHeight = 3f + maxBarHeight * bars.peak[gi]
-                drawLine(color = backColor.copy(alpha = 0.14f), start = Offset(x, size.height), end = Offset(x, size.height - peakHeight), strokeWidth = 2f, cap = StrokeCap.Round)
-            }
-
-            val sweep = sin((i / barCount.toFloat()) * PI).toFloat()
-            val barColor = lerp(dominantColor, accent, sweep)
-
-            val tipAlpha = (0.35f + h * 0.65f).coerceIn(0f, 1f)
-            val brush = Brush.verticalGradient(
-                colors = listOf(barColor.copy(alpha = tipAlpha), barColor.copy(alpha = tipAlpha * 0.15f)),
-                startY = (size.height - barHeight).coerceAtLeast(0f),
-                endY = size.height
-            )
-
-            drawLine(color = barColor.copy(alpha = tipAlpha * 0.22f), start = Offset(x, size.height), end = Offset(x, size.height - barHeight), strokeWidth = 10f, cap = StrokeCap.Round)
-            drawLine(brush = brush, start = Offset(x, size.height), end = Offset(x, size.height - barHeight), strokeWidth = 2f, cap = StrokeCap.Round)
-
-            if (levels.burst > 0.3f && h > 0.5f) {
-                drawCircle(barColor.copy(alpha = (levels.burst * 0.8f).coerceIn(0f, 1f)), radius = 2.5f, center = Offset(x, size.height - barHeight))
-            }
-        }
-    }) { content() }
-}
-
-// ==========================================
-// 深邃地平线 —— 仅修复定位 bug，视觉效果不变
-// ==========================================
-@Composable
-private fun PremiumHorizonBackground(dominantColorState: State<Color>, accentState: State<Color>, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
-    val displayAmp = rememberAudioLevels(isPlaying).burst
+private fun PremiumHorizonBackground(
+    dominantColorState: State<Color>,
+    accentState: State<Color>,
+    isPlaying: Boolean,
+    dimAlpha: Float,
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val levels = rememberAudioLevelStates(isPlaying)
     val infiniteTransition = rememberInfiniteTransition(label = "wave")
-    val phase by infiniteTransition.animateFloat(0f, 360f, infiniteRepeatable(tween(4000, easing = LinearEasing)), label = "phase")
+    val phase by infiniteTransition.animateFloat(0f, 360f, infiniteRepeatable(tween(4200, easing = LinearEasing)), label = "phase")
 
     Box(modifier = modifier.drawBehind {
+        val smoothAmp = levels.smooth.value
+        val burstAmp = levels.burst.value
         val dominantColor = dominantColorState.value
         val accent = accentState.value
-        drawRect(dominantColor.copy(alpha = 0.08f))
+        drawRect(Brush.verticalGradient(listOf(dominantColor.copy(alpha = 0.16f), Color(0xFF040508))))
 
-        // 【修复】：以前用 size.height * 0.695f 定位地平线——"画布高度的固定比例"。
-        // 不同设备屏幕宽高比不一样，但下面的播放控件（进度条、播放按钮那一排）是按
-        // 固定 dp 堆出来的，不会跟着屏幕比例缩放；比例定位和固定 dp 布局这两套度量
-        // 对不上，就会导致有的设备上这条线正好穿过控件区。改成"离底部固定 dp 距离"，
-        // 因为下面的控件本身也是从底部往上用固定 dp 堆的，两边用同一套度量单位，
-        // 才能在不同设备上稳定错开。
-        // 260dp 是按常见的"进度条 + 播放按钮区"预留高度估的，如果在你实际设备上
-        // 看还是贴得有点近，把这一个数字调大就行，其它都不用动。
         val bottomReservedPx = 260.dp.toPx()
         val centerY = (size.height - bottomReservedPx).coerceAtLeast(size.height * 0.45f)
+        val glowHeight = size.height * 0.14f + (smoothAmp * size.height * 0.28f) + (burstAmp * size.height * 0.12f)
+        val bandAlpha = (0.14f + smoothAmp * 0.24f + burstAmp * 0.16f).coerceIn(0f, 0.55f)
 
-        val glowHeight = size.height * 0.15f + (displayAmp * size.height * 0.35f)
-
-        drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.1f + displayAmp * 0.2f)), startY = centerY - glowHeight, endY = centerY), topLeft = Offset(0f, centerY - glowHeight), size = Size(size.width, glowHeight))
-        drawRect(brush = Brush.verticalGradient(listOf(accent.copy(alpha = 0.1f + displayAmp * 0.2f), Color.Transparent), startY = centerY, endY = centerY + glowHeight), topLeft = Offset(0f, centerY), size = Size(size.width, glowHeight))
+        // 双层柔和极光地平线，无硬线条感
+        drawRect(
+            brush = Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = bandAlpha)), startY = centerY - glowHeight, endY = centerY),
+            topLeft = Offset(0f, centerY - glowHeight),
+            size = Size(size.width, glowHeight)
+        )
+        drawRect(
+            brush = Brush.verticalGradient(listOf(accent.copy(alpha = bandAlpha), Color.Transparent), startY = centerY, endY = centerY + glowHeight * 0.85f),
+            topLeft = Offset(0f, centerY),
+            size = Size(size.width, glowHeight * 0.85f)
+        )
 
         val wavePath = Path()
         wavePath.moveTo(0f, centerY)
         val radPhase = Math.toRadians(phase.toDouble()).toFloat()
-        for (x in 0..size.width.toInt() step 15) {
+        val amp = 18f * burstAmp + 10f * smoothAmp
+        for (x in 0..size.width.toInt() step 16) {
             val nx = x / size.width
             val mask = 1f - (nx * 2f - 1f).pow(2)
-            val yOffset = sin(nx * 15f + radPhase) * (20f * displayAmp) * mask
+            val yOffset = sin(nx * 14f + radPhase) * amp * mask
             wavePath.lineTo(x.toFloat(), centerY + yOffset)
         }
-        drawPath(path = wavePath, color = dominantColor.copy(alpha = 0.3f + displayAmp * 0.4f), style = Stroke(width = 2f))
-        drawLine(color = dominantColor.copy(alpha = 0.5f + displayAmp * 0.5f), start = Offset(0f, centerY), end = Offset(size.width, centerY), strokeWidth = 1f + displayAmp * 2f)
+        drawPath(path = wavePath, color = dominantColor.copy(alpha = 0.22f + bandAlpha * 0.45f), style = Stroke(width = 6f, cap = StrokeCap.Round))
+        drawPath(path = wavePath, color = lerp(dominantColor, Color.White, 0.25f).copy(alpha = 0.42f + bandAlpha * 0.5f), style = Stroke(width = 1.6f, cap = StrokeCap.Round))
+        if (dimAlpha > 0.005f) drawRect(Color.Black.copy(alpha = dimAlpha))
     }) { content() }
 }
 
-// ==========================================
-// 流体漫游 —— 重新设计：小范围、多光斑、跟着连续包络呼吸，不再是两坨巨型闪光
-// ==========================================
-private data class FluidOrb(
-    val baseXRatio: Float, val baseYRatio: Float,
-    val orbitXRatio: Float, val orbitYRatio: Float,
-    val periodMs: Int, val phaseOffsetDeg: Float,
-    val sizeRatio: Float,
-    val useLeftColor: Boolean
-)
-
 @Composable
-private fun AppleFluidBackground(
-    palette: AlbumPalette?,
+private fun OledMinimalBackground(
     dominantColorState: State<Color>,
-    secondaryState: State<Color>,
     accentState: State<Color>,
-    isPlaying: Boolean,
+    surfaceState: State<Color>,
+    dimAlpha: Float,
     modifier: Modifier,
-    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+    content: @Composable BoxScope.() -> Unit
 ) {
-    val levels = rememberAudioLevels(isPlaying)
-    val infiniteTransition = rememberInfiniteTransition(label = "fluidOrbs")
-
-    val orbs = remember {
-        listOf(
-            FluidOrb(0.20f, 0.25f, 0.12f, 0.08f, 14000, 0f,   0.24f, true),
-            FluidOrb(0.75f, 0.30f, 0.10f, 0.10f, 18000, 90f,  0.21f, false),
-            FluidOrb(0.35f, 0.68f, 0.14f, 0.09f, 21000, 180f, 0.19f, true),
-            FluidOrb(0.80f, 0.72f, 0.09f, 0.12f, 16000, 260f, 0.22f, false),
-            FluidOrb(0.55f, 0.45f, 0.11f, 0.11f, 24000, 45f,  0.17f, true)
-        )
-    }
-    val orbPhases = orbs.map { orb ->
-        infiniteTransition.animateFloat(0f, 360f, infiniteRepeatable(tween(orb.periodMs, easing = LinearEasing)), label = "orbPhase")
-    }
-
     Box(modifier = modifier.drawBehind {
-        val dominantColor = dominantColorState.value
-        val colorLeft = secondaryState.value
-        val colorRight = accentState.value
-        drawRect(dominantColor.copy(alpha = 0.10f))
-
-        val pulse = 0.8f + levels.smooth * 0.35f + levels.burst * 0.10f
-
-        orbs.forEachIndexed { idx, orb ->
-            val rad = Math.toRadians((orbPhases[idx].value + orb.phaseOffsetDeg).toDouble())
-            val cx = size.width * orb.baseXRatio + sin(rad).toFloat() * size.width * orb.orbitXRatio
-            val cy = size.height * orb.baseYRatio + cos(rad).toFloat() * size.height * orb.orbitYRatio
-            val radius = size.maxDimension * orb.sizeRatio * pulse
-            val alpha = (0.10f + levels.smooth * 0.12f + levels.burst * 0.05f).coerceIn(0f, 0.32f)
-            val color = if (orb.useLeftColor) colorLeft else colorRight
-            drawCircle(
-                Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to color.copy(alpha = alpha),
-                        0.35f to color.copy(alpha = alpha * 0.6f),
-                        0.65f to color.copy(alpha = alpha * 0.25f),
-                        1.0f to Color.Transparent
-                    ),
-                    center = Offset(cx, cy), radius = radius
-                ),
-                radius, Offset(cx, cy)
+        val topTint = dominantColorState.value.copy(alpha = if (dimAlpha > 0.05f) 0.12f else 0.20f)
+        val midTint = accentState.value.copy(alpha = if (dimAlpha > 0.05f) 0.05f else 0.09f)
+        val surface = lerp(surfaceState.value, Color.Black, 0.82f)
+        drawRect(
+            Brush.verticalGradient(
+                0.0f to topTint,
+                0.42f to midTint,
+                0.85f to surface,
+                1.0f to Color.Black
             )
-        }
-    }) { content() }
-}
-
-@Composable
-private fun StaticGradientBackground(dominantColorState: State<Color>, accentState: State<Color>, surfaceState: State<Color>, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
-    Box(modifier = modifier.drawBehind {
-        val topColor = dominantColorState.value
-        val midColor = accentState.value
-        val surface = surfaceState.value
-        drawRect(Brush.verticalGradient(listOf(topColor.copy(alpha = 0.55f), midColor.copy(alpha = 0.25f), surface)))
-    }) { content() }
-}
-
-@Composable
-private fun BreathingGradientBackground(dominantColorState: State<Color>, accentState: State<Color>, surfaceState: State<Color>, isPlaying: Boolean, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
-    val infiniteTransition = rememberInfiniteTransition(label = "breathing")
-    val targetBreatheAlpha = infiniteTransition.animateFloat(0.20f, 0.45f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "alpha")
-    val targetOffsetX = infiniteTransition.animateFloat(0.2f, 0.8f, infiniteRepeatable(tween(8500, easing = LinearEasing), RepeatMode.Reverse), label = "x")
-    val targetOffsetY = infiniteTransition.animateFloat(0.1f, 0.6f, infiniteRepeatable(tween(6500, easing = LinearEasing), RepeatMode.Reverse), label = "y")
-
-    val playFraction by animateFloatAsState(if (isPlaying) 1f else 0f, tween(1500, easing = FastOutSlowInEasing), label = "playFraction")
-    val currentAlpha = 0.20f + (targetBreatheAlpha.value - 0.20f) * playFraction
-    val currentOffsetX = 0.5f + (targetOffsetX.value - 0.5f) * playFraction
-    val currentOffsetY = 0.5f + (targetOffsetY.value - 0.5f) * playFraction
-
-    Box(modifier = modifier.drawBehind {
-        val dominantColor = dominantColorState.value
-        val accent = accentState.value
-        val surface = surfaceState.value
-        val centerOffset = Offset(size.width * currentOffsetX, size.height * currentOffsetY)
-        drawRect(Brush.radialGradient(listOf(dominantColor.copy(alpha = currentAlpha), accent.copy(alpha = currentAlpha * 0.6f), surface.copy(alpha = 1f)), center = centerOffset, radius = size.maxDimension * 0.85f))
+        )
+        if (dimAlpha > 0.005f) drawRect(Color.Black.copy(alpha = dimAlpha * 0.6f))
     }) { content() }
 }

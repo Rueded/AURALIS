@@ -1,0 +1,34 @@
+name: Bug Report
+description: Report a playback, scanning, UI, or sync issue in AURALIS
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting an issue. Providing device and audio chain info helps us fix it much faster.
+  - type: input
+    id: app_version
+    attributes:
+      label: AURALIS Version
+      placeholder: e.g. v13.1
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Phone Model & Android Version
+      placeholder: e.g. Pixel 8 Pro / Android 15 (API 35)
+    validations:
+      required: true
+  - type: input
+    id: format
+    attributes:
+      label: Audio Format & Route
+      placeholder: e.g. FLAC 96kHz/24bit or DSD64 (.dsf) over USB DAC
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce & Expected vs Actual Behavior
+      placeholder: Describe what happened and include Audio Chain Diagnostics copied from Settings -> Audio Quality if relevant.
+    validations:
+      required: true

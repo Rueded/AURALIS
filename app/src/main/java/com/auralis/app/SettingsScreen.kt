@@ -79,11 +79,7 @@ fun SettingsScreen(
     var enableOnlineLyrics by remember { mutableStateOf(prefs.getBoolean("enable_online_lyrics", true)) }
     var onlineLyricsSource by remember { mutableStateOf(prefs.getString("online_lyrics_source", "auto") ?: "auto") }
     var bgMode by remember {
-        mutableStateOf(
-            BackgroundMode.entries.firstOrNull {
-                it.name == prefs.getString("bg_mode", BackgroundMode.BREATHING.name)
-            } ?: BackgroundMode.BREATHING
-        )
+        mutableStateOf(backgroundModeFromPref(prefs.getString("bg_mode", BackgroundMode.FLUID_AURORA.name)))
     }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -450,6 +446,26 @@ fun SettingsScreen(
                                         Icon(Icons.Outlined.Tune, null, tint = accent, modifier = Modifier.size(20.dp))
                                         Spacer(Modifier.width(10.dp))
                                         Text(stringResource(R.string.audio_diag_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                        TextButton(
+                                            onClick = {
+                                                val report = buildString {
+                                                    appendLine("AURALIS Audio Chain Diagnostics (v${BuildConfig.VERSION_NAME} / API ${Build.VERSION.SDK_INT})")
+                                                    appendLine("Device Model: ${Build.MANUFACTURER} ${Build.MODEL}")
+                                                    appendLine("Output: ${diag.outputDeviceName.ifBlank { diag.outputDeviceTypeLabel }} (${diag.outputDeviceTypeLabel})")
+                                                    appendLine("Hardware Caps: ${diag.supportedRatesSummary} · ${diag.supportedBitsSummary}")
+                                                    if (diag.sinkSampleRate > 0) appendLine("AudioSink: ${diag.sinkSampleRate / 1000.0}kHz / ${diag.sinkEncodingLabel}")
+                                                    appendLine("USB Bit-Perfect: active=$bitPerfectActive, apiSupported=${diag.bitPerfectApiSupported}, profiles=[${diag.usbBitPerfectProfilesSummary}]")
+                                                    appendLine("Offload: requested=${enableOffload || diag.offloadRequested}, hwActive=${offloadHw || diag.offloadHardwareActive}, codecOk=${diag.offloadCodecSupported}")
+                                                    if (dsdInfo.active) appendLine("DSD Path: ${dsdInfo.dsdLabel} -> ${if (dsdInfo.isDop) "DoP v1.1" else "FIR ${dsdInfo.outputBitDepth}bit"} @ ${dsdInfo.outputSampleRate / 1000.0}kHz")
+                                                }.trim()
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                                cm.setPrimaryClip(android.content.ClipData.newPlainText("AURALIS Audio Diagnostics", report))
+                                                Toast.makeText(context, context.getString(R.string.audio_diag_copied), Toast.LENGTH_SHORT).show()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(stringResource(R.string.audio_diag_copy), fontSize = 12.sp)
+                                        }
                                         TextButton(onClick = { diagTick++ }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                                             Text(stringResource(R.string.audio_diag_refresh), fontSize = 12.sp)
                                         }
@@ -661,8 +677,7 @@ fun SettingsScreen(
                                 }
 
                                 AnimatedVisibility(
-                                    visible = bgMode == BackgroundMode.FLUID || bgMode == BackgroundMode.HORIZON ||
-                                        bgMode == BackgroundMode.CLASSIC_EQ || bgMode == BackgroundMode.STARDUST || bgMode == BackgroundMode.AURORA
+                                    visible = bgMode != BackgroundMode.OLED_MINIMAL
                                 ) {
                                     Column(modifier = Modifier.padding(top = 14.dp)) {
                                         var sensitivity by remember { mutableFloatStateOf(prefs.getFloat("reactive_sensitivity", 1.5f)) }
@@ -975,6 +990,40 @@ fun SettingsScreen(
                                 subtitle = stringResource(R.string.deep_rescan_subtitle),
                                 onClick = onRescanLibrary
                             )
+                            SettingsDivider()
+                            run {
+                                var isScanningRg by remember { mutableStateOf(false) }
+                                var rgProgress by remember { mutableStateOf<LocalReplayGainScanner.ScanProgress?>(null) }
+                                SettingsClickRow(
+                                    icon = Icons.Outlined.GraphicEq,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.local_rg_scan_title),
+                                    subtitle = if (isScanningRg && rgProgress != null && rgProgress!!.total > 0) {
+                                        stringResource(
+                                            R.string.local_rg_scan_running,
+                                            rgProgress!!.processed + 1,
+                                            rgProgress!!.total,
+                                            rgProgress!!.currentTitle
+                                        )
+                                    } else {
+                                        stringResource(R.string.local_rg_scan_subtitle)
+                                    },
+                                    onClick = {
+                                        if (isScanningRg) return@SettingsClickRow
+                                        isScanningRg = true
+                                        scope.launch {
+                                            val dao = AppDatabase.getDatabase(context).songDao()
+                                            val res = LocalReplayGainScanner.scanMissingLibraryGain(context, dao) { p ->
+                                                rgProgress = p
+                                            }
+                                            isScanningRg = false
+                                            val msg = if (res.total == 0) context.getString(R.string.local_rg_scan_none)
+                                            else context.getString(R.string.local_rg_scan_done, res.updated)
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                )
+                            }
                             SettingsDivider()
                             SettingsClickRow(
                                 icon = Icons.Outlined.ContentCopy,
@@ -1320,13 +1369,10 @@ fun ThemePickerGrid(context: Context) {
 
 @Composable
 private fun backgroundModeDisplayName(mode: BackgroundMode): String = when (mode) {
-    BackgroundMode.STATIC     -> stringResource(R.string.bgmode_static)
-    BackgroundMode.BREATHING  -> stringResource(R.string.bgmode_breathing)
-    BackgroundMode.FLUID      -> stringResource(R.string.bgmode_fluid)
-    BackgroundMode.HORIZON    -> stringResource(R.string.bgmode_horizon)
-    BackgroundMode.CLASSIC_EQ -> stringResource(R.string.bgmode_classic_eq)
-    BackgroundMode.STARDUST   -> stringResource(R.string.bgmode_stardust)
-    BackgroundMode.AURORA     -> stringResource(R.string.bgmode_aurora)
+    BackgroundMode.FLUID_AURORA -> stringResource(R.string.bgmode_fluid_aurora)
+    BackgroundMode.HORIZON      -> stringResource(R.string.bgmode_horizon)
+    BackgroundMode.STARDUST     -> stringResource(R.string.bgmode_stardust)
+    BackgroundMode.OLED_MINIMAL -> stringResource(R.string.bgmode_oled_minimal)
 }
 
 @Composable

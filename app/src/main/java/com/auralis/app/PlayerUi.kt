@@ -1158,45 +1158,64 @@ val PLAYER_CHIP_HEIGHT = 24.dp
 
 @Composable
 fun AudioSpecBadges(spec: AudioSpec, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
-    // 所有胶囊 / 徽章统一 24dp 高、内容垂直居中——以前歌手胶囊和 "Master 24bit/192kHz" 一高一低
+    // 所有胶囊 / 徽章统一 24dp 高、透明描边样式与歌手胶囊一致，旁附音质等级彩色圆点
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        Surface(
-            modifier = Modifier
-                .height(PLAYER_CHIP_HEIGHT)
-                .clip(RoundedCornerShape(6.dp))
-                .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
-            shape = RoundedCornerShape(6.dp),
-            color = spec.level.color.copy(alpha = 0.12f),
-            border = androidx.compose.foundation.BorderStroke(1.dp, spec.level.color.copy(0.5f))
-        ) {
-            Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    spec.specText,
-                    fontSize = 11.sp,
-                    color = spec.level.color,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
-        }
+        AudioBadgePill(
+            text = spec.specText,
+            accentColor = spec.level.color,
+            fontSize = 11.sp,
+            onClick = onClick
+        )
         if (spec.isSpatial) {
             Spacer(Modifier.width(8.dp))
-            Surface(
-                modifier = Modifier.height(PLAYER_CHIP_HEIGHT),
-                shape = RoundedCornerShape(6.dp),
-                color = spec.spatialColor.copy(alpha = 0.12f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, spec.spatialColor.copy(0.5f))
-            ) {
-                Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        spec.spatialLabel,
-                        fontSize = 10.sp,
-                        color = spec.spatialColor,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
+            AudioBadgePill(
+                text = spec.spatialLabel,
+                accentColor = spec.spatialColor,
+                fontSize = 10.sp,
+                onClick = null
+            )
+        }
+    }
+}
+
+@Composable
+private fun AudioBadgePill(
+    text: String,
+    accentColor: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    onClick: (() -> Unit)?
+) {
+    val c = controlColors()
+    val dotColor = accentColor.ensureReadableOnDark(minLightness = 0.68f)
+    val borderColor = c.selectedBorder.takeIf { it.alpha > 0f } ?: c.border
+
+    Surface(
+        modifier = Modifier
+            .height(PLAYER_CHIP_HEIGHT)
+            .clip(RoundedCornerShape(8.dp))
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+        shape = RoundedCornerShape(8.dp),
+        color = Color.Transparent,
+        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = text,
+                fontSize = fontSize,
+                color = c.selectedContent,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
         }
     }
 }

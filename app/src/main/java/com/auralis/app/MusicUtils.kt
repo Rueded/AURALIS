@@ -105,60 +105,22 @@ object MusicUtils {
                                 if (!tags.artist.isNullOrBlank()) artist = tags.artist
                                 if (!tags.album.isNullOrBlank()) album = tags.album
                             }
-                        } else try {
-                            // 关闭 jaudiotagger 的啰嗦日志
-                            java.util.logging.Logger.getLogger("org.jaudiotagger").level = java.util.logging.Level.OFF
-                            val audioFile = org.jaudiotagger.audio.AudioFileIO.read(file)
-                            val header = audioFile.audioHeader
-                            val tag = audioFile.tag
-
-                            // 从 Header 补全位深、采样率和时长（解析不到或有损格式返回 <= 0 时保留 0，表示位深未知）
-                            bits = header.bitsPerSample.takeIf { it > 0 } ?: 0
-                            sampleRate = header.sampleRateAsNumber.takeIf { it > 0 } ?: 0
-                            if (duration <= 0L) {
-                                duration = (header.trackLength * 1000).toLong()
-                            }
-
-                            // 【关键纠正】：如果系统索引没登记好，我们从 Tag 强行扒出歌手名
-                            if (artist == context.getString(R.string.unknown_artist) || artist.contains("unknown", true)) {
-                                artist = tag?.getFirst(org.jaudiotagger.tag.FieldKey.ARTIST) ?: context.getString(R.string.unknown_artist)
-                            }
-                            if (title == context.getString(R.string.unknown_title) || title.contains("unknown", true)) {
-                                title = tag?.getFirst(org.jaudiotagger.tag.FieldKey.TITLE) ?: file.nameWithoutExtension
-                            }
-                            if (album == context.getString(R.string.unknown_album) || album.contains("unknown", true)) {
-                                album = tag?.getFirst(org.jaudiotagger.tag.FieldKey.ALBUM) ?: context.getString(R.string.unknown_album)
-                            }
-
-                            // 解析 ReplayGain (反射避错版)
-                            if (tag != null) {
-                                try {
-                                    val fieldKeys = org.jaudiotagger.tag.FieldKey.values()
-                                    val replayGainKey = fieldKeys.find { it.name == "REPLAYGAIN_TRACK_GAIN" }
-                                    var gainStr = if (replayGainKey != null) tag.getFirst(replayGainKey) ?: "" else ""
-
-                                    if (gainStr.isBlank()) {
-                                        val fields = tag.fields
-                                        while (fields.hasNext()) {
-                                            val f = fields.next()
-                                            if (f.id.uppercase().contains("REPLAYGAIN_TRACK_GAIN")) {
-                                                gainStr = f.toString()
-                                                break
-                                            }
-                                        }
-                                    }
-
-                                    if (gainStr.isNotBlank()) {
-                                        val rawValue = if (gainStr.contains(":")) gainStr.substringAfterLast(":") else gainStr
-                                        val cleanNum = rawValue.replace(Regex("[^0-9.\\-]"), "")
-                                        gain = cleanNum.toFloatOrNull() ?: 0f
-                                    }
-                                } catch (e: Exception) {
-                                    Log.e("MusicUtils", "Gain解析异常: ${e.message}")
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.w("MusicUtils", "文件深度解析失败: $data")
+                        } else {
+                            val parsed = readAudioMetadataWithJaudioTagger(
+                                context = context,
+                                file = file,
+                                initialTitle = title,
+                                initialArtist = artist,
+                                initialAlbum = album,
+                                initialDuration = duration
+                            )
+                            title = parsed.title
+                            artist = parsed.artist
+                            album = parsed.album
+                            duration = parsed.duration
+                            bits = parsed.bitDepth
+                            sampleRate = parsed.sampleRate
+                            gain = parsed.replayGain
                         }
 
                         songList.add(
@@ -275,6 +237,110 @@ object MusicUtils {
                 }
             }
 
+            // 3.7. 解析 .cue 分轨清单（单曲/整轨无损镜像）
+            try {
+                val cueFiles = LinkedHashMap<String, File>()
+                val filesUri = MediaStore.Files.getContentUri("external")
+                val cueProj = arrayOf(MediaStore.Files.FileColumns.DATA)
+                var cueSel = "LOWER(${MediaStore.Files.FileColumns.DATA}) LIKE '%.cue'"
+                var cueArgs: Array<String>? = null
+                if (allowedFolders.isNotEmpty()) {
+                    val folderCond = allowedFolders.joinToString(" OR ") { "${MediaStore.Files.FileColumns.DATA} LIKE ?" }
+                    cueSel += " AND ($folderCond)"
+                    cueArgs = allowedFolders.map { "%/$it/%" }.toTypedArray()
+                }
+                context.contentResolver.query(filesUri, cueProj, cueSel, cueArgs, null)?.use { c ->
+                    val dataCol = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
+                    while (c.moveToNext()) {
+                        val p = c.getString(dataCol) ?: continue
+                        val f = File(p)
+                        if (f.isFile) cueFiles[f.absolutePath] = f
+                    }
+                }
+                if (hasAllFilesAccess()) {
+                    val rootDir = Environment.getExternalStorageDirectory()
+                    val rootsToScan = if (allowedFolders.isNotEmpty()) {
+                        allowedFolders.map { folder ->
+                            val direct = File(rootDir, folder)
+                            if (direct.exists()) direct else rootDir
+                        }.distinct()
+                    } else listOf(rootDir)
+                    val skipDirNames = setOf("android", "dcim", "pictures", "movies", ".thumbnails", ".cache", ".git")
+                    for (baseDir in rootsToScan) {
+                        if (!baseDir.isDirectory) continue
+                        baseDir.walkTopDown()
+                            .onEnter { dir ->
+                                val name = dir.name.lowercase()
+                                !(name.startsWith(".") || name in skipDirNames)
+                            }
+                            .forEach { f ->
+                                if (f.isFile && f.extension.equals("cue", ignoreCase = true)) {
+                                    val p = f.absolutePath
+                                    if (allowedFolders.isEmpty() || allowedFolders.any { p.contains("/$it/") }) {
+                                        cueFiles[p] = f
+                                    }
+                                }
+                            }
+                    }
+                }
+                val scannedCueKeys = songList.mapTo(HashSet()) { it.data }
+                for (cueFile in cueFiles.values) {
+                    val cueDir = cueFile.parentFile ?: continue
+                    val tracks = try {
+                        CueSheetParser.parseCueContent(
+                            CueSheetParser.readTextAutoCharset(cueFile),
+                            fallbackAlbum = cueFile.nameWithoutExtension,
+                            fallbackArtist = context.getString(R.string.unknown_artist)
+                        )
+                    } catch (_: Throwable) { emptyList() }
+                    if (tracks.isEmpty()) continue
+
+                    val tracksByAudio = tracks.groupBy { it.audioFileName }
+                    val cueModified = cueFile.lastModified() / 1000L
+                    for ((audioName, fileTracks) in tracksByAudio) {
+                        val audioFile = CueSheetParser.resolveAudioFile(cueDir, audioName, cueFile.nameWithoutExtension) ?: continue
+                        val metaTemplate = buildSongFromFile(context, audioFile) ?: continue
+                        val totalDurationMs = metaTemplate.duration
+                        val audioSize = audioFile.length()
+                        val effectiveMod = maxOf(cueModified, audioFile.lastModified() / 1000L)
+
+                        for (t in fileTracks) {
+                            val cueKey = CueSheetParser.buildCueKey(audioFile.absolutePath, t.trackNumber)
+                            if (cueKey in scannedCueKeys) continue
+                            val existing = songDao.getSongByPath(cueKey)
+                            if (existing != null && existing.dateModified >= effectiveMod && existing.size > 0L && existing.bitDepth > 0) continue
+                            val endMs = if (t.endMs > t.startMs) t.endMs else totalDurationMs.takeIf { it > t.startMs } ?: 0L
+                            val trackDuration = if (endMs > t.startMs) endMs - t.startMs else 0L
+                            scannedCueKeys.add(cueKey)
+                            songList.add(
+                                Song(
+                                    data = cueKey,
+                                    id = (cueKey.hashCode().toLong() and 0x7FFFFFFFL),
+                                    title = t.title,
+                                    artist = t.performer.ifBlank { metaTemplate.artist },
+                                    album = t.album.ifBlank { metaTemplate.album },
+                                    duration = trackDuration,
+                                    size = audioSize,
+                                    dateModified = effectiveMod,
+                                    albumId = existing?.albumId ?: 0L,
+                                    isFavorite = existing?.isFavorite ?: false,
+                                    playCount = existing?.playCount ?: 0,
+                                    lastPlayed = existing?.lastPlayed ?: 0L,
+                                    replayGain = existing?.replayGain ?: metaTemplate.replayGain,
+                                    bitDepth = metaTemplate.bitDepth,
+                                    samplingRate = metaTemplate.samplingRate,
+                                    startMs = t.startMs,
+                                    endMs = endMs,
+                                    cuePath = cueFile.absolutePath
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("MusicUtils", "CUE 分轨扫描跳过: ${e.message}")
+            }
+
             // 4. 入库新扫到的数据
             if (songList.isNotEmpty()) {
                 songDao.insertSongs(songList)
@@ -284,7 +350,14 @@ object MusicUtils {
             // 5. 【幽灵清道夫】：清理数据库中已不存在的物理文件
             try {
                 val allDbSongs = songDao.getAllSongs().first()
-                val ghostSongs = allDbSongs.filter { !it.data.startsWith("content://") && !File(it.data).exists() }
+                val ghostSongs = allDbSongs.filter { s ->
+                    if (s.data.startsWith("content://")) false
+                    else {
+                        val physicalMissing = !File(CueSheetParser.sourcePath(s.data)).exists()
+                        val cueMissing = s.cuePath.isNotBlank() && !File(s.cuePath).exists()
+                        physicalMissing || cueMissing
+                    }
+                }
 
                 if (ghostSongs.isNotEmpty()) {
                     val dbHelper = AppDatabase.getDatabase(context).openHelper.writableDatabase
@@ -337,6 +410,83 @@ object MusicUtils {
         }
     }
 
+    private data class ParsedAudioMeta(
+        val title: String,
+        val artist: String,
+        val album: String,
+        val duration: Long,
+        val bitDepth: Int,
+        val sampleRate: Int,
+        val replayGain: Float
+    )
+
+    private fun readAudioMetadataWithJaudioTagger(
+        context: Context,
+        file: File,
+        initialTitle: String,
+        initialArtist: String,
+        initialAlbum: String,
+        initialDuration: Long
+    ): ParsedAudioMeta {
+        var title = initialTitle
+        var artist = initialArtist
+        var album = initialAlbum
+        var duration = initialDuration
+        var bits = 0
+        var sampleRate = 0
+        var gain = 0f
+
+        try {
+            java.util.logging.Logger.getLogger("org.jaudiotagger").level = java.util.logging.Level.OFF
+            val audioFile = org.jaudiotagger.audio.AudioFileIO.read(file)
+            val header = audioFile.audioHeader
+            val tag = audioFile.tag
+
+            bits = header.bitsPerSample.takeIf { it > 0 } ?: 0
+            sampleRate = header.sampleRateAsNumber.takeIf { it > 0 } ?: 0
+            if (duration <= 0L) {
+                duration = (header.trackLength * 1000L)
+            }
+
+            if (artist == context.getString(R.string.unknown_artist) || artist.contains("unknown", true)) {
+                artist = tag?.getFirst(org.jaudiotagger.tag.FieldKey.ARTIST)?.takeIf { it.isNotBlank() } ?: artist
+            }
+            if (title == context.getString(R.string.unknown_title) || title.contains("unknown", true)) {
+                title = tag?.getFirst(org.jaudiotagger.tag.FieldKey.TITLE)?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
+            }
+            if (album == context.getString(R.string.unknown_album) || album.contains("unknown", true)) {
+                album = tag?.getFirst(org.jaudiotagger.tag.FieldKey.ALBUM)?.takeIf { it.isNotBlank() } ?: album
+            }
+
+            if (tag != null) {
+                try {
+                    val replayGainKey = org.jaudiotagger.tag.FieldKey.values().find { it.name == "REPLAYGAIN_TRACK_GAIN" }
+                    var gainStr = if (replayGainKey != null) tag.getFirst(replayGainKey) ?: "" else ""
+                    if (gainStr.isBlank()) {
+                        val fields = tag.fields
+                        while (fields.hasNext()) {
+                            val f = fields.next()
+                            if (f.id.uppercase().contains("REPLAYGAIN_TRACK_GAIN")) {
+                                gainStr = f.toString()
+                                break
+                            }
+                        }
+                    }
+                    if (gainStr.isNotBlank()) {
+                        val rawValue = if (gainStr.contains(":")) gainStr.substringAfterLast(":") else gainStr
+                        gain = rawValue.replace(Regex("[^0-9.\\-]"), "").toFloatOrNull() ?: 0f
+                    }
+                } catch (e: Exception) {
+                    Log.e("MusicUtils", "Gain解析异常: ${e.message}")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("MusicUtils", "文件深度解析失败: ${file.absolutePath}")
+        }
+
+        return ParsedAudioMeta(title, artist, album, duration, bits, sampleRate, gain)
+    }
+
     private fun buildSongFromFile(context: Context, file: File, stableId: Long = 0L): Song? {
         if (!file.exists() || !file.canRead()) return null
         val path = file.absolutePath
@@ -346,6 +496,7 @@ object MusicUtils {
         var duration = 0L
         var bits = 0
         var sampleRate = 0
+        var gain = 0f
         val id = if (stableId != 0L) stableId else (path.hashCode().toLong() and 0x7FFFFFFFL)
 
         if (DsdParser.isDsdPath(path)) {
@@ -361,17 +512,41 @@ object MusicUtils {
                 if (!tags.album.isNullOrBlank()) album = tags.album
             }
         } else {
-            val r = MediaMetadataRetriever()
-            try {
-                r.setDataSource(path)
-                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { title = it }
-                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }?.let { artist = it }
-                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }?.let { album = it }
-                duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                sampleRate = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
-            } catch (_: Exception) {
-            } finally {
-                try { r.release() } catch (_: Exception) {}
+            val parsed = readAudioMetadataWithJaudioTagger(
+                context = context,
+                file = file,
+                initialTitle = context.getString(R.string.unknown_title),
+                initialArtist = artist,
+                initialAlbum = album,
+                initialDuration = 0L
+            )
+            title = parsed.title
+            artist = parsed.artist
+            album = parsed.album
+            duration = parsed.duration
+            bits = parsed.bitDepth
+            sampleRate = parsed.sampleRate
+            gain = parsed.replayGain
+
+            if (duration <= 0L || sampleRate <= 0) {
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(path)
+                    if (title == file.nameWithoutExtension) {
+                        r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { title = it }
+                    }
+                    if (artist == context.getString(R.string.unknown_artist)) {
+                        r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }?.let { artist = it }
+                    }
+                    if (album == context.getString(R.string.unknown_album)) {
+                        r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }?.let { album = it }
+                    }
+                    if (duration <= 0L) duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    if (sampleRate <= 0) sampleRate = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
+                } catch (_: Exception) {
+                } finally {
+                    try { r.release() } catch (_: Exception) {}
+                }
             }
         }
 
@@ -385,7 +560,7 @@ object MusicUtils {
             size = file.length(),
             dateModified = file.lastModified() / 1000L,
             albumId = 0L,
-            replayGain = 0f,
+            replayGain = gain,
             bitDepth = bits,
             samplingRate = sampleRate
         )

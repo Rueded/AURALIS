@@ -136,4 +136,45 @@ class ArtistSplitterAndBackupTest {
         assertEquals("application/octet-stream", SyncManager.syncMimeTypeForFilename("track.lrc"))
         assertEquals("application/octet-stream", SyncManager.syncMimeTypeForFilename("track.dsf"))
     }
+
+    @Test
+    fun cueSheetParserHandlesTracksAndTimestamps() {
+        val sampleCue = """
+            REM GENRE Rock
+            PERFORMER "Album Artist"
+            TITLE "Live Concert"
+            FILE "concert.flac" WAVE
+              TRACK 01 AUDIO
+                TITLE "Opening"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "Encore"
+                PERFORMER "Guest Star"
+                INDEX 01 04:12:38
+        """.trimIndent()
+        val parsed = CueSheetParser.parseCueContent(sampleCue)
+        assertEquals(2, parsed.size)
+        assertEquals("Opening", parsed[0].title)
+        assertEquals("Album Artist", parsed[0].performer)
+        assertEquals(0L, parsed[0].startMs)
+        assertEquals(252_506L, parsed[0].endMs)
+        assertEquals("Encore", parsed[1].title)
+        assertEquals("Guest Star", parsed[1].performer)
+        assertEquals(252_506L, parsed[1].startMs)
+        assertEquals(0L, parsed[1].endMs)
+
+        val key = CueSheetParser.buildCueKey("/storage/emulated/0/Music/concert.flac", 2)
+        assertTrue(CueSheetParser.isCueTrack(key))
+        assertEquals("/storage/emulated/0/Music/concert.flac", CueSheetParser.sourcePath(key))
+    }
+
+    @Test
+    fun backgroundModeLegacyPrefsMapCleanlyToCuratedModes() {
+        assertEquals(BackgroundMode.FLUID_AURORA, backgroundModeFromPref("AURORA"))
+        assertEquals(BackgroundMode.FLUID_AURORA, backgroundModeFromPref("FLUID"))
+        assertEquals(BackgroundMode.FLUID_AURORA, backgroundModeFromPref("BREATHING"))
+        assertEquals(BackgroundMode.HORIZON, backgroundModeFromPref("CLASSIC_EQ"))
+        assertEquals(BackgroundMode.OLED_MINIMAL, backgroundModeFromPref("STATIC"))
+        assertEquals(BackgroundMode.STARDUST, backgroundModeFromPref("STARDUST"))
+    }
 }

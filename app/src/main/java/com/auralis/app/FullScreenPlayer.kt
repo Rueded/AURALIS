@@ -562,15 +562,16 @@ fun FullScreenPlayer(
                     val playCount = dbSong?.playCount ?: 0
                     val lastPlayedMs = dbSong?.lastPlayed ?: 0L
 
-                    val isDsd = DsdParser.isDsdPath(audioPath)
-                    val dsdHeader = if (isDsd) DsdParser.parseHeader(audioPath) else null
-                    val dsdTags = if (isDsd) DsdParser.readTags(audioPath) else null
+                    val physicalAudioPath = CueSheetParser.sourcePath(audioPath)
+                    val isDsd = DsdParser.isDsdPath(physicalAudioPath)
+                    val dsdHeader = if (isDsd) DsdParser.parseHeader(physicalAudioPath) else null
+                    val dsdTags = if (isDsd) DsdParser.readTags(physicalAudioPath) else null
 
                     var br = 0L
                     var albumStr = context.getString(R.string.unknown_album)
                     var genreStr = context.getString(R.string.unknown_genre)
                     var yearStr = context.getString(R.string.unknown_year)
-                    var durationMs = 0L
+                    var durationMs = dbSong?.duration?.takeIf { it > 0L && CueSheetParser.isCueTrack(audioPath) } ?: 0L
                     var ch = 2
                     var isAudioVivid = false
 
@@ -579,22 +580,34 @@ fun FullScreenPlayer(
                         dbSampleRate = dsdHeader.sampleRate
                         ch = dsdHeader.channelCount
                         br = dsdHeader.sampleRate.toLong() * dsdHeader.channelCount
-                        durationMs = dsdHeader.durationMs
-                        albumStr = dsdTags?.album?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_album)
+                        if (durationMs <= 0L) durationMs = dsdHeader.durationMs
+                        albumStr = dbSong?.album?.takeIf { it.isNotBlank() } ?: dsdTags?.album?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_album)
                     } else {
-                        r.setDataSource(audioPath)
+                        r.setDataSource(physicalAudioPath)
 
                         // 现场解析变动参数
                         br = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
-                        albumStr = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_album)
+                        albumStr = dbSong?.album?.takeIf { it.isNotBlank() && CueSheetParser.isCueTrack(audioPath) }
+                            ?: r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotBlank() }
+                            ?: context.getString(R.string.unknown_album)
                         genreStr = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_genre)
                         yearStr = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.trim()?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unknown_year)
-                        durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        if (durationMs <= 0L) {
+                            durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        }
 
-                        // 检测声道、Audio Vivid 与采样率兜底
+                        // 检测声道、Audio Vivid 与采样率/位深兜底
+                        if (dbBits <= 0) {
+                            try {
+                                java.util.logging.Logger.getLogger("org.jaudiotagger").level = java.util.logging.Level.OFF
+                                val hdr = org.jaudiotagger.audio.AudioFileIO.read(java.io.File(physicalAudioPath)).audioHeader
+                                if (hdr.bitsPerSample > 0) dbBits = hdr.bitsPerSample
+                                if (dbSampleRate <= 0 && hdr.sampleRateAsNumber > 0) dbSampleRate = hdr.sampleRateAsNumber
+                            } catch (_: Exception) {}
+                        }
                         val extractor = android.media.MediaExtractor()
                         try {
-                            extractor.setDataSource(audioPath)
+                            extractor.setDataSource(physicalAudioPath)
                             for (i in 0 until extractor.trackCount) {
                                 val fmt = extractor.getTrackFormat(i)
                                 val mime = fmt.getString(android.media.MediaFormat.KEY_MIME) ?: ""
@@ -617,7 +630,7 @@ fun FullScreenPlayer(
 
                     // 2. 更新 Spec 状态
                     spec = AudioSpec(
-                        format = if (isAudioVivid) "flac" else audioPath, // 后面展示时我们会截取后缀
+                        format = if (isAudioVivid) "flac" else physicalAudioPath, // 后面展示时我们会截取后缀
                         bitRate = br,
                         sampleRate = dbSampleRate,
                         bitDepth = dbBits,
@@ -625,7 +638,7 @@ fun FullScreenPlayer(
                     )
 
                     // 3. 准备格式化文件数据与时间数据
-                    val file = java.io.File(audioPath)
+                    val file = java.io.File(physicalAudioPath)
                     val sizeStr = String.format(java.util.Locale.US, "%.2f MB", file.length() / (1024.0 * 1024.0))
 
                     val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
@@ -1782,8 +1795,8 @@ fun FullScreenPlayer(
         }
 
 
-        val bgModePrefName = rememberPrefString(prefs, "bg_mode", BackgroundMode.BREATHING.name)
-        val bgModePref = BackgroundMode.entries.firstOrNull { it.name == bgModePrefName } ?: BackgroundMode.BREATHING
+        val bgModePrefName = rememberPrefString(prefs, "bg_mode", BackgroundMode.FLUID_AURORA.name)
+        val bgModePref = backgroundModeFromPref(bgModePrefName)
 
         // 垫一层和背景同色的底：ReactiveBackground 只画在"去掉状态栏 / 导航栏"之后的区域里，
         // 上下两条系统栏区域露出的是窗口的纯黑底，看起来像是上下多出来一块空白
@@ -1820,7 +1833,7 @@ fun FullScreenPlayer(
         val dismissOffsetY = remember { Animatable(0f) }
 
         // 控件风格 / 封面款式 / 黑胶搓盘进度 / "背景是否是饱和深色大色块" 通过 CompositionLocal 传给下面所有控件
-        val vividBg = bgModePref == BackgroundMode.AURORA
+        val vividBg = bgModePref == BackgroundMode.FLUID_AURORA
         val controlStylePref = controlStyleFromKey(rememberPrefString(prefs, "control_style", "glass"))
         val coverStylePref = coverStyleFromKey(rememberPrefString(prefs, "cover_style", "card"))
         CompositionLocalProvider(
@@ -1855,6 +1868,7 @@ fun FullScreenPlayer(
             mode           = bgModePref,
             isPlaying      = isPlaying,
             audioSessionId = PlaybackService.audioSessionId,
+            dimForOverlay  = showLyrics || isFullscreenLyrics || queueOpen,
             modifier       = Modifier.fillMaxSize()
         ) {
             // 背景铺满整个屏幕（包括状态栏 / 导航栏下面）；内容再按安全区内缩。

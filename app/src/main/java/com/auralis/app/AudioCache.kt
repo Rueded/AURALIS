@@ -88,9 +88,12 @@ object AudioCache {
      * 声道数先按立体声，等后台读到真实值再更新（全景声文件会因此晚一点出现 "5.1" 之类的标签）。
      */
     fun quickSpec(song: Song): AudioSpec {
-        val avgBitrate = if (song.duration > 0 && song.size > 0) song.size * 8_000L / song.duration else 0L
+        val physical = CueSheetParser.sourcePath(song.data)
+        val avgBitrate = if (!CueSheetParser.isCueTrack(song.data) && song.duration > 0 && song.size > 0) {
+            song.size * 8_000L / song.duration
+        } else 0L
         return AudioSpec(
-            format = song.data,
+            format = physical,
             bitRate = avgBitrate,
             sampleRate = if (song.samplingRate > 0) song.samplingRate else 44100,
             bitDepth = if (song.bitDepth > 0) song.bitDepth else 16,
@@ -153,11 +156,12 @@ object AudioCache {
     }
 
     private fun computeSpec(context: Context, song: Song, meta: SongMeta): AudioSpec {
-        if (DsdParser.isDsdPath(song.data)) {
-            val dsd = DsdParser.parseHeader(song.data)
+        val physical = CueSheetParser.sourcePath(song.data)
+        if (DsdParser.isDsdPath(physical)) {
+            val dsd = DsdParser.parseHeader(physical)
             if (dsd != null) {
                 val spec = AudioSpec(
-                    format = song.data,
+                    format = physical,
                     bitRate = dsd.sampleRate.toLong() * dsd.channelCount,
                     sampleRate = dsd.sampleRate,
                     bitDepth = 1,
@@ -178,7 +182,7 @@ object AudioCache {
         try {
             val retriever = MediaMetadataRetriever()
             try {
-                retriever.setDataSource(song.data)
+                retriever.setDataSource(physical)
                 bitRate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
                 if (song.samplingRate <= 0) {
                     sampleRate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: sampleRate
@@ -190,7 +194,7 @@ object AudioCache {
         try {
             val extractor = android.media.MediaExtractor()
             try {
-                extractor.setDataSource(song.data)
+                extractor.setDataSource(physical)
                 for (i in 0 until extractor.trackCount) {
                     val fmt = extractor.getTrackFormat(i)
                     val mime = fmt.getString(android.media.MediaFormat.KEY_MIME) ?: ""
@@ -211,10 +215,10 @@ object AudioCache {
                 }
             } finally { try { extractor.release() } catch (_: Exception) {} }
         } catch (e: Exception) { /* 读不出来就用默认值 */ }
-        if (isVivid || song.data.lowercase().contains("av3a")) channels = 12
+        if (isVivid || physical.lowercase().contains("av3a")) channels = 12
 
         val spec = AudioSpec(
-            format = if (isVivid) "flac-av3a" else song.data,
+            format = if (isVivid) "flac-av3a" else physical,
             bitRate = bitRate, sampleRate = sampleRate, bitDepth = bitDepth, channels = channels
         )
         SongMetaStore.update(context, song) {

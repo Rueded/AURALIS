@@ -124,11 +124,11 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 
 | | |
 |---|---|
-| **Formats** | FLAC, WAV, MP3, AAC and more via Media3 ExoPlayer; for DSF / DFF see [DSD playback](#dsd-playback) |
+| **Formats** | FLAC, WAV, MP3, AAC and `.cue` cue-sheet tracks (UTF-8 / GB18030), decoded via Media3 ExoPlayer; for DSF / DFF see [DSD playback](#dsd-playback) |
 | **USB bit-perfect** | See [above](#bit-perfect-output) |
 | **Hardware offload** | Optional, off by default (Settings → Audio Quality). Hands decoding to the audio DSP to save power; only works for formats the chip supports and falls back to normal playback otherwise. Mutually exclusive with bit-perfect |
 | **PCM output precision** | 16-bit safe, Auto (32-bit float with a USB DAC; integer output when bit-perfect is active), or 32-bit float; switching does not restart the player |
-| **Equalizer** | System `Equalizer` / `BassBoost` / `LoudnessEnhancer` with ReplayGain; bypassed under bit-perfect, DoP or offload |
+| **Equalizer** | System `Equalizer` / `BassBoost` / `LoudnessEnhancer`, with ReplayGain (from PC Hub tags or built-in on-device K-weighted loudness scanner in Settings → Library); bypassed under bit-perfect, DoP or offload |
 | **Also** | Crossfade, sleep timer, playback speed, A-B loop, skip leading/trailing silence, level-based loudness matching |
 | **Open with** | `.dsf`, `.dff`, `.flac`, `.wav` and others can be played or imported from a file manager; Settings → Library has a manual import too |
 
@@ -136,8 +136,9 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 
 - The scan reads specs with `jaudiotagger` and `MediaExtractor` in one pass and writes to Room (`OnConflictStrategy.IGNORE`); playback reads from the database
 - Detail panel: format, sample rate, bit depth, channels (including 12-channel spatial audio detection), bitrate, ReplayGain, file size, duration, play count, last played, modified time, path
-- Multi-artist splitting on `,`, `/`, `、`, `&`, `feat.` and similar, with a whitelist for band names (toggle in Settings → Library). Tapping a multi-artist track asks which artist to open; the sort menu follows the current tab (All Songs, Albums, Artists, Playlists)
-- Chinese and English UI
+- **Folder browser & `.cue` cue sheets**: dedicated Folders tab grouping tracks by physical directory, plus `.cue` split-track playback via `ClippingConfiguration`
+- Multi-artist splitting on `,`, `/`, `、`, `&`, `feat.` and similar, with a whitelist for band names (toggle in Settings → Library). Tapping a multi-artist track asks which artist to open; per-tab sorting plus track-level sorting inside album, artist, and folder detail views
+- System-aware Chinese & English UI (defaults to English on non-Chinese locales)
 
 ### Cover art and lyrics
 
@@ -156,7 +157,7 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 
 ### Interface
 
-- Jetpack Compose and Material 3, with a theme taken from the cover (including a cover glow background), square or vinyl cover styles, animated backgrounds such as Stardust, and an optional live rhythm bar on the progress bar
+- Jetpack Compose and Material 3, with 4 curated player backgrounds (Android 13+ AGSL fluid aurora with anti-banding dithering & fallback, reactive horizon, stardust, and OLED minimal) that dim softly when reading lyrics or queue, plus unified transparent glass controls, grade-dot audio badges, and an optional live rhythm bar
 - Share card: generated from the full-screen player as a 1080×1440 PNG in two layouts, Cover Poster and Lyric Quote, with optional quality badge and translation, plus a QR code. The QR points to the track page on song.link, NetEase, QQ Music, Spotify, Apple Music or YouTube Music when one is found, and to a search page otherwise
 - A two-page first-run guide, replayable from Settings
 - Home screen widget (Glance)
@@ -229,13 +230,13 @@ flowchart LR
 
 | Layer | Choice |
 |---|---|
-| UI | Jetpack Compose, Material 3, Glance |
+| UI | Jetpack Compose, Material 3, Glance, AGSL RuntimeShader |
 | Playback | AndroidX Media3 1.10 (ExoPlayer, Session) |
-| Audio parsing | jaudiotagger, DsdParser (.dsf/.dff), MediaExtractor, MediaMetadataRetriever |
-| Storage | Room, DataStore |
+| Audio parsing | jaudiotagger, DsdParser (.dsf/.dff), CueSheetParser (.cue), MediaExtractor, MediaMetadataRetriever |
+| Storage | Room (Incremental Migrations), DataStore |
 | Concurrency | Kotlin Coroutines, Flow |
 | Networking | OkHttp, Gson, NanoHTTPD, Nearby Connections |
-| Signal processing | FIR decimation · DoP v1.1 · 2048-point FFT with Hann window |
+| Signal processing | FIR decimation · DoP v1.1 · K-weighted LUFS (-18 LUFS) · 2048-point FFT with Hann window |
 
 <br>
 
@@ -339,15 +340,19 @@ They come from unofficial public endpoints of third-party services, so they can 
 </details>
 
 <details>
-<summary><b>My library was wiped after an update</b></summary>
+<summary><b>Will updates wipe my library data?</b></summary>
 
 <br>
 
-Room currently uses `fallbackToDestructiveMigration`, so a database version bump drops and recreates the tables. Back up to Google Drive before upgrading.
+No. `AppDatabase` now uses explicit incremental Room migrations rather than destructive migration, preserving your favorites, playlists, listening history, and EQ presets across app upgrades. Google Drive backup is still recommended before moving devices.
 
 </details>
 
 <br>
+
+## USB DAC compatibility reports
+
+Use **Settings → Audio Quality → Audio Chain Self-Check → Copy report** to export your real-device USB DAC capabilities, Bit-Perfect profiles, and DoP behavior, and submit a report via the [USB DAC Compatibility Issue template](https://github.com/Rueded/AURALIS/issues/new/choose).
 
 ## Known limitations
 
@@ -357,7 +362,6 @@ Room currently uses `fallbackToDestructiveMigration`, so a database version bump
 - With hardware offload on the DSP, the equalizer, speed, crossfade and spectrum may not work
 - The lossless check is a heuristic estimate
 - Cover art and lyrics rely on unofficial third-party endpoints
-- The database uses destructive migration
 
 ## Contributing
 

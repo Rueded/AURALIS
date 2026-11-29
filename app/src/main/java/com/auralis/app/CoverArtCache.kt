@@ -67,12 +67,13 @@ object CoverArtCache {
     // ── 解码辅助 ─────────────────────────────────────────────────────────────
 
     fun readEmbeddedPicture(path: String): ByteArray? {
-        if (DsdParser.isDsdPath(path)) {
-            DsdParser.readEmbeddedCover(path)?.let { return it }
+        val physical = CueSheetParser.sourcePath(path)
+        if (DsdParser.isDsdPath(physical)) {
+            DsdParser.readEmbeddedCover(physical)?.let { return it }
         }
         val r = android.media.MediaMetadataRetriever()
         return try {
-            r.setDataSource(path)
+            r.setDataSource(physical)
             r.embeddedPicture
         } catch (e: Exception) {
             null

@@ -45,10 +45,10 @@ class SongMeta(val path: String, var size: Long) {
     var lyricsCheckedAt = 0L
 
     fun toSpec(song: Song): AudioSpec = AudioSpec(
-        format = if (vivid) "flac-av3a" else song.data,
+        format = if (vivid) "flac-av3a" else CueSheetParser.sourcePath(song.data),
         bitRate = bitRate,
-        sampleRate = if (sampleRate > 0) sampleRate else song.samplingRate,
-        bitDepth = if (bitDepth > 0) bitDepth else song.bitDepth,
+        sampleRate = song.samplingRate.takeIf { it > 0 } ?: sampleRate,
+        bitDepth = song.bitDepth.takeIf { it > 0 } ?: bitDepth,
         channels = if (channels > 0) channels else 2
     )
 

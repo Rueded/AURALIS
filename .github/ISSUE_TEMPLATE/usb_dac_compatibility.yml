@@ -1,0 +1,40 @@
+name: USB DAC Compatibility Report
+description: Share your real-device USB DAC test results for Bit-Perfect & DoP
+title: "[DAC Report]: "
+labels: ["usb-dac", "compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Paste the diagnostic report from **Settings -> Audio Quality -> Audio Chain Self-Check -> Copy report**.
+        Verified DACs will be added to the README compatibility table.
+  - type: input
+    id: dac_model
+    attributes:
+      label: USB DAC Model
+      placeholder: e.g. FiiO KA13 / Moondrop Dawn Pro / iBasso DC04 Pro
+    validations:
+      required: true
+  - type: input
+    id: phone_android
+    attributes:
+      label: Phone Model & Android Version
+      placeholder: e.g. Xiaomi 14 / Android 15 (HyperOS 2)
+    validations:
+      required: true
+  - type: checkboxes
+    id: features
+    attributes:
+      label: Observed Behavior
+      options:
+        - label: Bit-Perfect mixer endpoint detected (`AudioManager.getSupportedMixerAttributes()`)
+        - label: Sample rate indicator on DAC switches accurately across tracks
+        - label: DSD DoP v1.1 locks cleanly on DAC
+        - label: Unplug / replug recovery works cleanly
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Pasted Audio Chain Diagnostics
+      placeholder: Paste output from Settings -> Audio Quality -> Copy report
+    validations:
+      required: true

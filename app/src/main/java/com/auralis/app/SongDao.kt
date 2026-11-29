@@ -30,6 +30,9 @@ interface SongDao {
     @Query("UPDATE songs SET playCount = playCount + 1, lastPlayed = :timestamp WHERE data = :audioPath")
     suspend fun incrementPlayCount(audioPath: String, timestamp: Long)
 
+    @Query("UPDATE songs SET replayGain = :gain WHERE data = :audioPath")
+    suspend fun updateReplayGain(audioPath: String, gain: Float)
+
     // ── 播放历史统计 (新增) ──
     @Insert
     suspend fun insertHistory(history: PlayHistory)
