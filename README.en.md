@@ -186,10 +186,8 @@ Go to [Releases](https://github.com/Rueded/AURALIS/releases) and download the fi
 | File | Description |
 |---|---|
 | `AURALIS_v*-release.apk` | **Recommended for daily use (signed Android release build)** — smaller size and optimal runtime performance; install this on phones/tablets |
-| `AURALIS_v*-debug.apk` | Debug build for testing and log collection only; uses a debug key, so uninstall the other variant before switching between `release` and `debug` |
-| `AuralisHub-win64.exe` / `Setup.bat` | **Windows companion app (Auralis PC Hub)** for wireless transfers, ReplayGain tagging, and LAN sync (pick the standalone `.exe`, or `Setup.bat` for source setup) |
-| `SHA256SUMS.txt` | SHA-256 checksums for verifying APK integrity |
-| `*.idsig` / `Source code` | Incremental signature sidecar and source archives — regular users can ignore these |
+| `AuralisHub-win64.zip` | **Windows companion app (Auralis PC Hub)** for wireless transfers, ReplayGain tagging, and LAN sync; unzip and double-click `AuralisHub-win64.exe` (`Setup.bat` is a one-click FFmpeg helper) |
+| `Source code` | Source archive — regular users can ignore this |
 
 > **Migrating from `debug.apk` to signed `release.apk`**:  
 > The `debug` build and signed `release` build use different signing keys, so Android cannot install `release.apk` directly over an existing `debug.apk` (it will fail with a signature mismatch).  

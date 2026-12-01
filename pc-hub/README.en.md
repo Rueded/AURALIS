@@ -15,7 +15,7 @@
 ## Quick Start (Recommended for End Users)
 
 ### 1. Download
-Download `AuralisHub-win64.exe` from the repository's [**GitHub Releases**](https://github.com/Rueded/AURALIS/releases) page (single-file executable — no Python installation required; you may also grab `Setup.bat`).
+Download and unzip `AuralisHub-win64.zip` (contains `AuralisHub-win64.exe` and `Setup.bat`) from the repository's [**GitHub Releases**](https://github.com/Rueded/AURALIS/releases) page (no Python installation required).
 
 ### 2. Set Up FFmpeg (Required for EBU R128 Analysis — Choose One)
 - **Option A (Simplest · Terminal)**: Run in PowerShell or Command Prompt:

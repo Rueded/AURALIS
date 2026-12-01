@@ -15,7 +15,7 @@
 ## 快速开始（普通用户推荐）
 
 ### 1. 下载程序
-前往本仓库 [**GitHub Releases**](https://github.com/Rueded/AURALIS/releases) 页面下载 `AuralisHub-win64.exe`（免安装 Python 环境，单文件运行；也可一并下载 `Setup.bat`）。
+前往本仓库 [**GitHub Releases**](https://github.com/Rueded/AURALIS/releases) 页面下载 `AuralisHub-win64.zip` 并解压（免安装 Python 环境；压缩包内含 `AuralisHub-win64.exe` 和 `Setup.bat`）。
 
 ### 2. 配置 FFmpeg（用于 EBU R128 响度分析，三选一）
 - **方式 A（最简 · 终端命令）**：在 PowerShell / CMD 中执行：

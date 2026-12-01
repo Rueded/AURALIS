@@ -3,4 +3,7 @@
     <cache-path
         name="shared_cards"
         path="share_cards/" />
+    <cache-path
+        name="updates"
+        path="updates/" />
 </paths>

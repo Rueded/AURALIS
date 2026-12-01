@@ -107,6 +107,8 @@ class MainActivity : ComponentActivity() {
                     AuralisTheme {
                         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                             MusicAppScreen(shouldOpenPlayer = shouldOpenPlayer)
+                            // 应用内更新：启动自动检查 + 更新弹窗 + 提示 Toast
+                            UpdateHost()
                         }
                     }
                 }

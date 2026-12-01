@@ -823,4 +823,29 @@
     <string name="local_rg_scan_running">Analyzing (%1$d/%2$d): %3$s</string>
     <string name="local_rg_scan_done">Done: updated ReplayGain for %1$d tracks</string>
     <string name="local_rg_scan_none">All eligible tracks already have ReplayGain</string>
+
+    <!-- In-app update -->
+    <string name="update_check_title">Check for updates</string>
+    <string name="update_current_version">Current version %1$s (Build %2$d)</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_available_sub">New version %1$s available, tap to view</string>
+    <string name="update_up_to_date">You are on the latest version</string>
+    <string name="update_check_failed">Could not check for updates. Please check your network and try again</string>
+    <string name="update_dialog_title">New version %1$s</string>
+    <string name="update_dialog_current">%1$s → %2$s</string>
+    <string name="update_notes_empty">(No release notes)</string>
+    <string name="update_btn_download">Download</string>
+    <string name="update_btn_install">Install now</string>
+    <string name="update_btn_later">Later</string>
+    <string name="update_btn_skip">Skip this version</string>
+    <string name="update_btn_cancel">Cancel download</string>
+    <string name="update_downloading">Downloading… %1$s / %2$s</string>
+    <string name="update_download_failed">Download failed: %1$s</string>
+    <string name="update_no_apk">This release has no installable APK</string>
+    <string name="update_hash_mismatch">Checksum mismatch, the file was deleted. Please retry</string>
+    <string name="update_bad_package">The package is corrupted. Please retry</string>
+    <string name="update_wrong_package">The downloaded file is not an Auralis package. Cancelled</string>
+    <string name="update_not_newer">The package is not newer than the installed version. Cancelled</string>
+    <string name="update_need_permission">Allow Auralis to install apps first, then come back and tap Install now again</string>
+    <string name="update_ready">Download complete, ready to install</string>
 </resources>

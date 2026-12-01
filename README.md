@@ -186,10 +186,8 @@ flowchart LR
 | 文件 | 用途说明 |
 |---|---|
 | `AURALIS_v*-release.apk` | **日常使用推荐（Android 正式签名版）**，体积更小、运行性能最佳，普通手机/平板下载安装这个即可 |
-| `AURALIS_v*-debug.apk` | 调试测试版，仅在排查崩溃或收集日志时使用；无法与 `release` 版同时覆盖安装（若切换版本需先卸载原版本） |
-| `AuralisHub-win64.exe` / `Setup.bat` | **Windows 电脑配套端（Auralis PC Hub）**，用于跨设备传歌、ReplayGain 写入与局域网管理（二选一：免安装直开 `.exe`，或用 `Setup.bat` 源码部署） |
-| `SHA256SUMS.txt` | 安装包 SHA-256 校验值清单，可供核对文件完整性 |
-| `*.idsig` / `Source code` | 仅作增量签名索引或源码归档用途，普通用户无需下载 |
+| `AuralisHub-win64.zip` | **Windows 电脑配套端（Auralis PC Hub）**，用于跨设备传歌、ReplayGain 写入与局域网管理；解压后双击 `AuralisHub-win64.exe` 即可，`Setup.bat` 用于一键下载 FFmpeg |
+| `Source code` | 源码归档，普通用户无需下载 |
 
 > **从旧版 `debug.apk` 换装正式版（`release.apk`）提示**：  
 > 因为 `debug` 测试版与已签名的 `release` 正式版使用不同签名密钥，无法直接覆盖升级（安装会提示“签名冲突 / 应用未安装”）。  

@@ -317,6 +317,21 @@ fun SettingsScreen(
                                 }
                             }
                             SettingsDivider()
+                            val updateState by UpdateManager.state.collectAsState()
+                            SettingsClickRow(
+                                icon = Icons.Outlined.SystemUpdate,
+                                iconTint = mutedIcon,
+                                title = stringResource(R.string.update_check_title),
+                                subtitle = when (val us = updateState) {
+                                    is UpdateManager.State.Checking -> stringResource(R.string.update_checking)
+                                    is UpdateManager.State.Available -> stringResource(R.string.update_available_sub, us.info.versionName)
+                                    is UpdateManager.State.Downloading -> stringResource(R.string.update_available_sub, us.info.versionName)
+                                    is UpdateManager.State.Ready -> stringResource(R.string.update_available_sub, us.info.versionName)
+                                    else -> stringResource(R.string.update_current_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                                },
+                                onClick = { UpdateManager.checkNow(context, manual = true) }
+                            )
+                            SettingsDivider()
                             SettingsClickRow(
                                 icon = Icons.Outlined.Info,
                                 iconTint = mutedIcon,
