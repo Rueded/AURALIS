@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -478,7 +479,7 @@ private fun SummaryCard(
                 SummaryStatItem(
                     modifier = Modifier.weight(1f),
                     label = if (selectedMonth == 0) stringResource(R.string.plays_this_year) else stringResource(R.string.plays_this_month),
-                    value = stringResource(R.string.plays_count_label, totalPlays)
+                    value = pluralStringResource(R.plurals.plays_count_plural, totalPlays, totalPlays)
                 )
                 Box(
                     modifier = Modifier
@@ -500,7 +501,7 @@ private fun SummaryCard(
                 SummaryStatItem(
                     modifier = Modifier.weight(1f),
                     label = stringResource(R.string.history_unique_tracks),
-                    value = stringResource(R.string.history_tracks_unit, uniqueTracks)
+                    value = pluralStringResource(R.plurals.history_tracks_plural, uniqueTracks, uniqueTracks)
                 )
             }
         }
@@ -890,10 +891,12 @@ private fun TopSongRow(
 
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = stringResource(R.string.play_count_suffix, item.periodPlays),
+                    text = pluralStringResource(R.plurals.plays_count_plural, item.periodPlays, item.periodPlays),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 if (mins > 0) {
                     Text(

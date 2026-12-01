@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -42,12 +43,14 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -564,28 +567,44 @@ fun SleepTimerContent(
         if (showHeader) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(stringResource(R.string.sleep_timer_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                TextButton(onClick = onClose) { Text(stringResource(R.string.action_close)) }
+                Text(
+                    stringResource(R.string.sleep_timer_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onClose,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false)
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
         if (sleepTimerSeconds > 0) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     stringResource(R.string.sleep_timer_current_status, sleepTimerSeconds / 60, sleepTimerSeconds % 60),
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = { onSetSleepTimer(0L); onClose() }) {
-                    Text(stringResource(R.string.action_cancel_timer))
+                TextButton(
+                    onClick = { onSetSleepTimer(0L); onClose() },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(stringResource(R.string.action_cancel_timer), maxLines = 1, softWrap = false)
                 }
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
@@ -1038,6 +1057,7 @@ fun WordSyncText(
 }
 
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LyricLineItem(
     text: String,
@@ -1050,17 +1070,32 @@ fun LyricLineItem(
     translation: String? = null,
     positionProvider: (() -> Long)? = null,
     showTime: Boolean = true,
-    onSeek: () -> Unit
+    onSeek: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val scale by animateFloatAsState(
-        if (isCurrent) 1.05f else 1f,
-        spring(dampingRatio = 0.65f, stiffness = 350f),
+        if (isCurrent) 1.07f else 0.97f,
+        spring(dampingRatio = 0.72f, stiffness = 360f),
         label = "lyricScale"
     )
     val alpha by animateFloatAsState(
-        if (isCurrent) 1f else 0.38f,
-        tween(200),
+        when {
+            isCurrent -> 1f
+            isPausedForInteraction -> 0.72f
+            else -> 0.34f
+        },
+        tween(240),
         label = "lyricAlpha"
+    )
+    val inactiveBlur by animateDpAsState(
+        targetValue = if (!isCurrent && !isPausedForInteraction) 1.2.dp else 0.dp,
+        animationSpec = tween(260),
+        label = "lyricBlur"
+    )
+    val timeAlpha by animateFloatAsState(
+        targetValue = if (isPausedForInteraction) 0.85f else 0f,
+        animationSpec = tween(220),
+        label = "lyricTimeAlpha"
     )
 
     Row(
@@ -1076,10 +1111,9 @@ fun LyricLineItem(
                 text = formatTime(timeMs),
                 fontSize = 11.sp,
                 style = androidx.compose.ui.text.TextStyle(
-                    color = if (isPausedForInteraction) Color.White.copy(alpha = 0.8f)
-                    else Color.White.copy(alpha = 0.25f),
+                    color = Color.White.copy(alpha = timeAlpha),
                     shadow = androidx.compose.ui.graphics.Shadow(
-                        color = Color.Black.copy(alpha = 0.8f),
+                        color = Color.Black.copy(alpha = 0.8f * timeAlpha),
                         offset = androidx.compose.ui.geometry.Offset(1f, 1f),
                         blurRadius = 3f
                     )
@@ -1090,41 +1124,44 @@ fun LyricLineItem(
             Spacer(Modifier.width(8.dp))
         }
 
-        // weight(1f, fill = false)：先给两侧的占位留出宽度，再让歌词在剩余宽度里换行并居中。
-        // 以前这里没有权重，窄屏（手机横屏）上长句会把右边的占位挤出屏幕，歌词整体偏右、后半句被裁掉。
-        Surface(
-            modifier = Modifier.weight(1f, fill = false),
-            onClick = onSeek,
-            shape = RoundedCornerShape(14.dp),
-            color = if (isCurrent) Color.White.copy(alpha = 0.12f) else Color.Transparent
+        // 无框旗舰歌词样式：去掉方框底色，改用居中无框提亮与柔和辉光；长按可直达分享海报。
+        Box(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clip(RoundedCornerShape(14.dp))
+                .combinedClickable(
+                    onClick = onSeek,
+                    onLongClick = onLongClick
+                )
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                    .then(if (inactiveBlur > 0.1.dp) Modifier.blur(inactiveBlur) else Modifier)
             ) {
             if (isCurrent && words != null && positionProvider != null) {
                 // 逐字歌词：当前行按演唱进度逐字点亮（已唱完的字最亮，正在唱的字渐亮，没唱到的字偏暗）
                 WordSyncText(
                     words = words,
                     positionProvider = positionProvider,
-                    fontSizeSp = fontSizeSp + 2,
+                    fontSizeSp = fontSizeSp + 2.5f,
                     modifier = Modifier
                 )
             } else Text(
                 text = text,
                 modifier = Modifier,
-                fontSize = if (isCurrent) (fontSizeSp + 2).sp else fontSizeSp.sp,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                fontSize = if (isCurrent) (fontSizeSp + 2.5f).sp else fontSizeSp.sp,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                 textAlign = TextAlign.Center,
-                lineHeight = (fontSizeSp + 8).sp,
+                lineHeight = (fontSizeSp + 9).sp,
                 style = androidx.compose.ui.text.TextStyle(
-                    // 亮白 active，暗白 inactive，浅色背景自动变黑
-                    color = if (isCurrent) Color.White
-                    else Color.White.copy(alpha = alpha),
+                    // 亮白 active，暗白 inactive
+                    color = if (isCurrent) activeColor else Color.White.copy(alpha = alpha),
                     shadow = androidx.compose.ui.graphics.Shadow(
-                        color = Color.Black.copy(alpha = 0.9f),
-                        offset = androidx.compose.ui.geometry.Offset(1.5f, 1.5f),
-                        blurRadius = 6f
+                        color = if (isCurrent) Color.Black.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.65f),
+                        offset = androidx.compose.ui.geometry.Offset(0f, 2f),
+                        blurRadius = if (isCurrent) 14f else 6f
                     )
                 )
             )
@@ -1133,16 +1170,16 @@ fun LyricLineItem(
                 if (!translation.isNullOrBlank()) {
                     Text(
                         text = translation,
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
                         fontSize = (fontSizeSp * 0.78f).sp,
                         textAlign = TextAlign.Center,
                         lineHeight = (fontSizeSp * 0.78f + 6).sp,
                         style = androidx.compose.ui.text.TextStyle(
-                            color = Color.White.copy(alpha = if (isCurrent) 0.78f else alpha * 0.8f),
+                            color = Color.White.copy(alpha = if (isCurrent) 0.84f else alpha * 0.82f),
                             shadow = androidx.compose.ui.graphics.Shadow(
-                                color = Color.Black.copy(alpha = 0.9f),
-                                offset = androidx.compose.ui.geometry.Offset(1.2f, 1.2f),
-                                blurRadius = 5f
+                                color = Color.Black.copy(alpha = 0.82f),
+                                offset = androidx.compose.ui.geometry.Offset(1f, 1.5f),
+                                blurRadius = 6f
                             )
                         )
                     )
@@ -1274,13 +1311,13 @@ fun SpeedControlChip(
                 confirmButton = {
             ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
 
-                    TextButton(onClick = { showDialog = false }) { Text(stringResource(R.string.action_done)) }
+                    TextButton(onClick = { showDialog = false }) { Text(stringResource(R.string.action_done), maxLines = 1, softWrap = false) }
                 },
                 dismissButton = {
                     TextButton(onClick = {
                         tempSpeed = 1.0f
                         onSpeedSelected(1.0f)
-                    }) { Text(stringResource(R.string.action_reset_1x)) }
+                    }) { Text(stringResource(R.string.action_reset_1x), maxLines = 1, softWrap = false) }
                 }
             )
         }
@@ -1310,50 +1347,56 @@ fun ArtistChips(
     val hidden = artists.size - shown.size
     val c = controlColors()
 
-    shown.forEach { name ->
-        Surface(
-            onClick = { onArtistClick(name) },
-            modifier = Modifier.height(PLAYER_CHIP_HEIGHT),
-            shape = RoundedCornerShape(if (compact) 8.dp else 10.dp),
-            color = if (LocalControlStyle.current == ControlStyle.SOLID) c.container else Color.Transparent,
-            border = androidx.compose.foundation.BorderStroke(1.dp, c.selectedBorder.takeIf { it.alpha > 0f } ?: c.border)
+    shown.forEachIndexed { idx, name ->
+        if (idx > 0) {
+            Text(
+                "·",
+                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                color = c.content.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .height(PLAYER_CHIP_HEIGHT)
+                    .wrapContentHeight(Alignment.CenterVertically)
+                    .padding(horizontal = 2.dp)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .height(PLAYER_CHIP_HEIGHT)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onArtistClick(name) }
+                .padding(horizontal = if (compact) 4.dp else 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxHeight().padding(horizontal = if (compact) 8.dp else 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    name,
-                    modifier = Modifier.widthIn(max = maxChipWidth),
-                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    color = if (LocalControlStyle.current == ControlStyle.SOLID) c.content else c.selectedContent,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                )
-                Text(
-                    " ›",
-                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    color = (if (LocalControlStyle.current == ControlStyle.SOLID) c.content else c.selectedContent).copy(alpha = 0.7f)
-                )
-            }
+            Text(
+                name,
+                modifier = Modifier.widthIn(max = maxChipWidth),
+                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                color = if (LocalControlStyle.current == ControlStyle.SOLID) c.content else c.selectedContent.copy(alpha = 0.88f),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            Text(
+                " ›",
+                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                color = (if (LocalControlStyle.current == ControlStyle.SOLID) c.content else c.selectedContent).copy(alpha = 0.55f)
+            )
         }
     }
     if (hidden > 0) {
-        Surface(
+        TextButton(
             onClick = { expanded = true },
             modifier = Modifier.height(PLAYER_CHIP_HEIGHT),
-            shape = RoundedCornerShape(if (compact) 8.dp else 10.dp),
-            color = c.container
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
         ) {
-            Box(modifier = Modifier.padding(horizontal = if (compact) 8.dp else 10.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    "+$hidden",
-                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    color = c.content,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+            Text(
+                "+$hidden",
+                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                color = c.content.copy(alpha = 0.8f),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -1515,16 +1558,18 @@ fun PlayerTitleSection(
                 .basicMarquee(velocity = 30.dp, initialDelayMillis = 1500)
         )
         Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
-        // 歌手胶囊 + 音质徽章放在同一行；放不下时徽章整体换到下一行，不会被挤掉
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = if (compact) 12.dp else 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, if (alignStart) Alignment.Start else Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp, if (alignStart) Alignment.Start else Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
         ) {
             ArtistChips(artist = artist, onArtistClick = onArtistClick, compact = compact)
-            spec?.let { AudioSpecBadges(it, onClick = onSpecClick) }
+            if (spec != null) {
+                Spacer(Modifier.width(4.dp))
+                AudioSpecBadges(spec, onClick = onSpecClick)
+            }
         }
     }
 }
@@ -1557,6 +1602,8 @@ fun PlayerToolChip(
             Text(
                 label,
                 fontSize = 12.sp,
+                maxLines = 1,
+                softWrap = false,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) c.selectedContent else c.content
             )

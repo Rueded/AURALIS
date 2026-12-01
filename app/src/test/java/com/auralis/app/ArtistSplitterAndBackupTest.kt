@@ -177,4 +177,76 @@ class ArtistSplitterAndBackupTest {
         assertEquals(BackgroundMode.OLED_MINIMAL, backgroundModeFromPref("STATIC"))
         assertEquals(BackgroundMode.STARDUST, backgroundModeFromPref("STARDUST"))
     }
+
+    @Test
+    fun manualBackupPrefersLocalAndManualRestorePrefersRemoteForSortsAndSettings() {
+        val local = DriveSyncManager.BackupPayload(
+            backedUpAt = 5000L,
+            favorites = emptyList(),
+            playHistory = emptyList(),
+            playlists = emptyList(),
+            eqPresets = emptyList(),
+            settings = DriveSyncManager.SettingsBackup("localEnc", settingsUpdatedAt = 100L),
+            appPrefs = DriveSyncManager.AppPreferencesBackup(
+                updatedAt = 100L,
+                sortType = "Date",
+                isAscending = false,
+                folderSortType = "Count",
+                albumDetailSortType = "Track",
+                playlistDetailSortType = "Date",
+                playbackSpeed = 1.25f,
+                shareQrPlatform = "SPOTIFY",
+                showHomePcSyncButton = true,
+                bannedLyrics = listOf("localBan")
+            )
+        )
+        val remote = DriveSyncManager.BackupPayload(
+            backedUpAt = 4000L,
+            favorites = emptyList(),
+            playHistory = emptyList(),
+            playlists = emptyList(),
+            eqPresets = emptyList(),
+            settings = DriveSyncManager.SettingsBackup("remoteEnc", settingsUpdatedAt = 999L),
+            appPrefs = DriveSyncManager.AppPreferencesBackup(
+                updatedAt = 999L,
+                sortType = "Size",
+                isAscending = true,
+                folderSortType = "Name",
+                albumDetailSortType = "Title",
+                playlistDetailSortType = "Name",
+                playbackSpeed = 1.0f,
+                shareQrPlatform = "NETEASE",
+                showHomePcSyncButton = false,
+                bannedLyrics = listOf("remoteBan")
+            )
+        )
+
+        val backupResult = DriveSyncManager.mergePayloads(local, remote, DriveSyncManager.SyncMode.MANUAL_BACKUP)
+        assertEquals("Date", backupResult.appPrefs?.sortType)
+        assertEquals(false, backupResult.appPrefs?.isAscending)
+        assertEquals("Count", backupResult.appPrefs?.folderSortType)
+        assertEquals("Track", backupResult.appPrefs?.albumDetailSortType)
+        assertEquals("Date", backupResult.appPrefs?.playlistDetailSortType)
+        assertEquals(1.25f, backupResult.appPrefs?.playbackSpeed)
+        assertEquals("SPOTIFY", backupResult.appPrefs?.shareQrPlatform)
+        assertEquals(true, backupResult.appPrefs?.showHomePcSyncButton)
+        assertEquals("localEnc", backupResult.settings?.neteaseCookieEnc)
+        assertTrue(backupResult.appPrefs?.bannedLyrics!!.containsAll(listOf("localBan", "remoteBan")))
+
+        val localWithNewerTouch = local.copy(
+            appPrefs = local.appPrefs!!.copy(updatedAt = 9_999L),
+            settings = local.settings!!.copy(settingsUpdatedAt = 9_999L)
+        )
+        val restoreResult = DriveSyncManager.mergePayloads(localWithNewerTouch, remote, DriveSyncManager.SyncMode.MANUAL_RESTORE)
+        assertEquals("Size", restoreResult.appPrefs?.sortType)
+        assertEquals(true, restoreResult.appPrefs?.isAscending)
+        assertEquals("Name", restoreResult.appPrefs?.folderSortType)
+        assertEquals("Title", restoreResult.appPrefs?.albumDetailSortType)
+        assertEquals("Name", restoreResult.appPrefs?.playlistDetailSortType)
+        assertEquals(1.0f, restoreResult.appPrefs?.playbackSpeed)
+        assertEquals("NETEASE", restoreResult.appPrefs?.shareQrPlatform)
+        assertEquals(false, restoreResult.appPrefs?.showHomePcSyncButton)
+        assertEquals("remoteEnc", restoreResult.settings?.neteaseCookieEnc)
+        assertTrue(restoreResult.appPrefs?.bannedLyrics!!.containsAll(listOf("localBan", "remoteBan")))
+    }
 }

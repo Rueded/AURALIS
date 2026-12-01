@@ -141,6 +141,9 @@ interface SongDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun createPlaylist(playlist: Playlist): Long
 
+    @Query("UPDATE playlists SET name = :newName WHERE id = :id")
+    suspend fun renamePlaylist(id: Long, newName: String)
+
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun deletePlaylist(id: Long)
 
@@ -150,12 +153,18 @@ interface SongDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addSongToPlaylist(playlistSong: PlaylistSong)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addSongsToPlaylist(playlistSongs: List<PlaylistSong>)
+
     @Query("""
         SELECT songs.* FROM songs 
         INNER JOIN playlist_songs ON songs.data = playlist_songs.songPath 
         WHERE playlist_songs.playlistId = :playlistId
     """)
     fun getSongsInPlaylist(playlistId: Long): Flow<List<Song>>
+
+    @Query("SELECT playlistId, songPath FROM playlist_songs")
+    fun getAllPlaylistSongRefs(): Flow<List<PlaylistSong>>
 
     @Query("DELETE FROM playlist_songs WHERE playlistId = :playlistId AND songPath = :songPath")
     suspend fun removeSongFromPlaylist(playlistId: Long, songPath: String)

@@ -280,6 +280,7 @@ fun FullScreenPlayer(
         var showShareToNearbySheet by remember { mutableStateOf(false) }
         var showListenTogetherPicker by remember { mutableStateOf(false) }
         var showShareCardSheet by remember { mutableStateOf(false) }
+        var shareCardInitialLyricIndex by remember { mutableStateOf<Int?>(null) }
 
         LaunchedEffect(audioPath) {
             songDetailsInfo = null
@@ -1679,6 +1680,7 @@ fun FullScreenPlayer(
                 Icon(Icons.Filled.Image, stringResource(R.string.action_select_cover), tint = iconTint)
             }
             TipIconButton(description = stringResource(R.string.action_share_song), onClick = {
+                shareCardInitialLyricIndex = null
                 showShareCardSheet = true
             }) {
                 Icon(Icons.Filled.Share, stringResource(R.string.action_share_song), tint = iconTint)
@@ -1760,16 +1762,21 @@ fun FullScreenPlayer(
                             words = if (showWords) line.words else null,
                             translation = if (showTranslation) line.translation else null,
                             positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
-                            isCurrent = lrcLines.getOrNull(index)?.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L,
-                            isPausedForInteraction = isLyricsPausedForInteraction,
-                            fontSizeSp = lyricsEffectiveFont,
-                            showTime = !isCompactLandscape,
-                            onSeek = {
-                                mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
-                                currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
-                                isLyricsPausedForInteraction = false
-                            }
-                        )
+                                isCurrent = lrcLines.getOrNull(index)?.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L,
+                                isPausedForInteraction = isLyricsPausedForInteraction,
+                                fontSizeSp = lyricsEffectiveFont,
+                                showTime = !isCompactLandscape,
+                                onSeek = {
+                                    mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
+                                    currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
+                                    isLyricsPausedForInteraction = false
+                                },
+                                onLongClick = {
+                                    haptics.tap()
+                                    shareCardInitialLyricIndex = index
+                                    showShareCardSheet = true
+                                }
+                            )
                     }
                 }
             } else {
@@ -2053,6 +2060,11 @@ fun FullScreenPlayer(
                 // ── 横屏布局 (恢复平板优美排版 + 兼容手机高度 + 全屏歌词平滑过渡) ──
                 Column(
                     modifier = Modifier.fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = fsLyricsActive
+                        ) { onLyricsTap() }
                         .padding(start = 48.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
                 ) {
                     Row(
@@ -2394,6 +2406,11 @@ fun FullScreenPlayer(
                 // ── 竖屏布局 ──
                 Column(
                     modifier = Modifier.fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = isFullscreenLyrics && lrcLines.isNotEmpty()
+                        ) { onLyricsTap() }
                         .padding(start = 48.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -2521,6 +2538,11 @@ fun FullScreenPlayer(
                                             mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
                                             currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
                                             isLyricsPausedForInteraction = false
+                                        },
+                                        onLongClick = {
+                                            haptics.tap()
+                                            shareCardInitialLyricIndex = index
+                                            showShareCardSheet = true
                                         }
                                     )
                                 }
@@ -2637,7 +2659,10 @@ fun FullScreenPlayer(
             }
         )
 
-        InlineOverlayCard(visible = showShareCardSheet, onDismiss = { showShareCardSheet = false }) {
+        InlineOverlayCard(visible = showShareCardSheet, onDismiss = {
+            showShareCardSheet = false
+            shareCardInitialLyricIndex = null
+        }) {
             ShareCardSheetContent(
                 audioPath = audioPath,
                 title = title,
@@ -2647,7 +2672,11 @@ fun FullScreenPlayer(
                 lrcLines = lrcLines,
                 currentLyricIndex = currentLyricIndex,
                 albumPalette = albumPalette,
-                onClose = { showShareCardSheet = false }
+                onClose = {
+                    showShareCardSheet = false
+                    shareCardInitialLyricIndex = null
+                },
+                initialLyricIndex = shareCardInitialLyricIndex
             )
         }
 
@@ -2656,16 +2685,32 @@ fun FullScreenPlayer(
             var tempSpeed by remember(playbackSpeed, showSpeedSheet) { mutableFloatStateOf(playbackSpeed) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(stringResource(R.string.playback_speed_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                TextButton(onClick = {
-                    tempSpeed = 1.0f
-                    playbackSpeed = 1.0f
-                    prefs.edit().putFloat("playback_speed", 1.0f).apply()
-                    mediaController?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
-                }) { Text(stringResource(R.string.action_reset_1x)) }
+                Text(
+                    stringResource(R.string.playback_speed_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        tempSpeed = 1.0f
+                        playbackSpeed = 1.0f
+                        prefs.edit().putFloat("playback_speed", 1.0f).apply()
+                        mediaController?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        stringResource(R.string.action_reset_1x),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -2719,7 +2764,7 @@ fun FullScreenPlayer(
             Spacer(Modifier.height(6.dp))
             Text(stringResource(R.string.lyric_mini_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf(
                     "original" to stringResource(R.string.lyric_mini_original),
                     "translation" to stringResource(R.string.lyric_mini_translation),
@@ -2728,7 +2773,7 @@ fun FullScreenPlayer(
                     FilterChip(
                         selected = miniLyricMode == key,
                         onClick = { miniLyricMode = key; prefs.edit().putString("mini_lyric_mode", key).apply() },
-                        label = { Text(label, fontSize = 12.sp) }
+                        label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -2736,18 +2781,18 @@ fun FullScreenPlayer(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { showLyricSettings = false; showLyricsSelectorDialog = true }) {
                     Icon(Icons.Default.Search, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_select_lyrics), maxLines = 1)
+                    Text(stringResource(R.string.action_select_lyrics), maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(onClick = { showLyricSettings = false; lrcPickerInPlayer.launch("*/*") }) {
                     Icon(Icons.Filled.FileOpen, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_import_lrc), maxLines = 1)
+                    Text(stringResource(R.string.action_import_lrc), maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(onClick = {
                     showLyricSettings = false
                     if (skipDeleteConfirm) doDeleteLyrics() else showDeleteLyricsConfirm = true
                 }) {
                     Icon(Icons.Outlined.DeleteOutline, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_delete_lyrics_cover), maxLines = 1)
+                    Text(stringResource(R.string.action_delete_lyrics_cover), maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -2984,8 +3029,14 @@ fun FullScreenPlayer(
                                 DetailRow(stringResource(R.string.detail_title), info.title)
                                 DetailRow(stringResource(R.string.detail_artist), info.artist)
                                 DetailRow(stringResource(R.string.detail_album), info.album)
-                                DetailRow(stringResource(R.string.detail_genre), info.genre)
-                                DetailRow(stringResource(R.string.detail_year), info.year)
+                                val unknownGenre = stringResource(R.string.unknown_genre)
+                                val unknownYear = stringResource(R.string.unknown_year)
+                                if (info.genre.isNotBlank() && info.genre != unknownGenre) {
+                                    DetailRow(stringResource(R.string.detail_genre), info.genre)
+                                }
+                                if (info.year.isNotBlank() && info.year != unknownYear) {
+                                    DetailRow(stringResource(R.string.detail_year), info.year)
+                                }
                             }
 
                             // 3. File & Footprint Card

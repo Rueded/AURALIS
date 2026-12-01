@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -76,9 +77,10 @@ fun SettingsScreen(
     var currentPage by rememberSaveable { mutableStateOf(SettingsPage.HUB) }
     BackHandler(enabled = currentPage != SettingsPage.HUB) { currentPage = SettingsPage.HUB }
 
-    var enableOnlineLyrics by remember { mutableStateOf(prefs.getBoolean("enable_online_lyrics", true)) }
-    var onlineLyricsSource by remember { mutableStateOf(prefs.getString("online_lyrics_source", "auto") ?: "auto") }
-    var bgMode by remember {
+    val syncRestoreEpoch by DriveSyncManager.restoreEpoch.collectAsState()
+    var enableOnlineLyrics by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("enable_online_lyrics", true)) }
+    var onlineLyricsSource by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("online_lyrics_source", "auto") ?: "auto") }
+    var bgMode by remember(syncRestoreEpoch) {
         mutableStateOf(backgroundModeFromPref(prefs.getString("bg_mode", BackgroundMode.FLUID_AURORA.name)))
     }
 
@@ -325,8 +327,11 @@ fun SettingsScreen(
                                 subtitle = when (val us = updateState) {
                                     is UpdateManager.State.Checking -> stringResource(R.string.update_checking)
                                     is UpdateManager.State.Available -> stringResource(R.string.update_available_sub, us.info.versionName)
-                                    is UpdateManager.State.Downloading -> stringResource(R.string.update_available_sub, us.info.versionName)
-                                    is UpdateManager.State.Ready -> stringResource(R.string.update_available_sub, us.info.versionName)
+                                    is UpdateManager.State.Downloading -> {
+                                        val pct = if (us.total > 0) ((us.downloaded * 100L) / us.total).toInt().coerceIn(0, 100) else 0
+                                        stringResource(R.string.update_downloading_sub, us.info.versionName, pct)
+                                    }
+                                    is UpdateManager.State.Ready -> stringResource(R.string.update_ready_sub, us.info.versionName)
                                     else -> stringResource(R.string.update_current_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
                                 },
                                 onClick = { UpdateManager.checkNow(context, manual = true) }
@@ -384,7 +389,7 @@ fun SettingsScreen(
                             )
                             SettingsDivider()
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                                var dsdModePref by remember { mutableStateOf(prefs.getString("dsd_output_mode", "auto") ?: "auto") }
+                                var dsdModePref by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("dsd_output_mode", "auto") ?: "auto") }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Outlined.GraphicEq, null, tint = accent, modifier = Modifier.size(22.dp))
                                     Spacer(Modifier.width(14.dp))
@@ -414,7 +419,7 @@ fun SettingsScreen(
                             }
                             SettingsDivider()
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                                var pcmPrecPref by remember { mutableStateOf(prefs.getString("pcm_output_precision", "safe16") ?: "safe16") }
+                                var pcmPrecPref by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("pcm_output_precision", "safe16") ?: "safe16") }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Outlined.HighQuality, null, tint = accent, modifier = Modifier.size(22.dp))
                                     Spacer(Modifier.width(14.dp))
@@ -479,10 +484,10 @@ fun SettingsScreen(
                                             },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
-                                            Text(stringResource(R.string.audio_diag_copy), fontSize = 12.sp)
+                                            Text(stringResource(R.string.audio_diag_copy), fontSize = 12.sp, maxLines = 1, softWrap = false)
                                         }
                                         TextButton(onClick = { diagTick++ }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                            Text(stringResource(R.string.audio_diag_refresh), fontSize = 12.sp)
+                                            Text(stringResource(R.string.audio_diag_refresh), fontSize = 12.sp, maxLines = 1, softWrap = false)
                                         }
                                     }
                                     Spacer(Modifier.height(6.dp))
@@ -552,7 +557,7 @@ fun SettingsScreen(
 
                         SettingsSection(stringResource(R.string.crossfade_title), Icons.Outlined.CompareArrows, accent) {
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                                var crossfadeSecs by remember { mutableFloatStateOf(prefs.getFloat("crossfade_duration", 0f)) }
+                                var crossfadeSecs by remember(syncRestoreEpoch) { mutableFloatStateOf(prefs.getFloat("crossfade_duration", 0f)) }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Outlined.CompareArrows, null, tint = if (crossfadeSecs > 0f) accent else mutedIcon, modifier = Modifier.size(22.dp))
@@ -573,7 +578,7 @@ fun SettingsScreen(
                                 )
                             }
                             SettingsDivider()
-                            var smartCutOn by remember { mutableStateOf(prefs.getBoolean("smart_cut_enabled", false)) }
+                            var smartCutOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("smart_cut_enabled", false)) }
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.SkipNext,
@@ -586,7 +591,7 @@ fun SettingsScreen(
                             )
                             AnimatedVisibility(visible = smartCutOn, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                                    var thresholdSel by remember { mutableFloatStateOf(prefs.getFloat("smart_cut_threshold_db", -60f)) }
+                                    var thresholdSel by remember(syncRestoreEpoch) { mutableFloatStateOf(prefs.getFloat("smart_cut_threshold_db", -60f)) }
                                     Text(stringResource(R.string.smart_cut_threshold_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -599,7 +604,7 @@ fun SettingsScreen(
                                         }
                                     }
                                     Spacer(Modifier.height(10.dp))
-                                    var minSilenceSel by remember { mutableIntStateOf(prefs.getInt("smart_cut_min_silence_ms", 1500)) }
+                                    var minSilenceSel by remember(syncRestoreEpoch) { mutableIntStateOf(prefs.getInt("smart_cut_min_silence_ms", 1500)) }
                                     Text(stringResource(R.string.smart_cut_min_silence_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -695,7 +700,7 @@ fun SettingsScreen(
                                     visible = bgMode != BackgroundMode.OLED_MINIMAL
                                 ) {
                                     Column(modifier = Modifier.padding(top = 14.dp)) {
-                                        var sensitivity by remember { mutableFloatStateOf(prefs.getFloat("reactive_sensitivity", 1.5f)) }
+                                        var sensitivity by remember(syncRestoreEpoch) { mutableFloatStateOf(prefs.getFloat("reactive_sensitivity", 1.5f)) }
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                             Text(stringResource(R.string.visualizer_sensitivity_label), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Text(String.format("%.1fx", sensitivity), style = MaterialTheme.typography.bodySmall, color = accent, fontWeight = FontWeight.Bold)
@@ -711,7 +716,7 @@ fun SettingsScreen(
                                 }
 
                                 Spacer(Modifier.height(10.dp))
-                                var coverStyleSel by remember { mutableStateOf(prefs.getString("cover_style", "card") ?: "card") }
+                                var coverStyleSel by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("cover_style", "card") ?: "card") }
                                 Text(stringResource(R.string.cover_style_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -729,7 +734,7 @@ fun SettingsScreen(
                                 }
 
                                 Spacer(Modifier.height(10.dp))
-                                var tabletPanelSel by remember { mutableStateOf(prefs.getString("tablet_side_panel", "minimal") ?: "minimal") }
+                                var tabletPanelSel by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("tablet_side_panel", "minimal") ?: "minimal") }
                                 Text(stringResource(R.string.tablet_side_panel_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -747,7 +752,7 @@ fun SettingsScreen(
                                 }
                             }
                             SettingsDivider()
-                            var rhythmBarOn by remember { mutableStateOf(prefs.getBoolean("rhythm_bar_enabled", true)) }
+                            var rhythmBarOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("rhythm_bar_enabled", true)) }
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.Equalizer,
@@ -786,7 +791,7 @@ fun SettingsScreen(
 
                     SettingsPage.LYRICS -> {
                         SettingsSection(stringResource(R.string.lyrics_overlay_title), Icons.Outlined.Subtitles, accent) {
-                            var enableLyricsOverlay by remember { mutableStateOf(prefs.getBoolean("lyrics_overlay_enabled", false)) }
+                            var enableLyricsOverlay by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("lyrics_overlay_enabled", false)) }
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.Subtitles,
@@ -813,7 +818,7 @@ fun SettingsScreen(
                                 )
                             )
                             AnimatedVisibility(visible = enableLyricsOverlay, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
-                                LyricsOverlayStylePanel(prefs)
+                                LyricsOverlayStylePanel(prefs, syncRestoreEpoch)
                             }
                         }
 
@@ -829,7 +834,7 @@ fun SettingsScreen(
                                 )
                             )
                             SettingsDivider()
-                            var instrumentalOn by remember { mutableStateOf(prefs.getBoolean("instrumental_as_no_lyrics", true)) }
+                            var instrumentalOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("instrumental_as_no_lyrics", true)) }
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.MusicNote,
@@ -841,7 +846,7 @@ fun SettingsScreen(
                                 )
                             )
                             SettingsDivider()
-                            var bilingualOn by remember { mutableStateOf(prefs.getBoolean("bilingual_lyrics_enabled", true)) }
+                            var bilingualOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("bilingual_lyrics_enabled", true)) }
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.Translate,
@@ -855,7 +860,7 @@ fun SettingsScreen(
                             AnimatedVisibility(visible = enableOnlineLyrics, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
                                 Column {
                                     SettingsDivider()
-                                    var wordLyricsOn by remember { mutableStateOf(prefs.getBoolean("word_lyrics_enabled", true)) }
+                                    var wordLyricsOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("word_lyrics_enabled", true)) }
                                     SettingToggleRow(
                                         item = SettingToggleItem(
                                             icon = Icons.Outlined.GraphicEq,
@@ -967,7 +972,7 @@ fun SettingsScreen(
                                 }
                             }
                             SettingsDivider()
-                            var splitArtistsOn by remember { mutableStateOf(prefs.getBoolean("split_multi_artists", true)) }
+                            var splitArtistsOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("split_multi_artists", true)) }
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.People,
@@ -1085,7 +1090,7 @@ fun SettingsScreen(
                             }
                             SettingsDivider()
                             val pcSyncReady = SyncManager.isValidPcSyncTarget(pcServerIp) && !savedFolderUriStr.isNullOrBlank()
-                            var showHomeSyncBtn by remember { mutableStateOf(prefs.getBoolean("show_home_pc_sync_button", false)) }
+                            var showHomeSyncBtn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("show_home_pc_sync_button", false)) }
                             LaunchedEffect(pcSyncReady) {
                                 if (!pcSyncReady && showHomeSyncBtn) {
                                     showHomeSyncBtn = false
@@ -1113,7 +1118,7 @@ fun SettingsScreen(
 
                         // 2. 附近 Auralis 设备快传
                         SettingsSection(stringResource(R.string.settings_sub_nearby), Icons.Outlined.Wifi, accent) {
-                            var receiveEnabled by remember { mutableStateOf(prefs.getBoolean("auralis_receive_enabled", true)) }
+                            var receiveEnabled by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("auralis_receive_enabled", true)) }
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.Inbox,
@@ -1138,7 +1143,7 @@ fun SettingsScreen(
                         }
 
                         // 3. 网易云 Cookie
-                        var customCookie by remember { mutableStateOf(prefs.getString("netease_custom_cookie", "") ?: "") }
+                        var customCookie by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("netease_custom_cookie", "") ?: "") }
                         SettingsSection(stringResource(R.string.netease_cookie_auth_title), Icons.Outlined.Key, accent) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
@@ -1230,7 +1235,7 @@ fun SettingsScreen(
                                     }
                                     Spacer(Modifier.height(12.dp))
                                     var passphraseSet by remember { mutableStateOf(BackupPassphraseStore.isSet(context)) }
-                                    val needsPassphrase = remember {
+                                    val needsPassphrase = remember(syncRestoreEpoch) {
                                         prefs.getBoolean(DriveSyncManager.KEY_COOKIE_NEEDS_PASSPHRASE, false)
                                     }
                                     var showPassphraseDialog by remember { mutableStateOf(false) }
@@ -1278,17 +1283,29 @@ fun SettingsScreen(
                                             },
                                             enabled = !isWorking,
                                             modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp)
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                                         ) {
-                                            Text(if (isWorking) stringResource(R.string.backup_in_progress) else stringResource(R.string.action_backup_now))
+                                            Text(
+                                                if (isWorking) stringResource(R.string.backup_in_progress) else stringResource(R.string.action_backup_now),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                         OutlinedButton(
                                             onClick = { showRestoreConfirm = true },
                                             enabled = !isWorking,
                                             modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp)
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                                         ) {
-                                            Text(stringResource(R.string.action_restore_backup))
+                                            Text(
+                                                stringResource(R.string.action_restore_backup),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
                                     Spacer(Modifier.height(8.dp))
@@ -1314,6 +1331,9 @@ fun SettingsScreen(
                                             scope.launch {
                                                 val error = DriveSyncManager.restore(context)
                                                 isWorking = false
+                                                if (error == null) {
+                                                    lastBackupAt = DriveSyncManager.lastBackupAt(context)
+                                                }
                                                 Toast.makeText(
                                                     context,
                                                     error ?: context.getString(R.string.restore_success),

@@ -30,13 +30,13 @@ import androidx.compose.ui.unit.sp
  * 上面的预览条只是让你不用切出去也能看到大致效果。
  */
 @Composable
-fun LyricsOverlayStylePanel(prefs: SharedPreferences) {
-    var textSize by remember { mutableFloatStateOf(prefs.getFloat(LyricsOverlayPrefs.KEY_TEXT_SIZE, LyricsOverlayPrefs.DEF_TEXT_SIZE)) }
-    var widthPct by remember { mutableFloatStateOf(prefs.getInt(LyricsOverlayPrefs.KEY_WIDTH_PCT, LyricsOverlayPrefs.DEF_WIDTH_PCT).toFloat()) }
-    var bgAlpha by remember { mutableFloatStateOf(prefs.getInt(LyricsOverlayPrefs.KEY_BG_ALPHA, LyricsOverlayPrefs.DEF_BG_ALPHA).toFloat()) }
-    var stroke by remember { mutableFloatStateOf(prefs.getFloat(LyricsOverlayPrefs.KEY_STROKE, LyricsOverlayPrefs.DEF_STROKE)) }
-    var colorInt by remember { mutableIntStateOf(prefs.getInt(LyricsOverlayPrefs.KEY_TEXT_COLOR, LyricsOverlayPrefs.DEF_TEXT_COLOR)) }
-    var locked by remember { mutableStateOf(prefs.getBoolean(LyricsOverlayPrefs.KEY_LOCKED, false)) }
+fun LyricsOverlayStylePanel(prefs: SharedPreferences, restoreEpoch: Long = 0L) {
+    var textSize by remember(restoreEpoch) { mutableFloatStateOf(prefs.getFloat(LyricsOverlayPrefs.KEY_TEXT_SIZE, LyricsOverlayPrefs.DEF_TEXT_SIZE)) }
+    var widthPct by remember(restoreEpoch) { mutableFloatStateOf(prefs.getInt(LyricsOverlayPrefs.KEY_WIDTH_PCT, LyricsOverlayPrefs.DEF_WIDTH_PCT).toFloat()) }
+    var bgAlpha by remember(restoreEpoch) { mutableFloatStateOf(prefs.getInt(LyricsOverlayPrefs.KEY_BG_ALPHA, LyricsOverlayPrefs.DEF_BG_ALPHA).toFloat()) }
+    var stroke by remember(restoreEpoch) { mutableFloatStateOf(prefs.getFloat(LyricsOverlayPrefs.KEY_STROKE, LyricsOverlayPrefs.DEF_STROKE)) }
+    var colorInt by remember(restoreEpoch) { mutableIntStateOf(prefs.getInt(LyricsOverlayPrefs.KEY_TEXT_COLOR, LyricsOverlayPrefs.DEF_TEXT_COLOR)) }
+    var locked by remember(restoreEpoch) { mutableStateOf(prefs.getBoolean(LyricsOverlayPrefs.KEY_LOCKED, false)) }
 
     // 长按悬浮窗也会改 KEY_LOCKED：这里监听同一个 SharedPreferences，开关才会跟着变，
     // 不然 remember 只在进入页面时读一次，之后悬浮窗里锁定/解锁了，这里还是旧状态

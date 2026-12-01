@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
@@ -52,8 +54,17 @@ fun UpdateHost() {
 
     AlertDialog(
         onDismissRequest = { UpdateManager.dismissDialog() },
-        title = { Text(stringResource(R.string.update_dialog_title, info.versionName)) },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        tonalElevation = 0.dp,
+        title = {
+            Text(
+                stringResource(R.string.update_dialog_title, info.versionName),
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
+            ApplyDialogBlur()
             Column {
                 Text(
                     stringResource(R.string.update_dialog_current, BuildConfig.VERSION_NAME, info.versionName) +
@@ -100,16 +111,16 @@ fun UpdateHost() {
         confirmButton = {
             when (val s = state) {
                 is UpdateManager.State.Available ->
-                    TextButton(onClick = { UpdateManager.startDownload(context) }) { Text(stringResource(R.string.update_btn_download)) }
+                    TextButton(onClick = { UpdateManager.startDownload(context) }) { Text(stringResource(R.string.update_btn_download), maxLines = 1, softWrap = false) }
                 is UpdateManager.State.Downloading ->
-                    TextButton(onClick = { UpdateManager.cancelDownload() }) { Text(stringResource(R.string.update_btn_cancel)) }
+                    TextButton(onClick = { UpdateManager.cancelDownload() }) { Text(stringResource(R.string.update_btn_cancel), maxLines = 1, softWrap = false) }
                 is UpdateManager.State.Ready ->
-                    TextButton(onClick = { UpdateManager.install(context, s.file) }) { Text(stringResource(R.string.update_btn_install)) }
+                    TextButton(onClick = { UpdateManager.install(context, s.file) }) { Text(stringResource(R.string.update_btn_install), maxLines = 1, softWrap = false) }
                 else -> Unit
             }
         },
         dismissButton = {
-            TextButton(onClick = { UpdateManager.dismissDialog() }) { Text(stringResource(R.string.update_btn_later)) }
+            TextButton(onClick = { UpdateManager.dismissDialog() }) { Text(stringResource(R.string.update_btn_later), maxLines = 1, softWrap = false) }
         }
     )
 }

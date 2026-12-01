@@ -1,5 +1,6 @@
 package com.auralis.app
 
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -161,10 +162,12 @@ fun HomeHeader(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        stringResource(R.string.first_track_label),
+                        pluralStringResource(R.plurals.tracks_unit_plural, totalSongs),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 5.dp)
+                        modifier = Modifier.padding(bottom = 5.dp),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

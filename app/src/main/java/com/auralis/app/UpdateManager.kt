@@ -116,11 +116,22 @@ object UpdateManager {
     /** 设置页「检查更新」按钮：无视时间间隔和「跳过」，并且结果会用 Toast 反馈。 */
     fun checkNow(context: Context, manual: Boolean) {
         val app = context.applicationContext
-        when (_state.value) {
+        when (val s = _state.value) {
             is State.Checking -> return
-            is State.Available, is State.Downloading, is State.Ready -> {
+            is State.Downloading -> {
                 if (manual) _dialogVisible.value = true
                 return
+            }
+            is State.Ready -> {
+                if (s.file.exists()) {
+                    if (manual) _dialogVisible.value = true
+                    return
+                }
+                _state.value = State.Idle
+            }
+            is State.Available -> {
+                // 手动检查时允许重新拉取最新版本，避免停留于旧缓存的 Available 状态
+                if (!manual) return
             }
             State.Idle -> Unit
         }
@@ -191,7 +202,7 @@ object UpdateManager {
             return UpdateInfo(
                 tag = tag,
                 versionName = tag.trim().removePrefix("v").removePrefix("V"),
-                notes = root.get("body")?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim().take(1500),
+                notes = cleanReleaseNotes(root.get("body")?.takeIf { !it.isJsonNull }?.asString.orEmpty()),
                 apkUrl = pick.url,
                 apkName = pick.name,
                 apkSize = pick.size,
@@ -199,6 +210,32 @@ object UpdateManager {
                 pageUrl = root.get("html_url")?.asString.orEmpty()
             )
         }
+    }
+
+    /** 把 GitHub Release 的 Markdown 整理成弹窗里整洁可读的纯文本摘要。 */
+    private fun cleanReleaseNotes(raw: String): String {
+        if (raw.isBlank()) return ""
+        val lines = raw.lines().mapNotNull { line ->
+            val t = line.trim()
+            when {
+                t.isEmpty() -> ""
+                t == "---" || t == "***" || t.startsWith("|---") || t.startsWith("|:---") -> null
+                t.startsWith("|") -> {
+                    val cells = t.trim('|').split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                    if (cells.isEmpty()) null else cells.joinToString(" · ")
+                }
+                else -> t
+                    .replace(Regex("^#{1,6}\\s+"), "")
+                    .replace(Regex("^>\\s*(\\[!\\w+]\\s*)?"), "")
+                    .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
+                    .replace(Regex("`([^`]+)`"), "$1")
+                    .replace(Regex("\\[([^]]+)]\\([^)]+\\)"), "$1")
+            }
+        }
+        return lines.joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+            .take(2500)
     }
 
     /** 按数字段逐段比较：13.10 > 13.9，13.4.1 > 13.4；后面的 -beta 之类后缀会被忽略。 */
@@ -257,33 +294,36 @@ object UpdateManager {
         val client = http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
         val req = Request.Builder().url(info.apkUrl).header("User-Agent", "Auralis-Android/${BuildConfig.VERSION_NAME}").build()
         val digest = MessageDigest.getInstance("SHA-256")
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            val body = resp.body ?: error("empty body")
-            val total = body.contentLength().takeIf { it > 0 } ?: info.apkSize
-            var downloaded = 0L
-            var lastEmit = 0L
-            body.byteStream().use { input ->
-                part.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        digest.update(buf, 0, n)
-                        downloaded += n
-                        // 限频刷新进度，避免界面疯狂重组
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmit > 120) {
-                            lastEmit = now
-                            _state.value = State.Downloading(info, downloaded, total)
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val body = resp.body ?: error("empty body")
+                val total = body.contentLength().takeIf { it > 0 } ?: info.apkSize
+                var downloaded = 0L
+                var lastEmit = 0L
+                body.byteStream().use { input ->
+                    part.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            downloaded += n
+                            // 限频刷新进度，避免界面疯狂重组
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit > 120) {
+                                lastEmit = now
+                                _state.value = State.Downloading(info, downloaded, total)
+                            }
+                            currentCoroutineContext().ensureActive()
                         }
-                        // 被取消时抛 CancellationException（并清理半成品）
-                        try { currentCoroutineContext().ensureActive() }
-                        catch (e: CancellationException) { part.delete(); throw e }
                     }
                 }
             }
+        } catch (t: Throwable) {
+            part.delete()
+            throw t
         }
 
         val expected = info.sha256
@@ -310,8 +350,13 @@ object UpdateManager {
 
     // ───────────────────────── 安装 ─────────────────────────
 
-    /** @return true 表示已拉起系统安装界面；false 表示还没有「安装未知应用」权限，已经跳去授权页。 */
+    /** @return true 表示已拉起系统安装界面；false 表示还没有「安装未知应用」权限或文件已失效。 */
     fun install(context: Context, file: File): Boolean {
+        if (!file.exists()) {
+            _state.value = State.Idle
+            _messages.tryEmit(UiMessage(R.string.update_bad_package))
+            return false
+        }
         if (!context.packageManager.canRequestPackageInstalls()) {
             context.startActivity(
                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))

@@ -145,7 +145,8 @@ fun ShareCardSheetContent(
     lrcLines: List<LrcLine>,
     currentLyricIndex: Int,
     albumPalette: AlbumPalette?,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    initialLyricIndex: Int? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -161,7 +162,9 @@ fun ShareCardSheetContent(
         nonBlankLyrics.any { !it.second.translation.isNullOrBlank() }
     }
 
-    var mode by remember(audioPath) { mutableStateOf(ShareCardMode.COVER) }
+    var mode by remember(audioPath, initialLyricIndex) {
+        mutableStateOf(if (initialLyricIndex != null && hasLyrics) ShareCardMode.LYRICS else ShareCardMode.COVER)
+    }
     var bgStyle by remember(audioPath) { mutableStateOf(ShareCardBgStyle.COVER_GLOW) }
     var showSpecBadge by remember(audioPath) { mutableStateOf(true) }
     var showTranslation by remember(audioPath) { mutableStateOf(true) }
@@ -186,11 +189,13 @@ fun ShareCardSheetContent(
         isResolvingQrLink = false
     }
 
-    // 默认选中当前播放行（及紧随其后的一句非空歌词），方便用户点一下即可直接出图
-    var selectedIndices by remember(audioPath, hasLyrics) {
+    // 默认选中当前播放行（或长按指定的歌词行）及紧随其后的一句非空歌词，方便用户点一下即可直接出图
+    var selectedIndices by remember(audioPath, hasLyrics, initialLyricIndex) {
         mutableStateOf<List<Int>>(
             if (!hasLyrics) emptyList()
-            else {
+            else if (initialLyricIndex != null && lrcLines.getOrNull(initialLyricIndex)?.text?.isNotBlank() == true) {
+                listOf(initialLyricIndex)
+            } else {
                 val anchorPos = nonBlankLyrics.indexOfFirst { it.first >= currentLyricIndex }.coerceAtLeast(0)
                 nonBlankLyrics.drop(anchorPos).take(2).map { it.first }
             }
@@ -529,11 +534,12 @@ fun ShareCardSheetContent(
                     cm.setPrimaryClip(ClipData.newPlainText("AURALIS Song", infoText))
                     Toast.makeText(context, context.getString(R.string.share_copied_toast), Toast.LENGTH_SHORT).show()
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
             ) {
                 Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.share_action_copy), maxLines = 1)
+                Text(stringResource(R.string.share_action_copy), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
 
             Button(

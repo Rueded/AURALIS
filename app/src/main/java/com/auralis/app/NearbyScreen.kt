@@ -523,11 +523,12 @@ private fun BoundDeviceCard(
                             FilledTonalButton(
                                 onClick  = onPushCurrent,
                                 modifier = Modifier.weight(1f),
-                                shape    = RoundedCornerShape(12.dp)
+                                shape    = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Icon(Icons.Filled.Send, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.action_push_current_song), fontSize = 13.sp)
+                                Text(stringResource(R.string.action_push_current_song), fontSize = 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         // 选歌发送
@@ -535,11 +536,12 @@ private fun BoundDeviceCard(
                             onClick  = onSend,
                             enabled  = isOnline,
                             modifier = Modifier.weight(1f),
-                            shape    = RoundedCornerShape(12.dp)
+                            shape    = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.action_pick_songs_to_send), fontSize = 13.sp)
+                            Text(stringResource(R.string.action_pick_songs_to_send), fontSize = 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         // 解绑
                         IconButton(onClick = onUnbind) {
@@ -707,16 +709,20 @@ private fun NewDeviceCard(
                     )
                 }
             }
-            TextButton(onClick = onBind) { Text(stringResource(R.string.action_bind)) }
+            TextButton(
+                onClick = onBind,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) { Text(stringResource(R.string.action_bind), maxLines = 1, softWrap = false) }
             Spacer(Modifier.width(4.dp))
             FilledTonalButton(
                 onClick = onSend,
                 enabled = device.reachable,
-                shape   = RoundedCornerShape(12.dp)
+                shape   = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Icon(Icons.Filled.Send, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.action_send))
+                Text(stringResource(R.string.action_send), maxLines = 1, softWrap = false)
             }
         }
     }

@@ -159,6 +159,22 @@ object DriveSyncManager {
         @SerializedName("artistSortAsc") val artistSortAsc: Boolean? = null,
         @SerializedName("playlistSortType") val playlistSortType: String? = null,
         @SerializedName("playlistSortAsc") val playlistSortAsc: Boolean? = null,
+        @SerializedName("folderSortType") val folderSortType: String? = null,
+        @SerializedName("folderSortAsc") val folderSortAsc: Boolean? = null,
+        @SerializedName("albumDetailSortType") val albumDetailSortType: String? = null,
+        @SerializedName("albumDetailSortAsc") val albumDetailSortAsc: Boolean? = null,
+        @SerializedName("artistDetailSortType") val artistDetailSortType: String? = null,
+        @SerializedName("artistDetailSortAsc") val artistDetailSortAsc: Boolean? = null,
+        @SerializedName("folderDetailSortType") val folderDetailSortType: String? = null,
+        @SerializedName("folderDetailSortAsc") val folderDetailSortAsc: Boolean? = null,
+        @SerializedName("playlistDetailSortType") val playlistDetailSortType: String? = null,
+        @SerializedName("playlistDetailSortAsc") val playlistDetailSortAsc: Boolean? = null,
+        @SerializedName("playbackSpeed") val playbackSpeed: Float? = null,
+        @SerializedName("shareQrEnabled") val shareQrEnabled: Boolean? = null,
+        @SerializedName("shareQrPlatform") val shareQrPlatform: String? = null,
+        @SerializedName("showHomePcSyncButton") val showHomePcSyncButton: Boolean? = null,
+        @SerializedName("auralisReceiveEnabled") val auralisReceiveEnabled: Boolean? = null,
+        @SerializedName("skipDeleteLyricsConfirm") val skipDeleteLyricsConfirm: Boolean? = null,
         @SerializedName("appLanguage") val appLanguage: String? = null,
         @SerializedName("sleepFinishSong") val sleepFinishSong: Boolean? = null
     )
@@ -229,22 +245,36 @@ object DriveSyncManager {
         return GoogleAuthUtil.getToken(context, accountEmail, "oauth2:$DRIVE_SCOPE")
     }
 
-    // ── 对外入口：backup() 和 restore() 现在共用同一套"合并同步"逻辑 ──────────
+    private val _restoreEpoch = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val restoreEpoch: kotlinx.coroutines.flow.StateFlow<Long> = _restoreEpoch
+
+    enum class SyncMode { AUTO_SYNC, MANUAL_BACKUP, MANUAL_RESTORE }
+
+    // ── 对外入口：区分 自动合并 / 手动立即备份 / 手动恢复备份 ──────────
 
     /**
      * 结果：成功返回 null，失败返回可展示给用户的错误信息。
-     * 语义：合并同步。云端没有备份时会创建一份（只包含本机数据）。
+     * 语义：手动备份。数据表走并集，设置与排序以当前设备为准上传并兼容已有偏好。
      */
-    suspend fun backup(context: Context): String? = mergeSync(context, requireRemote = false)
+    @androidx.media3.common.util.UnstableApi
+    suspend fun backup(context: Context): String? =
+        mergeSync(context, requireRemote = false, mode = SyncMode.MANUAL_BACKUP)
 
     /**
      * 结果：成功返回 null，失败返回可展示给用户的错误信息。
-     * 语义：合并同步。跟 backup() 走的是同一条路径，唯一区别是云端完全没有
-     * 备份文件时会报错提示"未找到备份"，而不是静默创建一份空的。
+     * 语义：手动恢复。数据表走并集，设置/排序/Cookie 以云端为准覆盖恢复并实时通知界面刷新。
      */
-    suspend fun restore(context: Context): String? = mergeSync(context, requireRemote = true)
+    @androidx.media3.common.util.UnstableApi
+    suspend fun restore(context: Context): String? =
+        mergeSync(context, requireRemote = true, mode = SyncMode.MANUAL_RESTORE)
 
-    private suspend fun mergeSync(context: Context, requireRemote: Boolean): String? =
+    /** 供后台 Auto Backup Worker 调用的双向时间戳自动合并同步。 */
+    @androidx.media3.common.util.UnstableApi
+    suspend fun autoSync(context: Context): String? =
+        mergeSync(context, requireRemote = false, mode = SyncMode.AUTO_SYNC)
+
+    @androidx.media3.common.util.UnstableApi
+    private suspend fun mergeSync(context: Context, requireRemote: Boolean, mode: SyncMode): String? =
         withContext(Dispatchers.IO) {
             try {
                 val account = getSignedInAccount(context)
@@ -265,17 +295,16 @@ object DriveSyncManager {
                 }
 
                 val localPayload = buildLocalPayload(context, accountEmail)
-                val merged = mergePayloads(localPayload, remotePayload)
+                val merged = mergePayloads(localPayload, remotePayload, mode)
 
-                // 先把合并结果落回本地——这样不管点的是"备份"还是"恢复"按钮，
-                // 只要另一台设备之前同步过的新内容，这一步都会一起补齐到本机，
-                // 真正做到双向同步，而不是单纯"谁最后点谁说了算"。
-                applyPayloadToLocal(context, merged, accountEmail)
+                // 先把合并结果落回本地
+                applyPayloadToLocal(context, merged, accountEmail, notifyUi = (mode != SyncMode.MANUAL_BACKUP))
 
-                // 再把合并结果整体传回 Drive。这里覆盖的是"合并之后"的结果，
-                // 不会丢任何一边独有的数据，跟旧版本"直接拿本机快照覆盖"的性质完全不同。
-                val mergedJson = gson.toJson(merged)
-                uploadBackup(token, mergedJson, existingFileId)
+                // 手动恢复时不必立刻反手覆写远端，只有自动同步或手动备份才上传合并结果
+                if (mode != SyncMode.MANUAL_RESTORE) {
+                    val mergedJson = gson.toJson(merged)
+                    uploadBackup(token, mergedJson, existingFileId)
+                }
 
                 markBackedUpNow(context)
                 null
@@ -303,9 +332,12 @@ object DriveSyncManager {
         // 密钥是拿 account.email 派生出来的
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val neteaseCookie = prefs.getString(KEY_NETEASE_COOKIE, "") ?: ""
-        // 注意这里读的是"cookie 最后一次真正被改动"的时间戳，不是 System.currentTimeMillis()——
-        // 这就是修复合并 bug 的关键，见上面 SettingsBackup 的注释
-        val settingsUpdatedAt = prefs.getLong(KEY_SETTINGS_UPDATED_AT, 0L)
+        // 若旧版本已有 cookie 但尚未记录过时间戳，自动补时间戳避免被旧云端或 0L 判旧
+        var settingsUpdatedAt = prefs.getLong(KEY_SETTINGS_UPDATED_AT, 0L)
+        if (settingsUpdatedAt == 0L && neteaseCookie.isNotEmpty()) {
+            settingsUpdatedAt = System.currentTimeMillis()
+            prefs.edit().putLong(KEY_SETTINGS_UPDATED_AT, settingsUpdatedAt).apply()
+        }
         // 设置了"备份口令"就用口令加密（v2），没设置才退回邮箱派生的旧方式（v1）
         val passphrase = BackupPassphraseStore.get(context)
         val settingsBackup = SettingsBackup(
@@ -331,8 +363,13 @@ object DriveSyncManager {
             .getStringSet(KEY_BANNED_LYRICS, emptySet())
             ?.toList()
             ?.sorted()
+        var updatedAt = prefs.getLong(KEY_APP_PREFS_UPDATED_AT, 0L)
+        if (updatedAt == 0L && (WATCHED_APP_PREF_KEYS.any { prefs.contains(it) } || !bannedSet.isNullOrEmpty())) {
+            updatedAt = System.currentTimeMillis()
+            prefs.edit().putLong(KEY_APP_PREFS_UPDATED_AT, updatedAt).apply()
+        }
         return AppPreferencesBackup(
-            updatedAt = prefs.getLong(KEY_APP_PREFS_UPDATED_AT, 0L),
+            updatedAt = updatedAt,
             themePreset = prefs.getString("theme_preset", null),
             customHue = if (prefs.contains("custom_hue")) prefs.getFloat("custom_hue", 200f) else null,
             bgMode = prefs.getString("bg_mode", null),
@@ -378,6 +415,22 @@ object DriveSyncManager {
             artistSortAsc = if (prefs.contains("artist_sort_asc")) prefs.getBoolean("artist_sort_asc", true) else null,
             playlistSortType = prefs.getString("playlist_sort_type", null),
             playlistSortAsc = if (prefs.contains("playlist_sort_asc")) prefs.getBoolean("playlist_sort_asc", false) else null,
+            folderSortType = prefs.getString("folder_sort_type", null),
+            folderSortAsc = if (prefs.contains("folder_sort_asc")) prefs.getBoolean("folder_sort_asc", true) else null,
+            albumDetailSortType = prefs.getString("album_detail_sort_type", null),
+            albumDetailSortAsc = if (prefs.contains("album_detail_sort_asc")) prefs.getBoolean("album_detail_sort_asc", true) else null,
+            artistDetailSortType = prefs.getString("artist_detail_sort_type", null),
+            artistDetailSortAsc = if (prefs.contains("artist_detail_sort_asc")) prefs.getBoolean("artist_detail_sort_asc", true) else null,
+            folderDetailSortType = prefs.getString("folder_detail_sort_type", null),
+            folderDetailSortAsc = if (prefs.contains("folder_detail_sort_asc")) prefs.getBoolean("folder_detail_sort_asc", true) else null,
+            playlistDetailSortType = prefs.getString("playlist_detail_sort_type", null),
+            playlistDetailSortAsc = if (prefs.contains("playlist_detail_sort_asc")) prefs.getBoolean("playlist_detail_sort_asc", true) else null,
+            playbackSpeed = if (prefs.contains("playback_speed")) prefs.getFloat("playback_speed", 1.0f) else null,
+            shareQrEnabled = if (prefs.contains("share_qr_enabled")) prefs.getBoolean("share_qr_enabled", true) else null,
+            shareQrPlatform = prefs.getString("share_qr_platform", null),
+            showHomePcSyncButton = if (prefs.contains("show_home_pc_sync_button")) prefs.getBoolean("show_home_pc_sync_button", false) else null,
+            auralisReceiveEnabled = if (prefs.contains("auralis_receive_enabled")) prefs.getBoolean("auralis_receive_enabled", true) else null,
+            skipDeleteLyricsConfirm = if (prefs.contains("skip_delete_lyrics_confirm")) prefs.getBoolean("skip_delete_lyrics_confirm", false) else null,
             appLanguage = prefs.getString("app_language", null),
             sleepFinishSong = if (prefs.contains("sleep_finish_song")) prefs.getBoolean("sleep_finish_song", false) else null
         )
@@ -385,16 +438,49 @@ object DriveSyncManager {
 
     // ── 合并规则：本地 + 远端 → 合并结果（只增不丢）──────────────────────
 
-    private fun mergePayloads(local: BackupPayload, remote: BackupPayload?): BackupPayload {
+    internal fun mergePayloads(
+        local: BackupPayload,
+        remote: BackupPayload?,
+        mode: SyncMode = SyncMode.AUTO_SYNC
+    ): BackupPayload {
         if (remote == null) return local
+        val mergedBanned = ((local.appPrefs?.bannedLyrics ?: emptyList()) + (remote.appPrefs?.bannedLyrics ?: emptyList()))
+            .distinct()
+            .takeIf { it.isNotEmpty() }
+        val resolvedAppPrefs = when (mode) {
+            SyncMode.MANUAL_BACKUP -> {
+                val base = local.appPrefs ?: remote.appPrefs
+                base?.copy(
+                    updatedAt = maxOf(base.updatedAt, System.currentTimeMillis()),
+                    bannedLyrics = mergedBanned
+                )
+            }
+            SyncMode.MANUAL_RESTORE -> {
+                val base = remote.appPrefs ?: local.appPrefs
+                base?.copy(bannedLyrics = mergedBanned)
+            }
+            SyncMode.AUTO_SYNC -> pickAppPrefs(local.appPrefs, remote.appPrefs)
+        }
+        val resolvedSettings = when (mode) {
+            SyncMode.MANUAL_BACKUP -> {
+                val l = local.settings
+                val r = remote.settings
+                if (l != null && l.neteaseCookieEnc.isNotEmpty()) l else pickSettings(l, r)
+            }
+            SyncMode.MANUAL_RESTORE -> {
+                val r = remote.settings
+                if (r != null && r.neteaseCookieEnc.isNotEmpty()) r else local.settings
+            }
+            SyncMode.AUTO_SYNC -> pickSettings(local.settings, remote.settings)
+        }
         return BackupPayload(
             backedUpAt = System.currentTimeMillis(),
             favorites = mergeFavorites(local.favorites, remote.favorites),
             playHistory = mergeHistory(local.playHistory, remote.playHistory),
             playlists = mergePlaylists(local.playlists, remote.playlists),
             eqPresets = mergeEqPresets(local.eqPresets, remote.eqPresets),
-            settings = pickSettings(local.settings, remote.settings),
-            appPrefs = pickAppPrefs(local.appPrefs, remote.appPrefs)
+            settings = resolvedSettings,
+            appPrefs = resolvedAppPrefs
         )
     }
 
@@ -488,10 +574,12 @@ object DriveSyncManager {
 
     // ── 把合并结果写回本地数据库 / SharedPreferences ──────────────────────
 
+    @androidx.media3.common.util.UnstableApi
     private suspend fun applyPayloadToLocal(
         context: Context,
         merged: BackupPayload,
-        accountEmail: String
+        accountEmail: String,
+        notifyUi: Boolean = true
     ) {
         val db = AppDatabase.getDatabase(context)
         val dao = db.songDao()
@@ -574,8 +662,12 @@ object DriveSyncManager {
         }
 
         merged.appPrefs?.let { applyAppPrefsToLocal(context, it) }
+        if (notifyUi) {
+            _restoreEpoch.value = System.currentTimeMillis()
+        }
     }
 
+    @androidx.media3.common.util.UnstableApi
     private fun applyAppPrefsToLocal(context: Context, ap: AppPreferencesBackup) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         isRestoringSettings = true
@@ -628,6 +720,22 @@ object DriveSyncManager {
             ap.artistSortAsc?.let { putBoolean("artist_sort_asc", it) }
             ap.playlistSortType?.let { putString("playlist_sort_type", it) }
             ap.playlistSortAsc?.let { putBoolean("playlist_sort_asc", it) }
+            ap.folderSortType?.let { putString("folder_sort_type", it) }
+            ap.folderSortAsc?.let { putBoolean("folder_sort_asc", it) }
+            ap.albumDetailSortType?.let { putString("album_detail_sort_type", it) }
+            ap.albumDetailSortAsc?.let { putBoolean("album_detail_sort_asc", it) }
+            ap.artistDetailSortType?.let { putString("artist_detail_sort_type", it) }
+            ap.artistDetailSortAsc?.let { putBoolean("artist_detail_sort_asc", it) }
+            ap.folderDetailSortType?.let { putString("folder_detail_sort_type", it) }
+            ap.folderDetailSortAsc?.let { putBoolean("folder_detail_sort_asc", it) }
+            ap.playlistDetailSortType?.let { putString("playlist_detail_sort_type", it) }
+            ap.playlistDetailSortAsc?.let { putBoolean("playlist_detail_sort_asc", it) }
+            ap.playbackSpeed?.let { putFloat("playback_speed", it) }
+            ap.shareQrEnabled?.let { putBoolean("share_qr_enabled", it) }
+            ap.shareQrPlatform?.let { putString("share_qr_platform", it) }
+            ap.showHomePcSyncButton?.let { putBoolean("show_home_pc_sync_button", it) }
+            ap.auralisReceiveEnabled?.let { putBoolean("auralis_receive_enabled", it) }
+            ap.skipDeleteLyricsConfirm?.let { putBoolean("skip_delete_lyrics_confirm", it) }
             ap.appLanguage?.let { putString("app_language", it) }
             ap.sleepFinishSong?.let { putBoolean("sleep_finish_song", it) }
             apply()
@@ -639,6 +747,8 @@ object DriveSyncManager {
         ThemeManager.loadSaved(context)
         LocalizationManager.init(context)
         android.os.Handler(android.os.Looper.getMainLooper()).post {
+            ap.dsdOutputMode?.let { PlaybackService.instance?.applyDsdOutputMode(it) }
+            ap.pcmOutputPrecision?.let { PlaybackService.instance?.applyPcmOutputPrecision(it) }
             isRestoringSettings = false
         }
     }
@@ -727,7 +837,15 @@ object DriveSyncManager {
         LyricsOverlayPrefs.KEY_STROKE, LyricsOverlayPrefs.KEY_LOCKED,
         "split_multi_artists", "sort_type", "is_ascending",
         "album_sort_type", "album_sort_asc", "artist_sort_type", "artist_sort_asc",
-        "playlist_sort_type", "playlist_sort_asc", "app_language", "sleep_finish_song"
+        "playlist_sort_type", "playlist_sort_asc",
+        "folder_sort_type", "folder_sort_asc",
+        "album_detail_sort_type", "album_detail_sort_asc",
+        "artist_detail_sort_type", "artist_detail_sort_asc",
+        "folder_detail_sort_type", "folder_detail_sort_asc",
+        "playlist_detail_sort_type", "playlist_detail_sort_asc",
+        "playback_speed", "share_qr_enabled", "share_qr_platform",
+        "show_home_pc_sync_button", "auralis_receive_enabled", "skip_delete_lyrics_confirm",
+        "app_language", "sleep_finish_song"
     )
     private var prefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var blacklistPrefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
@@ -875,8 +993,9 @@ class DriveBackupWorker(
     context: Context,
     params: WorkerParameters
 ) : CoroutineWorker(context, params) {
+    @androidx.media3.common.util.UnstableApi
     override suspend fun doWork(): Result {
-        val error = DriveSyncManager.backup(applicationContext)
+        val error = DriveSyncManager.autoSync(applicationContext)
         return if (error == null) {
             Result.success()
         } else {

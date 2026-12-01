@@ -14,6 +14,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -29,7 +32,17 @@ import androidx.compose.runtime.*
 import com.auralis.app.ui.theme.AuralisTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -248,6 +261,13 @@ fun EqDialog(onDismiss: () -> Unit) {
     val bandLevels = remember { mutableStateListOf<Int>().apply { repeat(numBands) { i -> add(eq.getBandLevel(i.toShort()).toInt()) } } }
     val numPresets = eq.numberOfPresets.toInt()
     val presetNames = remember { (0 until numPresets).map { eq.getPresetName(it.toShort()) } }
+    val eqPrefs = remember { context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE) }
+    fun persistEqState(enabled: Boolean = true) {
+        eqPrefs.edit()
+            .putBoolean("eq_enabled", enabled)
+            .putString("eq_bands", bandLevels.joinToString(","))
+            .apply()
+    }
 
     var showSaveNameDialog by remember { mutableStateOf(false) }
     var saveNameText by remember { mutableStateOf("") }
@@ -286,6 +306,8 @@ fun EqDialog(onDismiss: () -> Unit) {
                                             bandLevels[idx] = level.toInt()
                                         }
                                     }
+                                    eq.enabled = true
+                                    persistEqState(true)
                                 },
                                 label = { Text(preset.name, fontSize = 11.sp) },
                                 trailingIcon = {
@@ -306,19 +328,107 @@ fun EqDialog(onDismiss: () -> Unit) {
                 if (presetNames.isNotEmpty()) {
                     Text(stringResource(R.string.system_presets_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                val fadePx = 22.dp.toPx()
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colorStops = arrayOf(
+                                            0f to Color.Transparent,
+                                            (fadePx / size.width.coerceAtLeast(1f)).coerceIn(0f, 0.25f) to Color.Black,
+                                            (1f - fadePx / size.width.coerceAtLeast(1f)).coerceIn(0.75f, 1f) to Color.Black,
+                                            1f to Color.Transparent
+                                        )
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         itemsIndexed(presetNames) { idx, name ->
                             FilterChip(
                                 selected = false,
                                 onClick = {
                                     eq.usePreset(idx.toShort())
                                     repeat(numBands) { i -> bandLevels[i] = eq.getBandLevel(i.toShort()).toInt() }
+                                    eq.enabled = true
+                                    persistEqState(true)
                                 },
-                                label = { Text(name, fontSize = 11.sp) }
+                                label = { Text(name, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                // 频响曲线实时预览（磨砂底卡 + 0dB 基准线 + 平滑三次贝塞尔曲线）
+                if (bandLevels.isNotEmpty() && maxLevel > minLevel) {
+                    val curvePrimary = MaterialTheme.colorScheme.primary
+                    val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(78.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val midY = size.height / 2f
+                            drawLine(
+                                color = baselineColor,
+                                start = Offset(0f, midY),
+                                end = Offset(size.width, midY),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                            val count = bandLevels.size
+                            val points = bandLevels.mapIndexed { idx, lvl ->
+                                val x = if (count <= 1) size.width / 2f else idx.toFloat() / (count - 1) * size.width
+                                val norm = ((lvl - minLevel) / (maxLevel - minLevel)).coerceIn(0f, 1f)
+                                val y = size.height * (1f - norm)
+                                Offset(x, y)
+                            }
+                            if (points.size >= 2) {
+                                val linePath = Path().apply {
+                                    moveTo(points.first().x, points.first().y)
+                                    for (i in 0 until points.lastIndex) {
+                                        val p0 = points[i]
+                                        val p1 = points[i + 1]
+                                        val cx = (p0.x + p1.x) / 2f
+                                        cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                                    }
+                                }
+                                val fillPath = Path().apply {
+                                    addPath(linePath)
+                                    lineTo(points.last().x, size.height)
+                                    lineTo(points.first().x, size.height)
+                                    close()
+                                }
+                                drawPath(
+                                    path = fillPath,
+                                    brush = Brush.verticalGradient(
+                                        listOf(curvePrimary.copy(alpha = 0.28f), Color.Transparent)
+                                    )
+                                )
+                                drawPath(
+                                    path = linePath,
+                                    color = curvePrimary,
+                                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                            points.forEach { pt ->
+                                drawCircle(color = curvePrimary.copy(alpha = 0.28f), radius = 6.dp.toPx(), center = pt)
+                                drawCircle(color = curvePrimary, radius = 3.2.dp.toPx(), center = pt)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
 
                 repeat(numBands) { bandIdx ->
@@ -333,7 +443,9 @@ fun EqDialog(onDismiss: () -> Unit) {
                                 val level = newVal.roundToInt().toShort()
                                 bandLevels[bandIdx] = level.toInt()
                                 eq.setBandLevel(bandIdx.toShort(), level)
+                                eq.enabled = true
                             },
+                            onValueChangeFinished = { persistEqState(true) },
                             valueRange = minLevel..maxLevel,
                             modifier = Modifier.weight(1f)
                         )
@@ -350,8 +462,8 @@ fun EqDialog(onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_done)) } },
-        dismissButton = { TextButton(onClick = { repeat(numBands) { i -> eq.setBandLevel(i.toShort(), 0); bandLevels[i] = 0 } }) { Text(stringResource(R.string.action_reset)) } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_done), maxLines = 1, softWrap = false) } },
+        dismissButton = { TextButton(onClick = { repeat(numBands) { i -> eq.setBandLevel(i.toShort(), 0); bandLevels[i] = 0 }; eq.enabled = false; persistEqState(false) }) { Text(stringResource(R.string.action_reset), maxLines = 1, softWrap = false) } }
     )
 
     if (showSaveNameDialog) {
