@@ -35,6 +35,15 @@ object ParametricEqEngine {
 
     private var dp: DynamicsProcessing? = null
     private var attachedSessionId: Int = 0
+    @Volatile var replayGainOffsetDb: Float = 0f
+        private set
+
+    fun setReplayGainOffsetDb(context: Context, gainDb: Float) {
+        replayGainOffsetDb = gainDb.coerceIn(-15f, 6f)
+        applyFromPrefs(context)
+    }
+
+    fun isAttached(): Boolean = dp != null
 
     fun readBandGains(context: Context): MutableList<Float> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -107,13 +116,15 @@ object ParametricEqEngine {
     fun applyLiveIfAttached(enabled: Boolean, gainsDb: List<Float>, preampDb: Float) {
         val instance = dp ?: return
         try {
-            instance.enabled = enabled
-            if (!enabled) return
-            instance.setInputGainAllChannelsTo(preampDb.coerceIn(-12f, 6f))
-            val eq = DynamicsProcessing.Eq(true, true, BAND_FREQS_HZ.size)
+            val needActive = enabled || kotlin.math.abs(replayGainOffsetDb) > 0.05f
+            instance.enabled = needActive
+            if (!needActive) return
+            val totalGainDb = (preampDb + replayGainOffsetDb).coerceIn(-15f, 6f)
+            instance.setInputGainAllChannelsTo(totalGainDb)
+            val eq = DynamicsProcessing.Eq(enabled, enabled, BAND_FREQS_HZ.size)
             for (i in BAND_FREQS_HZ.indices) {
-                val gain = (gainsDb.getOrNull(i) ?: 0f).coerceIn(-15f, 15f)
-                val band = DynamicsProcessing.EqBand(true, BAND_CUTOFFS_HZ[i], gain)
+                val gain = if (enabled) (gainsDb.getOrNull(i) ?: 0f).coerceIn(-15f, 15f) else 0f
+                val band = DynamicsProcessing.EqBand(enabled, BAND_CUTOFFS_HZ[i], gain)
                 eq.setBand(i, band)
             }
             instance.setPreEqAllChannelsTo(eq)

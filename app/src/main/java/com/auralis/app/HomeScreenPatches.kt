@@ -5,7 +5,7 @@ import androidx.compose.ui.res.stringResource
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -38,6 +40,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.input.ImeAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -60,7 +69,7 @@ fun SortDropdownButton(
     val primary = MaterialTheme.colorScheme.primary
     var expandedSort by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
-        IconButton(onClick = { expandedSort = true }) {
+        TipIconButton(description = stringResource(R.string.action_sort), onClick = { expandedSort = true }) {
             Icon(
                 Icons.Filled.Sort,
                 stringResource(R.string.action_sort),
@@ -114,6 +123,7 @@ fun SortDropdownButton(
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeHeader(
@@ -132,113 +142,308 @@ fun HomeHeader(
         "Size" to stringResource(R.string.sort_by_size)
     ),
     showSortButton: Boolean = true,
-    showSyncButton: Boolean = false
+    showSyncButton: Boolean = false,
+    activeQualityFilter: String = "",
+    onQualityFilterChange: ((String) -> Unit)? = null,
+    availableQualityLevels: List<AudioLevel> = AudioLevel.entries.reversed(),
+    onSearchFieldBounds: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
+    compactSidebarLayout: Boolean = false,
+    onDeviceClick: () -> Unit = onSettingsClick
 ) {
+    val context = LocalContext.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val primary = MaterialTheme.colorScheme.primary
+    var searchFocused by remember { mutableStateOf(false) }
+    var recentSearches by remember { mutableStateOf(RecentSearchStore.load(context)) }
+    val audioRoute by PlaybackService.audioRouteState.collectAsState()
+    val availableOutputs by PlaybackService.availableOutputsState.collectAsState()
+    val bitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        // ── 标题行 ──────────────────────────────────────────────────────────
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(tween(260, easing = FastOutSlowInEasing))
+            .then(
+                if (onSearchFieldBounds != null) {
+                    Modifier.onGloballyPositioned { coords ->
+                        onSearchFieldBounds(coords.boundsInRoot())
+                    }
+                } else Modifier
+            )
+    ) {
+        AnimatedVisibility(
+            visible = !compactSidebarLayout,
+            enter = fadeIn(tween(220)) + expandVertically(tween(260, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(150)) + shrinkVertically(tween(200, easing = FastOutSlowInEasing))
+        ) {
+            // ── 手机 / 竖屏标题行 ──────────────────────────────────────────────────
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "AURALIS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = primary,
+                            letterSpacing = 4.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (audioRoute.routeType != AudioRouteType.SPEAKER || bitPerfectActive || availableOutputs.any { it.routeType != AudioRouteType.SPEAKER }) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (bitPerfectActive) Color(0xFF00C853).copy(alpha = 0.16f)
+                                else primary.copy(alpha = 0.12f),
+                                modifier = Modifier.clickable { onDeviceClick() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (bitPerfectActive) Color(0xFF00E676) else primary)
+                                    )
+                                    Text(
+                                        text = audioRoute.shortLabel(context),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (bitPerfectActive) Color(0xFF00C853) else primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            "$totalSongs",
+                            style = MaterialTheme.typography.displayMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            pluralStringResource(R.plurals.tracks_unit_plural, totalSongs),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 5.dp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                if (showSortButton) {
+                    SortDropdownButton(
+                        sortType = sortType,
+                        isAscending = isAscending,
+                        sortOptions = sortOptions,
+                        onSortChange = onSortChange
+                    )
+                }
+
+                TipIconButton(description = stringResource(R.string.action_settings), onClick = onSettingsClick) {
+                    Icon(
+                        Icons.Filled.Settings, stringResource(R.string.action_settings),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (showSyncButton) {
+                    FilledTonalButton(
+                        onClick = onSyncClick,
+                        modifier = Modifier.height(40.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Icon(Icons.Filled.Sync, stringResource(R.string.action_sync), modifier = Modifier.size(18.dp))
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+        }
+
+        // ── 搜索栏（平板侧栏模式把排序/设置/同步并入同一行，极度利落）─────────────────
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(
+                    start = 16.dp,
+                    end = if (compactSidebarLayout) 12.dp else 16.dp,
+                    top = if (compactSidebarLayout) 10.dp else 8.dp,
+                    bottom = 6.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "AURALIS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = primary,
-                    letterSpacing = 4.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.Bottom) {
+            TextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = {
                     Text(
-                        "$totalSongs",
-                        style = MaterialTheme.typography.displayMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        pluralStringResource(R.plurals.tracks_unit_plural, totalSongs),
+                        stringResource(R.string.search_song_format_placeholder),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 5.dp),
-                        maxLines = 1,
-                        softWrap = false
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                     )
-                }
-            }
-
-            if (showSortButton) {
-                SortDropdownButton(
-                    sortType = sortType,
-                    isAscending = isAscending,
-                    sortOptions = sortOptions,
-                    onSortChange = onSortChange
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Filled.Search, stringResource(R.string.action_search),
+                        modifier = Modifier.size(20.dp),
+                        tint = primary.copy(alpha = 0.85f)
+                    )
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        TipIconButton(description = stringResource(R.string.action_clear), onClick = {
+                            onSearchChange("")
+                            focusManager.clearFocus()
+                        }) {
+                            Icon(Icons.Filled.Close, stringResource(R.string.action_clear), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else null,
+                modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { searchFocused = it.isFocused }
+                    .shadow(8.dp, RoundedCornerShape(18.dp), spotColor = primary.copy(alpha = 0.12f)),
+                shape = RoundedCornerShape(18.dp),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        if (searchQuery.trim().length >= 2) {
+                            recentSearches = RecentSearchStore.add(context, searchQuery)
+                        }
+                        focusManager.clearFocus()
+                    },
+                    onDone = { focusManager.clearFocus() }
+                ),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent
                 )
-            }
-
-            IconButton(onClick = onSettingsClick) {
-                Icon(
-                    Icons.Filled.Settings, stringResource(R.string.action_settings),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (showSyncButton) {
-                FilledTonalButton(
-                    onClick = onSyncClick,
-                    modifier = Modifier.height(40.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp)
-                ) {
-                    Icon(Icons.Filled.Sync, stringResource(R.string.action_sync), modifier = Modifier.size(18.dp))
-                }
-            }
-            Spacer(Modifier.width(4.dp))
-        }
-
-        // ── 搜索栏（玻璃质感）────────────────────────────────────────────────
-        TextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
-            placeholder = {
-                Text(
-                    stringResource(R.string.search_song_format_placeholder),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    Icons.Filled.Search, stringResource(R.string.action_search),
-                    modifier = Modifier.size(20.dp),
-                    tint = primary.copy(alpha = 0.85f)
-                )
-            },
-            trailingIcon = if (searchQuery.isNotEmpty()) {
-                {
-                    IconButton(onClick = { onSearchChange("") }) {
-                        Icon(Icons.Filled.Close, stringResource(R.string.action_clear), modifier = Modifier.size(18.dp))
+            )
+            AnimatedVisibility(
+                visible = compactSidebarLayout,
+                enter = fadeIn(tween(220)) + expandHorizontally(tween(240, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(150)) + shrinkHorizontally(tween(180, easing = FastOutSlowInEasing))
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (showSortButton) {
+                        SortDropdownButton(
+                            sortType = sortType,
+                            isAscending = isAscending,
+                            sortOptions = sortOptions,
+                            onSortChange = onSortChange
+                        )
+                    }
+                    TipIconButton(description = stringResource(R.string.action_settings), onClick = onSettingsClick) {
+                        Icon(
+                            Icons.Filled.Settings, stringResource(R.string.action_settings),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (showSyncButton) {
+                        TipIconButton(description = stringResource(R.string.action_sync), onClick = onSyncClick) {
+                            Icon(Icons.Filled.Sync, stringResource(R.string.action_sync), tint = primary)
+                        }
                     }
                 }
-            } else null,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .shadow(8.dp, RoundedCornerShape(18.dp), spotColor = primary.copy(alpha = 0.12f)),
-            shape = RoundedCornerShape(18.dp),
-            singleLine = true,
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                disabledIndicatorColor = Color.Transparent
-            )
-        )
+            }
+        }
+
+        if (searchFocused && searchQuery.isEmpty() && recentSearches.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalFadeEdges(0.06f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.recent_searches_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                recentSearches.forEach { term ->
+                    InputChip(
+                        selected = false,
+                        onClick = {
+                            onSearchChange(term)
+                            recentSearches = RecentSearchStore.add(context, term)
+                            focusManager.clearFocus()
+                        },
+                        label = { Text(term, fontSize = 11.sp, maxLines = 1) },
+                        leadingIcon = { Icon(Icons.Filled.History, null, modifier = Modifier.size(14.dp)) },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Filled.Close,
+                                null,
+                                modifier = Modifier.size(13.dp).clickable {
+                                    recentSearches = RecentSearchStore.remove(context, term)
+                                }
+                            )
+                        }
+                    )
+                }
+                TextButton(
+                    onClick = { recentSearches = RecentSearchStore.clear(context) },
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text(stringResource(R.string.action_clear_history), fontSize = 11.sp)
+                }
+            }
+        }
+
+        if (onQualityFilterChange != null && (searchFocused || searchQuery.isNotEmpty() || activeQualityFilter.isNotEmpty())) {
+            val orderedLevels = if (availableQualityLevels.isNotEmpty()) availableQualityLevels else AudioLevel.entries.reversed()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalFadeEdges(0.06f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val allSelected = activeQualityFilter.isEmpty()
+                FilterChip(
+                    selected = allSelected,
+                    onClick = { onQualityFilterChange("") },
+                    label = { Text(stringResource(R.string.filter_all), fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                )
+                orderedLevels.forEach { level ->
+                    val key = level.name
+                    val selected = activeQualityFilter.equals(key, ignoreCase = true)
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onQualityFilterChange(if (selected) "" else key) },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(level.color.ensureReadableOnDark(minLightness = 0.65f))
+                            )
+                        },
+                        label = { Text(level.label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -254,39 +459,35 @@ fun SongCoverThumb(
     iconSize: Dp = 20.dp
 ) {
     val context = LocalContext.current
-    val cachedInfo = AudioCache.getFromMemory(song.data)
+    val coverVer = AudioCache.coverVersions[song.data] ?: 0
+    val cachedInfo = remember(song.data, coverVer) { AudioCache.getFromMemory(song.data) }
     var bitmap by remember(song.data) { mutableStateOf(cachedInfo?.bitmap) }
 
-    val globalCover by PlayerStateHolder.coverBitmap.collectAsState()
-    val playingPath by PlayerStateHolder.currentPathState.collectAsState()
-
-    LaunchedEffect(globalCover, playingPath, isCurrentSong, song.data) {
-        if (isCurrentSong && playingPath == song.data && globalCover != null) {
-            bitmap = globalCover
-        } else if (!isCurrentSong || playingPath != song.data) {
-            AudioCache.getFromMemory(song.data)?.bitmap?.let { bitmap = it }
-        }
-    }
-
-    // 联网封面在后台抓到之后通知这里刷新（不再让列表等网络）
-    LaunchedEffect(song.data) {
-        AudioCache.coverUpdates.collect { p ->
-            if (p == song.data && !(isCurrentSong && playingPath == song.data)) {
-                AudioCache.getFromMemory(p)?.bitmap?.let { bitmap = it }
+    // 仅当前正在播放的那一行才观察全局高清封面流，其余上千行零 Flow 订阅开销
+    if (isCurrentSong) {
+        val globalCover by PlayerStateHolder.coverBitmap.collectAsState()
+        val playingPath by PlayerStateHolder.currentPathState.collectAsState()
+        LaunchedEffect(globalCover, playingPath, song.data) {
+            if (playingPath == song.data && globalCover != null) {
+                bitmap = globalCover
             }
         }
     }
 
-    LaunchedEffect(song.data) {
-        if (bitmap != null) return@LaunchedEffect
-        val disk = AudioCache.loadFromDisk(context, song)
-        if (disk?.bitmap != null) {
-            if (!(isCurrentSong && playingPath == song.data)) bitmap = disk.bitmap
+    LaunchedEffect(song.data, coverVer) {
+        val latest = AudioCache.getFromMemory(song.data)?.bitmap
+        if (latest != null) {
+            bitmap = latest
             return@LaunchedEffect
         }
-        delay(200)
+        val disk = AudioCache.loadFromDisk(context, song)
+        if (disk?.bitmap != null) {
+            bitmap = disk.bitmap
+            return@LaunchedEffect
+        }
+        delay(120)
         val fresh = AudioCache.extractAndSave(context, song)
-        if (!(isCurrentSong && playingPath == song.data)) bitmap = fresh.bitmap
+        if (fresh.bitmap != null) bitmap = fresh.bitmap
     }
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -331,12 +532,17 @@ fun SongItemUI(
     onAddToPlaylist: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onDelete: () -> Unit,
-    onShareToNearby: (() -> Unit)? = null
+    onShareToNearby: (() -> Unit)? = null,
+    onRequestImportLrc: ((Song) -> Unit)? = null,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: (() -> Unit)? = null,
+    onStartMultiSelect: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
-    val cachedInfo = AudioCache.getFromMemory(song.data)
+    val coverVer = AudioCache.coverVersions[song.data] ?: 0
+    val cachedInfo = remember(song.data, coverVer) { AudioCache.getFromMemory(song.data) }
     // 音质标瞬间出现：先用歌曲记录里的位深 / 采样率 / 估算码率，后台读到精确值后再更新
     var spec by remember(song.data) { mutableStateOf(cachedInfo?.spec ?: AudioCache.quickSpec(song)) }
 
@@ -346,36 +552,18 @@ fun SongItemUI(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val closeAllMenus = { showButtonMenu = false; showTouchMenu = false }
 
-    val lrcPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch(Dispatchers.IO) {
-                try {
-                    val ins = context.contentResolver.openInputStream(uri)
-                    val out = FileOutputStream(
-                        File(File(song.data).parent,
-                            "${File(song.data).nameWithoutExtension}.lrc")
-                    )
-                    ins?.copyTo(out); ins?.close(); out.close()
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, context.getString(R.string.lyrics_import_success), Toast.LENGTH_SHORT).show()
-                    }
-                } catch (_: Exception) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, context.getString(R.string.import_failed), Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-    }
-
     LaunchedEffect(song.data) {
         val mem = AudioCache.getFromMemory(song.data)
-        if (mem?.spec != null) { spec = mem.spec; return@LaunchedEffect }
+        if (mem?.spec != null) {
+            spec = mem.spec
+            if (mem.bitmap != null) return@LaunchedEffect
+        }
         val disk = AudioCache.loadFromDisk(context, song)
-        if (disk?.spec != null) { spec = disk.spec; return@LaunchedEffect }
-        delay(250)
+        if (disk?.spec != null) {
+            spec = disk.spec
+            if (disk.bitmap != null) return@LaunchedEffect
+        }
+        delay(120)
         AudioCache.extractAndSave(context, song).spec?.let { spec = it }
     }
 
@@ -384,6 +572,14 @@ fun SongItemUI(
 
     // 菜单项（三点按钮和长按都用这个）
     val menuItems = @Composable {
+        if (onStartMultiSelect != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_multi_select)) },
+                leadingIcon = { Icon(Icons.Filled.Checklist, null) },
+                onClick = { closeAllMenus(); onStartMultiSelect() }
+            )
+            HorizontalDivider()
+        }
         DropdownMenuItem(
             text = { Text(stringResource(R.string.action_play_next)) },
             leadingIcon = { Icon(Icons.Filled.PlaylistPlay, null) },
@@ -401,11 +597,13 @@ fun SongItemUI(
                 onClick = { closeAllMenus(); onRemoveFromPlaylist() }
             )
         }
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.action_import_lrc_lyrics)) },
-            leadingIcon = { Icon(Icons.Filled.Subtitles, null) },
-            onClick = { closeAllMenus(); lrcPickerLauncher.launch("*/*") }
-        )
+        if (onRequestImportLrc != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_import_lrc_lyrics)) },
+                leadingIcon = { Icon(Icons.Filled.Subtitles, null) },
+                onClick = { closeAllMenus(); onRequestImportLrc(song) }
+            )
+        }
         if (onShareToNearby != null) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.share_to_nearby_device)) },
@@ -426,11 +624,12 @@ fun SongItemUI(
 
     val cardShape = RoundedCornerShape(16.dp)
     val cardBg by animateColorAsState(
-        targetValue = if (isCurrentSong)
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-        else
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        animationSpec = tween(350),
+        targetValue = when {
+            selectionMode && isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            isCurrentSong -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        },
+        animationSpec = tween(260),
         label = "cardBg"
     )
     val haptics = rememberAuralisHaptics()
@@ -479,34 +678,50 @@ fun SongItemUI(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .pointerInput(Unit) {
+                .pointerInput(selectionMode, onToggleSelect) {
                     detectTapGestures(
                         onPress = {
                             isPressed = true
                             tryAwaitRelease()
                             isPressed = false
                         },
-                        onTap = { _ -> haptics.tap(); onClick() },
+                        onTap = { _ ->
+                            haptics.tap()
+                            if (selectionMode && onToggleSelect != null) onToggleSelect() else onClick()
+                        },
                         onLongPress = { offset: Offset ->
                             isPressed = false
                             haptics.longPress()
-                            touchOffset = offset
-                            showTouchMenu = true
+                            if (selectionMode && onToggleSelect != null) {
+                                onToggleSelect()
+                            } else {
+                                touchOffset = offset
+                                showTouchMenu = true
+                            }
                         }
                     )
                 }
                 .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 序号
-            Text(
-                "${index + 1}",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isCurrentSong) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.width(28.dp),
-                textAlign = TextAlign.Center
-            )
+            if (selectionMode) {
+                Icon(
+                    imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.width(28.dp).size(20.dp)
+                )
+            } else {
+                // 序号
+                Text(
+                    "${index + 1}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isCurrentSong) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.width(28.dp),
+                    textAlign = TextAlign.Center
+                )
+            }
 
             SongCoverThumb(
                 song = song,

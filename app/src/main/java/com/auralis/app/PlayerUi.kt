@@ -43,6 +43,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -174,6 +175,7 @@ fun QualityDetailRow(label: String, value: String) {
 fun SidePanelCard(
     title: String,
     modifier: Modifier = Modifier,
+    headerAction: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val glass = rememberGlassSurfaceStyle()
@@ -189,12 +191,21 @@ fun SidePanelCard(
                 .background(Brush.verticalGradient(listOf(glass.highlight, Color.Transparent), endY = 180f))
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (headerAction != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, content = headerAction)
+                }
+            }
             Spacer(Modifier.height(8.dp))
             content()
         }
@@ -276,6 +287,7 @@ fun InlineOverlayCard(
                     .widthIn(max = 520.dp)
                     .heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp)
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(12.dp)
                     .clickable(
                         indication = null,
@@ -1072,6 +1084,7 @@ fun LyricLineItem(
     positionProvider: (() -> Long)? = null,
     showTime: Boolean = true,
     allowBlur: Boolean = true,
+    blurDistance: Int = 1,
     onSeek: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
@@ -1080,18 +1093,25 @@ fun LyricLineItem(
         spring(dampingRatio = 0.72f, stiffness = 360f),
         label = "lyricScale"
     )
+    val clampedDist = blurDistance.coerceAtLeast(0)
     val alpha by animateFloatAsState(
         when {
             isCurrent -> 1f
             isPausedForInteraction -> 0.78f
-            !allowBlur -> 0.56f
-            else -> 0.34f
+            !allowBlur -> (0.64f - clampedDist.coerceAtMost(4) * 0.055f).coerceAtLeast(0.36f)
+            clampedDist == 0 -> 0.72f
+            else -> (0.52f - (clampedDist - 1).coerceAtMost(4) * 0.07f).coerceAtLeast(0.22f)
         },
         tween(240),
         label = "lyricAlpha"
     )
+    val targetBlurDp = if (isCurrent || isPausedForInteraction || !allowBlur || clampedDist <= 0) {
+        0.dp
+    } else {
+        (0.85f + (clampedDist - 1).coerceAtMost(4) * 0.90f).dp
+    }
     val inactiveBlur by animateDpAsState(
-        targetValue = if (!isCurrent && !isPausedForInteraction && allowBlur) 1.2.dp else 0.dp,
+        targetValue = targetBlurDp,
         animationSpec = tween(260),
         label = "lyricBlur"
     )
@@ -1141,7 +1161,10 @@ fun LyricLineItem(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .padding(horizontal = 16.dp, vertical = 9.dp)
-                    .then(if (inactiveBlur > 0.1.dp) Modifier.blur(inactiveBlur) else Modifier)
+                    .then(
+                        if (inactiveBlur > 0.1.dp) Modifier.blur(inactiveBlur, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                        else Modifier
+                    )
             ) {
             if (isCurrent && words != null && positionProvider != null) {
                 // 逐字歌词：当前行按演唱进度逐字点亮（已唱完的字最亮，正在唱的字渐亮，没唱到的字偏暗）
@@ -1532,6 +1555,7 @@ fun CollapsibleToolsHost(
 
 
 /** 播放器标题区 */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerTitleSection(
@@ -1645,8 +1669,10 @@ fun PlaylistQueueHeader(
     songCount: Int,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    onLocateCurrent: (() -> Unit)? = null
+    onLocateCurrent: (() -> Unit)? = null,
+    onSaveAsPlaylist: (() -> Unit)? = null
 ) {
+    val cc = controlColors()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1654,20 +1680,30 @@ fun PlaylistQueueHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.playback_queue_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(
+                stringResource(R.string.playback_queue_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
             Text(
                 stringResource(R.string.song_count_suffix, songCount),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = cc.content.copy(alpha = 0.72f)
             )
         }
-        if (onLocateCurrent != null) {
-            IconButton(onClick = onLocateCurrent) {
-                Icon(Icons.Filled.MyLocation, stringResource(R.string.action_locate_current), tint = MaterialTheme.colorScheme.primary)
+        if (onSaveAsPlaylist != null && songCount > 0) {
+            TipIconButton(description = stringResource(R.string.queue_save_as_playlist), onClick = onSaveAsPlaylist) {
+                Icon(Icons.Filled.PlaylistAdd, stringResource(R.string.queue_save_as_playlist), tint = cc.content)
             }
         }
-        IconButton(onClick = onDismiss) {
-            Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.action_close))
+        if (onLocateCurrent != null) {
+            TipIconButton(description = stringResource(R.string.action_locate_current), onClick = onLocateCurrent) {
+                Icon(Icons.Filled.MyLocation, stringResource(R.string.action_locate_current), tint = Color.White)
+            }
+        }
+        TipIconButton(description = stringResource(R.string.action_close), onClick = onDismiss) {
+            Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.action_close), tint = cc.content)
         }
     }
 }
@@ -1682,24 +1718,26 @@ fun PlaylistQueueRow(
     isPlaying: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val primary = MaterialTheme.colorScheme.primary
+    val cc = controlColors()
+    val highlightColor = Color.White
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        color = if (isPlaying) primary.copy(alpha = 0.1f) else Color.Transparent
+        color = if (isPlaying) Color.Black.copy(alpha = 0.24f) else Color.Transparent,
+        border = if (isPlaying) androidx.compose.foundation.BorderStroke(1.dp, highlightColor.copy(alpha = 0.34f)) else null
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isPlaying) {
-                AnimatedEqIcon(isPlaying = true, tint = primary, modifier = Modifier.width(24.dp))
+                AnimatedEqIcon(isPlaying = true, tint = highlightColor, modifier = Modifier.width(24.dp))
             } else {
                 Text(
                     "$index",
                     modifier = Modifier.width(24.dp),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = cc.content.copy(alpha = 0.76f),
                     textAlign = TextAlign.Center
                 )
             }
@@ -1709,17 +1747,19 @@ fun PlaylistQueueRow(
                     title,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isPlaying) primary else MaterialTheme.colorScheme.onSurface,
+                    color = if (isPlaying) highlightColor else cc.content,
                     maxLines = 1,
-                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1500, velocity = 28.dp)
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = if (isPlaying) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1500, velocity = 28.dp) else Modifier
                 )
                 if (!artist.isNullOrBlank()) {
                     Text(
                         artist,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = cc.content.copy(alpha = 0.74f),
                         maxLines = 1,
-                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1800, velocity = 24.dp)
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = if (isPlaying) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1800, velocity = 24.dp) else Modifier
                     )
                 }
             }
@@ -1741,3 +1781,410 @@ fun Modifier.verticalFadeEdges(fraction: Float = 0.14f): Modifier = this
             blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
         )
     }
+
+/** 左右边缘渐隐：胶囊横滚栏边缘自然过渡。 */
+fun Modifier.horizontalFadeEdges(fraction: Float = 0.08f): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(
+            brush = Brush.horizontalGradient(
+                0f to Color.Transparent, fraction to Color.Black,
+                1f - fraction to Color.Black, 1f to Color.Transparent
+            ),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+        )
+    }
+
+/** 顶栏可自动收起的输出设备胶囊：切换/接入设备时展开 3.5 秒提示，随后平滑收起成小图标，点击打开音频输出设备切换面板。 */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CollapsibleOutputDevicePill(
+    onOpenDeviceSheet: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val audioRoute by PlaybackService.audioRouteState.collectAsState()
+    val availableOutputs by PlaybackService.availableOutputsState.collectAsState()
+    val bpStatus by PlaybackService.bitPerfectStatus.collectAsState()
+    val showRoute = audioRoute.routeType != AudioRouteType.SPEAKER ||
+        bpStatus.active ||
+        availableOutputs.any { it.routeType != AudioRouteType.SPEAKER }
+    if (!showRoute) return
+
+    var expanded by remember { mutableStateOf(false) }
+    var reExpandTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(audioRoute.deviceKey, bpStatus.active, reExpandTick) {
+        expanded = true
+        kotlinx.coroutines.delay(3500)
+        expanded = false
+    }
+
+    val cc = controlColors()
+    val dotColor = if (bpStatus.active) Color(0xFF00E676) else Color(0xFF81C784)
+    val routeIcon = when (audioRoute.routeType) {
+        AudioRouteType.USB_DAC -> Icons.Filled.Usb
+        AudioRouteType.BLUETOOTH -> Icons.Filled.BluetoothAudio
+        AudioRouteType.WIRED -> Icons.Filled.Headphones
+        AudioRouteType.SPEAKER -> Icons.Filled.Speaker
+    }
+    val labelText = audioRoute.shortLabel(context)
+
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(labelText) } },
+        state = rememberTooltipState()
+    ) {
+        Surface(
+            onClick = {
+                reExpandTick++
+                onOpenDeviceSheet()
+            },
+            shape = CircleShape,
+            color = cc.container,
+            border = androidx.compose.foundation.BorderStroke(1.dp, cc.border),
+            modifier = modifier.height(34.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 420f))
+                    .padding(horizontal = if (expanded) 10.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Spacer(Modifier.width(5.dp))
+                Icon(
+                    imageVector = routeIcon,
+                    contentDescription = labelText,
+                    tint = cc.content,
+                    modifier = Modifier.size(16.dp)
+                )
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = fadeIn(tween(200)) + expandHorizontally(expandFrom = Alignment.Start),
+                    exit = fadeOut(tween(150)) + shrinkHorizontally(shrinkTowards = Alignment.Start)
+                ) {
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cc.content,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(start = 6.dp)
+                            .widthIn(max = 180.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 专属音频输出设备与路由切换面板（主界面与全屏播放器共用）。 */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+fun OutputDeviceSheetContent(
+    onDismiss: () -> Unit,
+    onOpenEq: (() -> Unit)? = null,
+    onOpenAudioSettings: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val audioRoute by PlaybackService.audioRouteState.collectAsState()
+    val availableOutputs by PlaybackService.availableOutputsState.collectAsState()
+    val preferredDeviceId by PlaybackService.preferredOutputDeviceId.collectAsState()
+    val bpStatus by PlaybackService.bitPerfectStatus.collectAsState()
+    val boundProfiles = remember(availableOutputs, audioRoute.deviceKey) {
+        DeviceEqProfileStore.getAllProfiles(context)
+    }
+
+    val activeIcon = when (audioRoute.routeType) {
+        AudioRouteType.USB_DAC -> Icons.Filled.Usb
+        AudioRouteType.BLUETOOTH -> Icons.Filled.BluetoothAudio
+        AudioRouteType.WIRED -> Icons.Filled.Headphones
+        AudioRouteType.SPEAKER -> Icons.Filled.Speaker
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                modifier = Modifier.size(42.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = activeIcon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.output_device_label),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = audioRoute.shortLabel(context),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (bpStatus.active) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF00C853).copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = "Bit-Perfect",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF00E676),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = stringResource(R.string.output_sheet_subtitle),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(12.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 270.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val isAutoSelected = preferredDeviceId == null
+            Surface(
+                onClick = {
+                    PlaybackService.instance?.selectOutputDevice(null)
+                    Toast.makeText(context, context.getString(R.string.output_route_auto_toast), Toast.LENGTH_SHORT).show()
+                },
+                shape = RoundedCornerShape(14.dp),
+                color = if (isAutoSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.dp,
+                    color = if (isAutoSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (isAutoSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.output_route_auto),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.output_route_auto_desc),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isAutoSelected) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            availableOutputs.forEach { endpoint ->
+                val isSelected = preferredDeviceId == endpoint.id ||
+                    (preferredDeviceId == null && audioRoute.deviceKey == endpoint.deviceKey)
+                val icon = when (endpoint.routeType) {
+                    AudioRouteType.USB_DAC -> Icons.Filled.Usb
+                    AudioRouteType.BLUETOOTH -> Icons.Filled.BluetoothAudio
+                    AudioRouteType.WIRED -> Icons.Filled.Headphones
+                    AudioRouteType.SPEAKER -> Icons.Filled.Speaker
+                }
+                val hasBoundEq = boundProfiles.containsKey(endpoint.deviceKey)
+                val capsParts = listOfNotNull(
+                    endpoint.ratesSummary.takeIf { it.isNotBlank() },
+                    endpoint.bitsSummary.takeIf { it.isNotBlank() },
+                    if (hasBoundEq) stringResource(R.string.output_route_eq_bound) else null
+                )
+                Surface(
+                    onClick = {
+                        PlaybackService.instance?.selectOutputDevice(endpoint.id)
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.output_route_switched_toast, endpoint.displayName),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
+                    border = androidx.compose.foundation.BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = endpoint.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (capsParts.isNotEmpty()) {
+                                Text(
+                                    text = capsParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            onClick = {
+                PlaybackService.openSystemOutputSwitcher(context)
+            },
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SpeakerGroup,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.output_route_system_switcher),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.output_route_system_switcher_desc),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Filled.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        if (onOpenEq != null || onOpenAudioSettings != null) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (onOpenEq != null) {
+                    OutlinedButton(
+                        onClick = { onDismiss(); onOpenEq() },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Filled.Equalizer, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.output_route_open_eq),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (onOpenAudioSettings != null) {
+                    OutlinedButton(
+                        onClick = { onDismiss(); onOpenAudioSettings() },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.output_route_open_settings),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

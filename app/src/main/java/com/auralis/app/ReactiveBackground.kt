@@ -381,39 +381,63 @@ private fun StardustBackground(
     content: @Composable BoxScope.() -> Unit
 ) {
     val levelStates = rememberAudioLevelStates(isPlaying)
-    val infiniteTransition = rememberInfiniteTransition(label = "stardust")
-    val phase by infiniteTransition.animateFloat(0f, 1000f, infiniteRepeatable(tween(30000, easing = LinearEasing)), label = "phase")
+    val phaseAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        while (isActive) {
+            phaseAnim.animateTo(
+                targetValue = phaseAnim.value + 120f,
+                animationSpec = tween(30000, easing = LinearEasing)
+            )
+        }
+    }
 
     val particles = remember {
-        List(76) {
+        List(100) {
             val rand = Math.random()
             val type = when {
-                rand > 0.82 -> 6
-                rand > 0.65 -> 4
+                rand > 0.78 -> 8
+                rand > 0.48 -> 6
+                rand > 0.18 -> 4
                 else -> 0
             }
             val lineCount = type / 2
             val proportions = FloatArray(lineCount)
-            for (i in 0 until lineCount) {
-                proportions[i] = if (i == 0) 1.0f else 0.55f + Math.random().toFloat() * 0.30f
+            when (type) {
+                8 -> {
+                    proportions[0] = 1.0f
+                    proportions[1] = 0.45f + Math.random().toFloat() * 0.15f
+                    proportions[2] = 0.80f + Math.random().toFloat() * 0.15f
+                    proportions[3] = 0.45f + Math.random().toFloat() * 0.15f
+                }
+                6 -> {
+                    proportions[0] = 1.0f
+                    proportions[1] = 0.6f + Math.random().toFloat() * 0.3f
+                    proportions[2] = 0.6f + Math.random().toFloat() * 0.3f
+                }
+                4 -> {
+                    proportions[0] = 1.0f
+                    proportions[1] = 0.6f + Math.random().toFloat() * 0.35f
+                }
             }
             StarParticle(
                 xRatio = Math.random().toFloat(),
                 yOffset = Math.random().toFloat(),
-                speed = 0.04f + Math.random().toFloat() * 0.14f,
-                baseSize = 0.7f + Math.random().toFloat() * 1.4f,
-                reactSensitivity = 0.5f + Math.random().toFloat() * 1.4f,
+                speed = 0.25f + Math.random().toFloat() * 0.85f,
+                baseSize = 0.6f + Math.random().toFloat() * 1.2f,
+                reactSensitivity = if (type == 8) 1.2f + Math.random().toFloat() * 1.4f else 0.5f + Math.random().toFloat() * 1.4f,
                 flareType = type,
                 initialAngle = (Math.random() * 360).toFloat(),
-                rotationSpeed = ((Math.random() - 0.5f) * 6f).toFloat(),
+                rotationSpeed = ((Math.random() - 0.5f) * 14f).toFloat(),
                 rayProportions = proportions,
-                twinkleSpeed = 0.5f + Math.random().toFloat() * 1.3f,
-                driftSpeed = 0.05f + Math.random().toFloat() * 0.4f
+                twinkleSpeed = 0.35f + Math.random().toFloat() * 0.9f,
+                driftSpeed = ((Math.random() - 0.5f) * 1.4f).toFloat()
             )
         }
     }
 
     Box(modifier = modifier.drawBehind {
+        val phase = phaseAnim.value
         val displayAmp = levelStates.burst.value
         val dominantColor = dominantColorState.value
         val accent = accentState.value
@@ -423,29 +447,33 @@ private fun StardustBackground(
             )
         )
 
+        val w = size.width.coerceAtLeast(1f)
+        val h = size.height.coerceAtLeast(1f)
         particles.forEach { star ->
             val twinkle = (sin(phase * star.twinkleSpeed + star.xRatio * 100f) * 0.5f + 0.5f)
-            val yPos = size.height - ((phase * star.speed * 8f + star.yOffset * size.height) % size.height)
-            val xPos = (star.xRatio * size.width) + sin(phase * star.driftSpeed + star.yOffset * 50f) * 2.5f
+            val yPos = ((star.yOffset * h - phase * star.speed * 18f) % h + h) % h
+            val xPos = ((star.xRatio * w + phase * star.driftSpeed * 12f) % w + w) % w
             val audioReact = displayAmp * star.reactSensitivity
             val react = audioReact + (twinkle * 0.25f)
-            val pRadius = star.baseSize + (react * 0.75f)
-            val fadeOut = (yPos / size.height).coerceIn(0f, 1f)
-            val finalAlpha = ((0.18f + react * 0.95f) * fadeOut).coerceIn(0f, 0.92f)
+            val pRadius = star.baseSize + (react * 0.8f)
+            val fadeOut = (yPos / h).coerceIn(0f, 1f)
+            val finalAlpha = ((0.16f + react * 1.05f) * fadeOut).coerceIn(0f, 0.95f)
             val centerOffset = Offset(xPos, yPos)
-            val pColor = if (star.flareType == 6) accent else lerp(dominantColor, Color.White, 0.22f)
+            val pColor = if (star.flareType == 8) accent else lerp(dominantColor, Color.White, 0.24f)
 
-            val glowRadius = pRadius * 3.8f
-            drawCircle(
-                Brush.radialGradient(listOf(pColor.copy(alpha = finalAlpha * 0.30f), Color.Transparent), center = centerOffset, radius = glowRadius),
-                radius = glowRadius,
-                center = centerOffset
-            )
+            if (react > 0.05f) {
+                val glowRadius = pRadius * 3.6f
+                drawCircle(
+                    Brush.radialGradient(listOf(pColor.copy(alpha = finalAlpha * 0.34f), Color.Transparent), center = centerOffset, radius = glowRadius),
+                    radius = glowRadius,
+                    center = centerOffset
+                )
+            }
             drawCircle(color = pColor.copy(alpha = finalAlpha), radius = pRadius, center = centerOffset)
 
             if (star.flareType > 0) {
-                val baseFlareLen = star.baseSize * 9f * (react + 0.25f)
-                val flareStroke = 0.6f + (react * 0.45f)
+                val baseFlareLen = star.baseSize * (if (star.flareType == 8) 12f else 8f) * (react + 0.28f)
+                val flareStroke = 0.6f + (react * 0.55f)
                 val lineCount = star.flareType / 2
                 val angleStep = 180f / lineCount
                 for (i in 0 until lineCount) {
@@ -456,13 +484,14 @@ private fun StardustBackground(
                     val dy = sin(rad) * baseFlareLen * prop
                     val startOffset = Offset(xPos - dx, yPos - dy)
                     val endOffset = Offset(xPos + dx, yPos + dy)
-                    val centerColor = pColor.copy(alpha = (finalAlpha * (0.45f + 0.45f * prop)).coerceIn(0f, 1f))
+                    val centerColor = pColor.copy(alpha = (finalAlpha * (0.48f + 0.5f * prop)).coerceIn(0f, 1f))
                     val flareBrush = Brush.linearGradient(
                         colors = listOf(Color.Transparent, centerColor, Color.Transparent),
                         start = startOffset,
                         end = endOffset
                     )
-                    drawLine(brush = flareBrush, start = startOffset, end = endOffset, strokeWidth = flareStroke, cap = StrokeCap.Butt)
+                    drawLine(brush = flareBrush, start = startOffset, end = endOffset, strokeWidth = flareStroke * 2.2f, cap = StrokeCap.Butt)
+                    drawLine(brush = flareBrush, start = startOffset, end = endOffset, strokeWidth = flareStroke * 0.55f, cap = StrokeCap.Butt)
                 }
             }
         }

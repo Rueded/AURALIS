@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -11,9 +13,11 @@ import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -41,6 +45,8 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -52,6 +58,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 
@@ -122,6 +131,41 @@ class PlaybackService : MediaLibraryService() {
         private val _audioSessionIdState = MutableStateFlow(0)
         val audioSessionIdState: StateFlow<Int> = _audioSessionIdState.asStateFlow()
 
+        private val _audioRouteState = MutableStateFlow(AudioRouteInfo())
+        val audioRouteState: StateFlow<AudioRouteInfo> = _audioRouteState.asStateFlow()
+
+        private val _availableOutputsState = MutableStateFlow<List<OutputEndpointInfo>>(emptyList())
+        val availableOutputsState: StateFlow<List<OutputEndpointInfo>> = _availableOutputsState.asStateFlow()
+
+        private val _preferredOutputDeviceId = MutableStateFlow<Int?>(null)
+        val preferredOutputDeviceId: StateFlow<Int?> = _preferredOutputDeviceId.asStateFlow()
+
+        fun openSystemOutputSwitcher(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    val router = context.getSystemService(android.media.MediaRouter2::class.java)
+                        ?: android.media.MediaRouter2.getInstance(context)
+                    if (router.showSystemOutputSwitcher()) return true
+                } catch (_: Exception) {}
+            }
+            val panelIntent = Intent("com.android.settings.panel.action.MEDIA_OUTPUT").apply {
+                putExtra("com.android.settings.panel.extra.PACKAGE_NAME", context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(panelIntent)
+                return true
+            } catch (_: Exception) {}
+            return try {
+                context.startActivity(
+                    Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         @Volatile var isCrossfading = false
         @Volatile var targetVolume = 1.0f
         /** 睡眠定时"听完当前这首再停"：置为 true 后，当前歌曲播完就暂停，不再进入下一首（也不再淡入淡出 / 智能切歌）。 */
@@ -132,7 +176,15 @@ class PlaybackService : MediaLibraryService() {
         const val NODE_ALL         = "node_all"
         const val NODE_FAVORITES   = "node_favorites"
         const val NODE_RECENT      = "node_recent"
+        const val NODE_MOST_PLAYED = "node_most_played"
+        const val NODE_ALBUMS      = "node_albums"
+        const val NODE_ARTISTS     = "node_artists"
         const val NODE_PLAYLISTS   = "node_playlists"
+
+        // MediaSession 自定义控制指令（通知栏 & Android Auto & 小组件共用）
+        const val CMD_TOGGLE_FAVORITE = "com.auralis.app.CMD_TOGGLE_FAVORITE"
+        const val CMD_TOGGLE_SHUFFLE  = "com.auralis.app.CMD_TOGGLE_SHUFFLE"
+        const val CMD_ENSURE_PLAY     = "com.auralis.app.CMD_ENSURE_PLAY"
 
         // 播放队列/进度记忆（关 App 后恢复上次播放）
         private const val PLAYBACK_STATE_PREFS = "PlaybackStatePrefs"
@@ -163,10 +215,18 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var p2OffloadActive: Boolean = false
     private lateinit var sharedAudioAttributes: AudioAttributes
 
+    private var lastAppliedEqDeviceKey: String = ""
+    @Volatile private var currentTrackFavorite: Boolean = false
+
     private val usbDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            refreshAudioRouteAndDeviceEq(showToast = true)
             if (!desiredBitPerfect) return
-            if (addedDevices.any { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }) {
+            val prefId = _preferredOutputDeviceId.value
+            val usb = addedDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+            if (usb != null && (prefId == null || prefId == usb.id)) {
                 Log.i("Auralis-BitPerfect", "检测到 USB DAC 接入，重新协商 Bit-perfect")
                 negotiateBitPerfectForPath(currentTrackPath, showToast = true)
             }
@@ -174,6 +234,14 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
             val removedIds = removedDevices.map { it.id }.toSet()
+            if (_preferredOutputDeviceId.value != null && _preferredOutputDeviceId.value in removedIds) {
+                _preferredOutputDeviceId.value = null
+                crossfadeHandler.post {
+                    player?.setPreferredAudioDevice(null)
+                    player2?.setPreferredAudioDevice(null)
+                }
+            }
+            refreshAudioRouteAndDeviceEq(showToast = true)
             if (activeMixerDeviceId in removedIds || findUsbDac() == null) {
                 isCurrentlyBitPerfect = false
                 _bitPerfectState.value = false
@@ -193,11 +261,90 @@ class PlaybackService : MediaLibraryService() {
     private var systemLyricsOverlay: SystemLyricsOverlay? = null
     private var isShadowPreloading = false
     private var preloadedNextIndex = -1
+    @Volatile private var lastWrittenWidgetCoverPath: String = ""
+    @Volatile private var currentBtLyricLine: String = ""
+    @Volatile private var btLyricsEnabledCached: Boolean = false
+    private var wrapperP1: BtLyricsForwardingPlayer? = null
+    private var wrapperP2: BtLyricsForwardingPlayer? = null
+
+    private inner class BtLyricsForwardingPlayer(val wrappedExo: ExoPlayer) :
+        androidx.media3.common.ForwardingPlayer(wrappedExo) {
+        private val sessionListeners = java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
+
+        override fun addListener(listener: Player.Listener) {
+            sessionListeners.add(listener)
+            super.addListener(listener)
+        }
+
+        override fun removeListener(listener: Player.Listener) {
+            sessionListeners.remove(listener)
+            super.removeListener(listener)
+        }
+
+        override fun getMediaMetadata(): MediaMetadata {
+            val base = super.getMediaMetadata()
+            val lyric = currentBtLyricLine
+            if (!btLyricsEnabledCached || lyric.isBlank()) return base
+            return base.buildUpon()
+                .setAlbumTitle("♪ $lyric")
+                .setSubtitle("♪ $lyric")
+                .build()
+        }
+
+        fun emitMetadataChanged() {
+            val meta = mediaMetadata
+            sessionListeners.forEach { it.onMediaMetadataChanged(meta) }
+        }
+    }
+
+    private fun unwrapExoPlayer(p: Player?): ExoPlayer? = when (p) {
+        is BtLyricsForwardingPlayer -> p.wrappedExo
+        is ExoPlayer -> p
+        else -> null
+    }
+
+    private fun sessionWrapperFor(exo: ExoPlayer): Player {
+        if (exo === player) {
+            val w = wrapperP1?.takeIf { it.wrappedExo === exo } ?: BtLyricsForwardingPlayer(exo).also { wrapperP1 = it }
+            return w
+        }
+        if (exo === player2) {
+            val w = wrapperP2?.takeIf { it.wrappedExo === exo } ?: BtLyricsForwardingPlayer(exo).also { wrapperP2 = it }
+            return w
+        }
+        return exo
+    }
 
     // EQ
     private var equalizer: android.media.audiofx.Equalizer? = null
     private var bassBoost: android.media.audiofx.BassBoost? = null
     private var loudnessEnhancer: android.media.audiofx.LoudnessEnhancer? = null
+
+    private fun updateBtLyricsLine() {
+        val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+        val enabled = prefs.getBoolean("bluetooth_lyrics_enabled", false)
+        if (!enabled) {
+            if (btLyricsEnabledCached || currentBtLyricLine.isNotEmpty()) {
+                btLyricsEnabledCached = false
+                currentBtLyricLine = ""
+                (mediaSession?.player as? BtLyricsForwardingPlayer)?.emitMetadataChanged()
+            }
+            return
+        }
+        btLyricsEnabledCached = true
+        val p = getActivePlayer() ?: return
+        if (!p.isPlaying) return
+        val path = p.currentMediaItem?.mediaId ?: return
+        val lines = PlayerStateHolder.lrcLines.value
+        val nextLyric = if (PlayerStateHolder.lrcLoadedForPath.value == path && lines.isNotEmpty()) {
+            val pos = p.currentPosition
+            lines.lastOrNull { it.timeMs <= pos }?.text?.trim().orEmpty()
+        } else ""
+        if (nextLyric != currentBtLyricLine) {
+            currentBtLyricLine = nextLyric
+            (mediaSession?.player as? BtLyricsForwardingPlayer)?.emitMetadataChanged()
+        }
+    }
 
     private val crossfadeHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val crossfadeCheckRunnable = object : Runnable {
@@ -205,6 +352,7 @@ class PlaybackService : MediaLibraryService() {
             try {
                 checkSmartCut()
                 checkCrossfadeTransition()
+                updateBtLyricsLine()
             } catch (e: Exception) {
                 Log.e("Auralis-Fade", "轮询引擎崩溃: ${e.message}", e)
             } finally {
@@ -273,6 +421,7 @@ class PlaybackService : MediaLibraryService() {
         applyOffloadSetting(wantOffload)
         applyUsbBitPerfectSetting(wantBitPerfect)
         audioManager.registerAudioDeviceCallback(usbDeviceCallback, crossfadeHandler)
+        refreshAudioRouteAndDeviceEq(showToast = false)
 
         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
             action = "OPEN_PLAYER_FULLSCREEN"
@@ -283,11 +432,26 @@ class PlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // MediaLibrarySession（兼容 Android Auto）
-        mediaSession = MediaLibrarySession.Builder(this, builtPlayer, CustomSessionCallback())
+        // MediaLibrarySession（兼容 Android Auto + Bluetooth AVRCP Live Lyrics）
+        mediaSession = MediaLibrarySession.Builder(this, sessionWrapperFor(builtPlayer), CustomSessionCallback())
             .setSessionActivity(sessionActivityPendingIntent)
             .setBitmapLoader(LocalOnlyBitmapLoader())
             .build()
+        syncSessionCustomLayout()
+
+        serviceScope.launch {
+            AppDatabase.getDatabase(this@PlaybackService).songDao().getFavoriteSongs().collect { favs ->
+                val curPath = currentTrackPath
+                val isFav = curPath.isNotEmpty() && favs.any { it.data == curPath }
+                if (isFav != currentTrackFavorite) {
+                    currentTrackFavorite = isFav
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        syncSessionCustomLayout()
+                        updateWidgetState()
+                    }
+                }
+            }
+        }
 
         val notificationProvider = object : DefaultMediaNotificationProvider(this) {
             override fun getMediaButtons(
@@ -310,10 +474,9 @@ class PlaybackService : MediaLibraryService() {
 
         crossfadeHandler.post(crossfadeCheckRunnable)
 
-        // 系统级悬浮歌词（切到别的应用也能看）。每次都取会话当前的播放器，
-        // 这样淡入淡出换了播放器实例之后进度也不会错
+        // 系统级悬浮歌词（切到别的应用也能看）。每次都取会话当前的底层播放器
         PlayerStateHolder.setLyricsOverlayEnabled(prefs.getBoolean("lyrics_overlay_enabled", false))
-        systemLyricsOverlay = SystemLyricsOverlay(this) { mediaSession?.player }.also { it.start() }
+        systemLyricsOverlay = SystemLyricsOverlay(this) { unwrapExoPlayer(mediaSession?.player) ?: getActivePlayer() }.also { it.start() }
 
         // 恢复上次关闭前的播放队列/进度
         restorePlaybackState()
@@ -322,8 +485,6 @@ class PlaybackService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // 用户从最近任务里划掉 App 时，onDestroy 不一定会被系统立刻调用，
-        // 这里兜底先把当前真正活跃播放器的队列/进度存一份，防止真被系统回收时丢状态。
         savePlaybackState(getActivePlayer())
         super.onTaskRemoved(rootIntent)
     }
@@ -331,17 +492,18 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         savePlaybackState(getActivePlayer())
         instance = null
-        crossfadeHandler.removeCallbacksAndMessages(null) // 轮询 + 还没执行的延迟换播放器/渐变，一起取消
+        crossfadeHandler.removeCallbacksAndMessages(null)
         try { audioManager.unregisterAudioDeviceCallback(usbDeviceCallback) } catch (_: Exception) {}
         systemLyricsOverlay?.stop(); systemLyricsOverlay = null
         tryDisableUsbBitPerfect(showToast = false)
-        // 释放 EQ
         equalizer?.release(); equalizer = null
         bassBoost?.release(); bassBoost = null
         loudnessEnhancer?.release(); loudnessEnhancer = null
-        mediaSession?.player?.release()
+        unwrapExoPlayer(mediaSession?.player)?.release()
         mediaSession?.release()
         mediaSession = null
+        wrapperP1 = null
+        wrapperP2 = null
         player?.release()
         player2?.release()
         player = null
@@ -350,18 +512,238 @@ class PlaybackService : MediaLibraryService() {
     }
 
     // ─────────────────────────────────────────────────────────
-    // Android Auto 浏览树回调
+    // 通知栏 & Android Auto 自定义按钮
+    // ─────────────────────────────────────────────────────────
+
+    private fun buildCustomLayoutButtons(): ImmutableList<CommandButton> {
+        val activeP = getActivePlayer()
+        val shuffleOn = activeP?.shuffleModeEnabled ?: false
+        val repeatMode = activeP?.repeatMode ?: Player.REPEAT_MODE_OFF
+        val favBtn = CommandButton.Builder(
+            if (currentTrackFavorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED
+        )
+            .setSessionCommand(SessionCommand(CMD_TOGGLE_FAVORITE, Bundle.EMPTY))
+            .setCustomIconResId(
+                if (currentTrackFavorite) R.drawable.ic_notif_fav_filled else R.drawable.ic_notif_fav_border
+            )
+            .setDisplayName(
+                getString(if (currentTrackFavorite) R.string.notif_action_unfavorite else R.string.notif_action_favorite)
+            )
+            .setSlots(CommandButton.SLOT_FORWARD_SECONDARY)
+            .setEnabled(true)
+            .build()
+
+        val (modeIcon, modeResId, modeLabel) = when {
+            shuffleOn -> Triple(
+                CommandButton.ICON_SHUFFLE_ON,
+                R.drawable.ic_notif_shuffle_on,
+                getString(R.string.play_mode_shuffle)
+            )
+            repeatMode == Player.REPEAT_MODE_ONE -> Triple(
+                CommandButton.ICON_REPEAT_ONE,
+                R.drawable.ic_notif_repeat_one,
+                getString(R.string.play_mode_repeat_one)
+            )
+            repeatMode == Player.REPEAT_MODE_ALL -> Triple(
+                CommandButton.ICON_REPEAT_ALL,
+                R.drawable.ic_notif_repeat_all,
+                getString(R.string.play_mode_repeat_all)
+            )
+            else -> Triple(
+                CommandButton.ICON_SHUFFLE_OFF,
+                R.drawable.ic_notif_sequence,
+                getString(R.string.play_mode_sequence)
+            )
+        }
+        val playModeBtn = CommandButton.Builder(modeIcon)
+            .setSessionCommand(SessionCommand(CMD_TOGGLE_SHUFFLE, Bundle.EMPTY))
+            .setCustomIconResId(modeResId)
+            .setDisplayName(modeLabel)
+            .setSlots(CommandButton.SLOT_BACK_SECONDARY)
+            .setEnabled(true)
+            .build()
+
+        return ImmutableList.of(playModeBtn, favBtn)
+    }
+
+    private fun syncSessionCustomLayout() {
+        mediaSession?.setCustomLayout(buildCustomLayoutButtons())
+    }
+
+    private fun refreshFavoriteStatusForCurrentTrack(path: String) {
+        if (path.isEmpty()) {
+            currentTrackFavorite = false
+            return
+        }
+        serviceScope.launch {
+            val isFav = AppDatabase.getDatabase(this@PlaybackService).songDao().getSongByPath(path)?.isFavorite ?: false
+            if (isFav != currentTrackFavorite) {
+                currentTrackFavorite = isFav
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    syncSessionCustomLayout()
+                    updateWidgetState()
+                }
+            }
+        }
+    }
+
+    private fun refreshAudioRouteAndDeviceEq(showToast: Boolean) {
+        _availableOutputsState.value = DeviceEqProfileStore.listSelectableOutputs(this, audioManager)
+        val route = DeviceEqProfileStore.resolveCurrentRoute(this, audioManager, _preferredOutputDeviceId.value)
+        val changed = _audioRouteState.value.deviceKey != route.deviceKey || _audioRouteState.value.displayName != route.displayName
+        _audioRouteState.value = route
+        if (!changed && lastAppliedEqDeviceKey == route.deviceKey) return
+
+        if (!DeviceEqProfileStore.isAutoSwitchEnabled(this)) return
+        val bound = DeviceEqProfileStore.getProfile(this, route.deviceKey) ?: return
+        if (lastAppliedEqDeviceKey == route.deviceKey) return
+        lastAppliedEqDeviceKey = route.deviceKey
+
+        ParametricEqEngine.saveSettings(this, bound.enabled, bound.bandGainsDb, bound.preampDb)
+        if (desiredBitPerfect || isCurrentlyOffload) {
+            ParametricEqEngine.setBypassed(true)
+        } else if (audioSessionId != 0 && equalizer != null) {
+            equalizer?.enabled = bound.enabled
+        }
+        if (showToast) {
+            crossfadeHandler.post {
+                android.widget.Toast.makeText(
+                    this,
+                    getString(R.string.device_eq_applied_toast, bound.displayName),
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun selectOutputDevice(deviceId: Int?) {
+        val targetDevice = if (deviceId != null) {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == deviceId }
+        } else null
+        _preferredOutputDeviceId.value = targetDevice?.id
+        crossfadeHandler.post {
+            try {
+                player?.setPreferredAudioDevice(targetDevice)
+                player2?.setPreferredAudioDevice(targetDevice)
+            } catch (_: Exception) {}
+        }
+        refreshAudioRouteAndDeviceEq(showToast = true)
+        if (desiredBitPerfect) {
+            val usb = findUsbDac()
+            if (usb != null && (targetDevice == null || targetDevice.id == usb.id)) {
+                negotiateBitPerfectForPath(currentTrackPath, showToast = true)
+            } else {
+                isCurrentlyBitPerfect = false
+                _bitPerfectState.value = false
+                activeMixerDeviceId = -1
+                activeMixerRate = 0
+                activeMixerEncoding = AudioFormat.ENCODING_INVALID
+                _bitPerfectStatus.value = BitPerfectStatus()
+            }
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────
+    // Android Auto 浏览树与控制回调
     // ─────────────────────────────────────────────────────────
 
     private inner class CustomSessionCallback : MediaLibrarySession.Callback {
+
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val baseResult = super.onConnect(session, controller)
+            val sessionCommands = baseResult.availableSessionCommands.buildUpon()
+                .add(SessionCommand(CMD_TOGGLE_FAVORITE, Bundle.EMPTY))
+                .add(SessionCommand(CMD_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .add(SessionCommand(CMD_ENSURE_PLAY, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(baseResult.availablePlayerCommands)
+                .setCustomLayout(buildCustomLayoutButtons())
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                CMD_TOGGLE_FAVORITE -> {
+                    val activePath = getActivePlayer()?.currentMediaItem?.mediaId ?: currentTrackPath
+                    if (activePath.isNotEmpty()) {
+                        val nextFav = !currentTrackFavorite
+                        currentTrackFavorite = nextFav
+                        syncSessionCustomLayout()
+                        updateWidgetState()
+                        serviceScope.launch {
+                            AppDatabase.getDatabase(this@PlaybackService).songDao()
+                                .updateFavoriteStatus(activePath, nextFav)
+                        }
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                CMD_TOGGLE_SHUFFLE -> {
+                    val p = getActivePlayer()
+                    if (p != null) {
+                        when {
+                            p.shuffleModeEnabled -> {
+                                p.shuffleModeEnabled = false
+                                p.repeatMode = Player.REPEAT_MODE_OFF
+                            }
+                            p.repeatMode == Player.REPEAT_MODE_OFF -> {
+                                p.repeatMode = Player.REPEAT_MODE_ALL
+                            }
+                            p.repeatMode == Player.REPEAT_MODE_ALL -> {
+                                p.repeatMode = Player.REPEAT_MODE_ONE
+                            }
+                            else -> {
+                                p.repeatMode = Player.REPEAT_MODE_ALL
+                                p.shuffleModeEnabled = true
+                            }
+                        }
+                        syncSessionCustomLayout()
+                        updateWidgetState()
+                        savePlaybackState(p)
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                CMD_ENSURE_PLAY -> {
+                    val p = getActivePlayer()
+                    if (p != null) {
+                        if (p.mediaItemCount > 0) {
+                            if (p.isPlaying) p.pause() else p.play()
+                        } else {
+                            restorePlaybackState(autoPlayAfterRestore = true)
+                        }
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
 
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
             params: MediaLibraryService.LibraryParams?
         ): ListenableFuture<LibraryResult<MediaItem>> {
+            val rootExtras = Bundle().apply {
+                putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1)
+                putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
+            }
+            val mergedParams = MediaLibraryService.LibraryParams.Builder()
+                .setExtras(rootExtras)
+                .setRecent(params?.isRecent ?: false)
+                .setOffline(true)
+                .setSuggested(params?.isSuggested ?: false)
+                .build()
             return Futures.immediateFuture(
-                LibraryResult.ofItem(buildBrowsableItem(ROOT_ID, "Auralis", null), params)
+                LibraryResult.ofItem(buildBrowsableItem(ROOT_ID, "Auralis", null), mergedParams)
             )
         }
 
@@ -375,20 +757,16 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             return serviceScope.future {
                 try {
-                    val items: List<MediaItem> = when (parentId) {
-                        ROOT_ID        -> buildRootChildren()
-                        NODE_ALL       -> buildAllSongs()
-                        NODE_FAVORITES -> buildFavorites()
-                        NODE_RECENT    -> buildRecentSongs()
-                        NODE_PLAYLISTS -> buildPlaylistNodes()
-                        else -> {
-                            if (parentId.startsWith("playlist_")) {
-                                val id = parentId.removePrefix("playlist_").toLongOrNull()
-                                if (id != null) buildPlaylistSongs(id) else emptyList()
-                            } else emptyList()
-                        }
+                    val fullItems: List<MediaItem> = loadItemsForParent(parentId)
+                    val safePage = page.coerceAtLeast(0)
+                    val safeSize = if (pageSize <= 0 || pageSize == Int.MAX_VALUE) 200 else pageSize.coerceAtMost(200)
+                    val fromIdx = safePage * safeSize
+                    val paged = if (fromIdx >= fullItems.size) {
+                        emptyList()
+                    } else {
+                        fullItems.subList(fromIdx, minOf(fromIdx + safeSize, fullItems.size))
                     }
-                    LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
+                    LibraryResult.ofItemList(ImmutableList.copyOf(paged), params)
                 } catch (e: Exception) {
                     Log.e("PlaybackService", "Auto 浏览树加载失败: ${e.message}")
                     LibraryResult.ofItemList(ImmutableList.of(), params)
@@ -402,41 +780,279 @@ class PlaybackService : MediaLibraryService() {
             mediaId: String
         ): ListenableFuture<LibraryResult<MediaItem>> {
             return serviceScope.future {
+                val cleanPath = mediaId.substringAfter("|song=").ifEmpty { mediaId }
                 val dao = AppDatabase.getDatabase(this@PlaybackService).songDao()
-                val song = dao.getSongByPath(mediaId)
-                if (song != null) LibraryResult.ofItem(buildPlayableItem(song), null)
+                val song = dao.getSongByPath(cleanPath)
+                if (song != null) LibraryResult.ofItem(buildPlayableItem(song, parentId = null), null)
                 else LibraryResult.ofError(androidx.media3.session.SessionError.ERROR_BAD_VALUE)
             }
         }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: MediaLibraryService.LibraryParams?
+        ): ListenableFuture<LibraryResult<Void>> {
+            return serviceScope.future {
+                val results = searchSongsInDb(query)
+                session.notifySearchResultChanged(browser, query, results.size, params)
+                LibraryResult.ofVoid(params)
+            }
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: MediaLibraryService.LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            return serviceScope.future {
+                val results = searchSongsInDb(query).map { buildPlayableItem(it, parentId = NODE_ALL) }
+                val safePage = page.coerceAtLeast(0)
+                val safeSize = if (pageSize <= 0 || pageSize == Int.MAX_VALUE) 100 else pageSize.coerceAtMost(100)
+                val fromIdx = safePage * safeSize
+                val paged = if (fromIdx >= results.size) emptyList() else results.subList(fromIdx, minOf(fromIdx + safeSize, results.size))
+                LibraryResult.ofItemList(ImmutableList.copyOf(paged), params)
+            }
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>
+        ): ListenableFuture<List<MediaItem>> {
+            return serviceScope.future {
+                resolveRequestedMediaItems(mediaItems)
+            }
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            return serviceScope.future {
+                // 语音搜索或单个列表项点击：补全整组上下文队列
+                val first = mediaItems.firstOrNull()
+                if (mediaItems.size == 1 && first != null) {
+                    val query = first.requestMetadata.searchQuery
+                    if (!query.isNullOrBlank()) {
+                        val matched = searchSongsInDb(query).map { buildPlayableItem(it, parentId = null) }
+                        if (matched.isNotEmpty()) {
+                            return@future MediaSession.MediaItemsWithStartPosition(matched, 0, 0L)
+                        }
+                    }
+                    val rawId = first.mediaId
+                    val parentHint = first.mediaMetadata.extras?.getString("auralis_parent_id")
+                    val cleanPath = rawId.substringAfter("|song=").ifEmpty { rawId }
+                    val targetParent = parentHint?.takeIf { it.isNotBlank() } ?: NODE_ALL
+                    if (cleanPath.isNotBlank()) {
+                        val siblingItems = loadItemsForParent(targetParent).filter { it.mediaMetadata.isPlayable == true }
+                        val idx = siblingItems.indexOfFirst { it.mediaId == cleanPath }
+                        if (idx >= 0) {
+                            return@future MediaSession.MediaItemsWithStartPosition(
+                                siblingItems.map { stripParentExtra(it) },
+                                idx,
+                                startPositionMs.coerceAtLeast(0L)
+                            )
+                        }
+                    }
+                }
+                val resolved = resolveRequestedMediaItems(mediaItems)
+                MediaSession.MediaItemsWithStartPosition(
+                    resolved,
+                    startIndex.coerceIn(0, (resolved.size - 1).coerceAtLeast(0)),
+                    startPositionMs
+                )
+            }
+        }
+
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            return serviceScope.future {
+                val (items, idx, pos) = loadSavedPlaybackQueue()
+                if (items.isNotEmpty()) {
+                    MediaSession.MediaItemsWithStartPosition(items, idx, pos)
+                } else {
+                    val all = AppDatabase.getDatabase(this@PlaybackService).songDao().getAllSongs().first()
+                    val built = all.take(100).map { buildPlayableItem(it, parentId = null) }
+                    MediaSession.MediaItemsWithStartPosition(built, 0, 0L)
+                }
+            }
+        }
+    }
+
+    private fun stripParentExtra(item: MediaItem): MediaItem {
+        if (item.localConfiguration?.uri != null && item.mediaMetadata.extras == null) return item
+        return item
+    }
+
+    private suspend fun searchSongsInDb(query: String): List<Song> {
+        val q = query.trim().lowercase()
+        val all = AppDatabase.getDatabase(this).songDao().getAllSongs().first()
+        if (q.isEmpty()) return all.take(50)
+        return all.filter { s ->
+            s.title.lowercase().contains(q) ||
+                s.artist.lowercase().contains(q) ||
+                s.album.lowercase().contains(q)
+        }
+    }
+
+    private suspend fun resolveRequestedMediaItems(requested: List<MediaItem>): List<MediaItem> {
+        val dao = AppDatabase.getDatabase(this).songDao()
+        val result = mutableListOf<MediaItem>()
+        for (item in requested) {
+            val query = item.requestMetadata.searchQuery
+            if (item.mediaId.isEmpty() && !query.isNullOrBlank()) {
+                result.addAll(searchSongsInDb(query).map { buildPlayableItem(it, parentId = null) })
+                continue
+            }
+            if (item.localConfiguration != null) {
+                result.add(item)
+                continue
+            }
+            val cleanPath = item.mediaId.substringAfter("|song=").ifEmpty { item.mediaId }
+            val song = dao.getSongByPath(cleanPath)
+            if (song != null) {
+                result.add(buildPlayableItem(song, parentId = null))
+            } else {
+                result.add(item)
+            }
+        }
+        return result
     }
 
     // ─────────────────────────────────────────────────────────
     // Auto 浏览树构建
     // ─────────────────────────────────────────────────────────
 
+    private fun browseStyleExtras(browsableStyle: Int = 1, playableStyle: Int = 1): Bundle = Bundle().apply {
+        putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", browsableStyle)
+        putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", playableStyle)
+    }
+
+    private suspend fun loadItemsForParent(parentId: String): List<MediaItem> = when {
+        parentId == ROOT_ID          -> buildRootChildren()
+        parentId == NODE_ALL         -> buildAllSongs()
+        parentId == NODE_FAVORITES   -> buildFavorites()
+        parentId == NODE_RECENT      -> buildRecentSongs()
+        parentId == NODE_MOST_PLAYED -> buildMostPlayedSongs()
+        parentId == NODE_ALBUMS      -> buildAlbumNodes()
+        parentId == NODE_ARTISTS     -> buildArtistNodes()
+        parentId == NODE_PLAYLISTS   -> buildPlaylistNodes()
+        parentId.startsWith("playlist_") -> {
+            val id = parentId.removePrefix("playlist_").toLongOrNull()
+            if (id != null) buildPlaylistSongs(id, parentId) else emptyList()
+        }
+        parentId.startsWith("album_") -> {
+            val albumName = URLDecoder.decode(parentId.removePrefix("album_"), "UTF-8")
+            buildAlbumSongs(albumName, parentId)
+        }
+        parentId.startsWith("artist_") -> {
+            val artistName = URLDecoder.decode(parentId.removePrefix("artist_"), "UTF-8")
+            buildArtistSongs(artistName, parentId)
+        }
+        else -> emptyList()
+    }
+
     private fun buildRootChildren(): List<MediaItem> = listOf(
-        buildBrowsableItem(NODE_ALL,       getString(R.string.tab_all_songs),    null),
-        buildBrowsableItem(NODE_FAVORITES, getString(R.string.browse_favorites),  null),
-        buildBrowsableItem(NODE_RECENT,    getString(R.string.tab_recent),    null),
-        buildBrowsableItem(NODE_PLAYLISTS, getString(R.string.tab_playlists),    null)
+        buildBrowsableItem(NODE_ALL, getString(R.string.tab_all_songs), null, mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, extras = browseStyleExtras(1, 1)),
+        buildBrowsableItem(NODE_FAVORITES, getString(R.string.browse_favorites), null, mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, extras = browseStyleExtras(1, 1)),
+        buildBrowsableItem(NODE_RECENT, getString(R.string.tab_recent), null, mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, extras = browseStyleExtras(1, 1)),
+        buildBrowsableItem(NODE_MOST_PLAYED, getString(R.string.browse_most_played), null, mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, extras = browseStyleExtras(1, 1)),
+        buildBrowsableItem(NODE_ALBUMS, getString(R.string.browse_albums), null, mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS, extras = browseStyleExtras(2, 1)),
+        buildBrowsableItem(NODE_ARTISTS, getString(R.string.browse_artists), null, mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS, extras = browseStyleExtras(1, 1)),
+        buildBrowsableItem(NODE_PLAYLISTS, getString(R.string.tab_playlists), null, mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS, extras = browseStyleExtras(2, 1))
     )
 
     private suspend fun buildAllSongs(): List<MediaItem> =
-        AppDatabase.getDatabase(this).songDao().getAllSongs().first().map { buildPlayableItem(it) }
+        AppDatabase.getDatabase(this).songDao().getAllSongs().first().map { buildPlayableItem(it, NODE_ALL) }
 
     private suspend fun buildFavorites(): List<MediaItem> =
-        AppDatabase.getDatabase(this).songDao().getFavoriteSongs().first().map { buildPlayableItem(it) }
+        AppDatabase.getDatabase(this).songDao().getFavoriteSongs().first().map { buildPlayableItem(it, NODE_FAVORITES) }
 
     private suspend fun buildRecentSongs(): List<MediaItem> =
-        AppDatabase.getDatabase(this).songDao().getMostPlayedSongs().first().map { buildPlayableItem(it) }
+        AppDatabase.getDatabase(this).songDao().getRecentlyPlayedSongs().first().map { buildPlayableItem(it, NODE_RECENT) }
 
-    private suspend fun buildPlaylistNodes(): List<MediaItem> =
-        AppDatabase.getDatabase(this).songDao().getAllPlaylists().first().map { pl ->
-            buildBrowsableItem("playlist_${pl.id}", pl.name, null)
+    private suspend fun buildMostPlayedSongs(): List<MediaItem> =
+        AppDatabase.getDatabase(this).songDao().getMostPlayedSongs().first().map { buildPlayableItem(it, NODE_MOST_PLAYED) }
+
+    private suspend fun buildAlbumNodes(): List<MediaItem> {
+        val all = AppDatabase.getDatabase(this).songDao().getAllSongs().first()
+        return all.groupBy { it.album }
+            .entries
+            .sortedBy { it.key.lowercase() }
+            .map { (album, songs) ->
+                val encoded = URLEncoder.encode(album, "UTF-8")
+                val coverUri = songs.firstOrNull()?.let { Uri.parse("auralis://cover?path=" + URLEncoder.encode(it.data, "UTF-8")) }
+                buildBrowsableItem(
+                    id = "album_$encoded",
+                    title = album,
+                    subtitle = songs.firstOrNull()?.artist,
+                    artworkUri = coverUri,
+                    mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
+                    extras = browseStyleExtras(1, 1)
+                )
+            }
+    }
+
+    private suspend fun buildAlbumSongs(albumName: String, parentId: String): List<MediaItem> =
+        AppDatabase.getDatabase(this).songDao().getAllSongs().first()
+            .filter { it.album == albumName }
+            .sortedWith(compareBy<Song> { if (it.discNumber > 0) it.discNumber else 999 }.thenBy { if (it.trackNumber > 0) it.trackNumber else 9999 }.thenBy { it.title.lowercase() })
+            .map { buildPlayableItem(it, parentId) }
+
+    private suspend fun buildArtistNodes(): List<MediaItem> {
+        val all = AppDatabase.getDatabase(this).songDao().getAllSongs().first()
+        return all.groupBy { it.artist }
+            .entries
+            .sortedBy { it.key.lowercase() }
+            .map { (artist, songs) ->
+                val encoded = URLEncoder.encode(artist, "UTF-8")
+                val coverUri = songs.firstOrNull()?.let { Uri.parse("auralis://cover?path=" + URLEncoder.encode(it.data, "UTF-8")) }
+                buildBrowsableItem(
+                    id = "artist_$encoded",
+                    title = artist,
+                    subtitle = resources.getQuantityString(R.plurals.song_count_songs_plural, songs.size, songs.size),
+                    artworkUri = coverUri,
+                    mediaType = MediaMetadata.MEDIA_TYPE_ARTIST,
+                    extras = browseStyleExtras(1, 1)
+                )
+            }
+    }
+
+    private suspend fun buildArtistSongs(artistName: String, parentId: String): List<MediaItem> =
+        AppDatabase.getDatabase(this).songDao().getAllSongs().first()
+            .filter { it.artist == artistName }
+            .sortedBy { it.title.lowercase() }
+            .map { buildPlayableItem(it, parentId) }
+
+    private suspend fun buildPlaylistNodes(): List<MediaItem> {
+        val dao = AppDatabase.getDatabase(this).songDao()
+        return dao.getAllPlaylists().first().map { pl ->
+            val firstSong = dao.getSongsInPlaylist(pl.id).first().firstOrNull()
+            val coverUri = firstSong?.let { Uri.parse("auralis://cover?path=" + URLEncoder.encode(it.data, "UTF-8")) }
+            buildBrowsableItem(
+                id = "playlist_${pl.id}",
+                title = pl.name,
+                subtitle = null,
+                artworkUri = coverUri,
+                mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                extras = browseStyleExtras(1, 1)
+            )
         }
+    }
 
-    private suspend fun buildPlaylistSongs(playlistId: Long): List<MediaItem> =
-        AppDatabase.getDatabase(this).songDao().getSongsInPlaylist(playlistId).first().map { buildPlayableItem(it) }
+    private suspend fun buildPlaylistSongs(playlistId: Long, parentId: String): List<MediaItem> =
+        AppDatabase.getDatabase(this).songDao().getSongsInPlaylist(playlistId).first().map { buildPlayableItem(it, parentId) }
 
     // ─────────────────────────────────────────────────────────
     // 播放队列 / 进度 记忆（关 App 后恢复上次播放）
@@ -450,23 +1066,73 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun updateWidgetState() {
         try {
-            // 淡入淡出之后真正在播的是会话当前的播放器，不一定还是 player（第一个）
-            val p = mediaSession?.player ?: player ?: return
+            val p = getActivePlayer() ?: player ?: return
             val metadata = p.mediaMetadata
             val hasActiveSession = p.mediaItemCount > 0
             val title = metadata.title?.toString() ?: ""
             val artist = metadata.artist?.toString() ?: ""
             val isPlaying = p.isPlaying
-            // 封面走内存单例（Preferences 存不了 Bitmap），其余字段直接当参数传给
-            // requestUpdate，由它写进 Glance 官方的 Preferences 状态容器——
-            // 不再往 AuralisWidgetState 上塞普通 var 了，那正是之前界面死活不刷新的根源
-            // 封面缩到 300px 以内再给小组件：RemoteViews 对 Bitmap 总内存有上限，大封面会让小组件整个渲染失败
+            val shuffleOn = p.shuffleModeEnabled
+            val curPath = p.currentMediaItem?.mediaId ?: currentTrackPath
+
             val rawBmp = PlayerStateHolder.coverBitmap.value?.asAndroidBitmap()
-            AuralisWidgetState.coverBitmap = if (rawBmp != null && (rawBmp.width > 300 || rawBmp.height > 300)) {
+            val scaledBmp = if (rawBmp != null && (rawBmp.width > 300 || rawBmp.height > 300)) {
                 Bitmap.createScaledBitmap(rawBmp, 300, 300, true)
             } else rawBmp
-            Log.d("Auralis-Playback", "updateWidgetState: isPlaying=$isPlaying title=$title hasSession=$hasActiveSession")
-            AuralisWidgetUpdater.requestUpdate(this, title, artist, isPlaying, hasActiveSession)
+            AuralisWidgetState.coverBitmap = scaledBmp
+
+            val palette = PlayerStateHolder.albumPalette.value
+            val bgColorInt = if (hasActiveSession && palette != null) {
+                val c = palette.background
+                android.graphics.Color.rgb(
+                    (c.red * 255f * 0.42f + 18f).toInt().coerceIn(16, 68),
+                    (c.green * 255f * 0.42f + 18f).toInt().coerceIn(16, 68),
+                    (c.blue * 255f * 0.42f + 22f).toInt().coerceIn(20, 78)
+                )
+            } else 0
+            val accentColorInt = if (hasActiveSession && palette != null) palette.primary.toArgb() else 0
+
+            val coverCacheFile = File(filesDir, "widget_cover_cache.jpg")
+            serviceScope.launch {
+                val cachedSong = if (curPath.isNotEmpty()) {
+                    AppDatabase.getDatabase(this@PlaybackService).songDao().getSongByPath(curPath)
+                } else null
+                val qualityLabel = if (cachedSong != null) {
+                    val spec = AudioCache.getFromMemory(curPath)?.spec ?: AudioCache.quickSpec(cachedSong)
+                    if (spec.level != AudioLevel.STANDARD) spec.level.label else ""
+                } else ""
+
+                var savedCoverPath = ""
+                if (scaledBmp != null) {
+                    try {
+                        FileOutputStream(coverCacheFile).use { out ->
+                            scaledBmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                        }
+                        savedCoverPath = coverCacheFile.absolutePath
+                        lastWrittenWidgetCoverPath = curPath
+                    } catch (_: Exception) {}
+                } else if (!hasActiveSession || curPath != lastWrittenWidgetCoverPath) {
+                    lastWrittenWidgetCoverPath = ""
+                    try { coverCacheFile.delete() } catch (_: Exception) {}
+                } else if (coverCacheFile.exists()) {
+                    savedCoverPath = coverCacheFile.absolutePath
+                }
+
+                AuralisWidgetUpdater.requestUpdate(
+                    context = this@PlaybackService,
+                    title = title,
+                    artist = artist,
+                    isPlaying = isPlaying,
+                    hasActiveSession = hasActiveSession,
+                    isFavorite = cachedSong?.isFavorite ?: currentTrackFavorite,
+                    isShuffle = shuffleOn,
+                    qualityLabel = qualityLabel,
+                    coverPath = savedCoverPath,
+                    coverVersion = System.currentTimeMillis(),
+                    bgColorArgb = bgColorInt,
+                    accentColorArgb = accentColorInt
+                )
+            }
         } catch (e: Exception) {
             Log.e("Auralis-Playback", "小组件状态更新失败", e)
         }
@@ -474,7 +1140,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** 获取当前真正处于主导/活跃地位的 ExoPlayer（避免双播放器淡入淡出切换后读错旧实例） */
     private fun getActivePlayer(): ExoPlayer? {
-        val sessionP = mediaSession?.player as? ExoPlayer
+        val sessionP = unwrapExoPlayer(mediaSession?.player)
         if (sessionP != null) return sessionP
         return if (isUsingPlayer2) (player2 ?: player) else (player ?: player2)
     }
@@ -483,7 +1149,7 @@ class PlaybackService : MediaLibraryService() {
         try {
             val p = targetPlayer ?: getActivePlayer() ?: return
             val count = p.mediaItemCount
-            if (count == 0) return // 没有队列（比如从没放过歌），不覆盖上次保存的状态
+            if (count == 0) return
 
             val pathsArray = org.json.JSONArray()
             for (i in 0 until count) {
@@ -502,46 +1168,61 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * App 重新启动、Service 重建时调用：把上次保存的队列恢复出来。
-     * 只 setMediaItems + prepare，不自动 play()——恢复现场，但不要吓到用户突然自己放起歌来。
-     */
-    private fun restorePlaybackState() {
+    private data class SavedQueueSnapshot(
+        val items: List<MediaItem>,
+        val startIndex: Int,
+        val positionMs: Long,
+        val shuffleEnabled: Boolean,
+        val repeatMode: Int
+    )
+
+    private suspend fun loadSavedPlaybackQueue(): SavedQueueSnapshot {
         val prefs = getSharedPreferences(PLAYBACK_STATE_PREFS, Context.MODE_PRIVATE)
-        val pathsJson = prefs.getString(KEY_QUEUE_PATHS, null) ?: return
+        val pathsJson = prefs.getString(KEY_QUEUE_PATHS, null)
+            ?: return SavedQueueSnapshot(emptyList(), 0, 0L, false, Player.REPEAT_MODE_OFF)
         val savedIndex = prefs.getInt(KEY_QUEUE_INDEX, 0)
         val savedPosition = prefs.getLong(KEY_QUEUE_POSITION_MS, 0L)
         val savedShuffle = prefs.getBoolean(KEY_SHUFFLE_ENABLED, false)
         val savedRepeat = prefs.getInt(KEY_REPEAT_MODE, Player.REPEAT_MODE_OFF)
 
+        val pathsArray = org.json.JSONArray(pathsJson)
+        val paths = (0 until pathsArray.length()).map { pathsArray.getString(it) }
+        if (paths.isEmpty()) return SavedQueueSnapshot(emptyList(), 0, 0L, savedShuffle, savedRepeat)
+
+        val dao = AppDatabase.getDatabase(this@PlaybackService).songDao()
+        val mediaItems = mutableListOf<MediaItem>()
+        var adjustedIndex = savedIndex
+        paths.forEachIndexed { i, path ->
+            val song = dao.getSongByPath(path)
+            if (song != null) {
+                mediaItems.add(buildPlayableItem(song))
+            } else if (i < savedIndex) {
+                adjustedIndex--
+            }
+        }
+        val safeIndex = if (mediaItems.isEmpty()) 0 else adjustedIndex.coerceIn(0, mediaItems.size - 1)
+        return SavedQueueSnapshot(mediaItems, safeIndex, savedPosition, savedShuffle, savedRepeat)
+    }
+
+    /**
+     * App 重新启动、Service 重建时调用：把上次保存的队列恢复出来。
+     */
+    private fun restorePlaybackState(autoPlayAfterRestore: Boolean = false) {
         serviceScope.launch {
             try {
-                val pathsArray = org.json.JSONArray(pathsJson)
-                val paths = (0 until pathsArray.length()).map { pathsArray.getString(it) }
-                if (paths.isEmpty()) return@launch
-
-                val dao = AppDatabase.getDatabase(this@PlaybackService).songDao()
-                // 按原顺序逐个查库；歌曲若已被删除/移动就跳过，同时记得同步修正下标
-                val mediaItems = mutableListOf<MediaItem>()
-                var adjustedIndex = savedIndex
-                paths.forEachIndexed { i, path ->
-                    val song = dao.getSongByPath(path)
-                    if (song != null) {
-                        mediaItems.add(buildPlayableItem(song))
-                    } else if (i < savedIndex) {
-                        adjustedIndex-- // 前面的歌被删了，下标要往前挪
-                    }
-                }
-                if (mediaItems.isEmpty()) return@launch
-                val safeIndex = adjustedIndex.coerceIn(0, mediaItems.size - 1)
-
+                val snap = loadSavedPlaybackQueue()
+                if (snap.items.isEmpty()) return@launch
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     val p = player ?: return@withContext
-                    p.shuffleModeEnabled = savedShuffle
-                    p.repeatMode = savedRepeat
-                    p.setMediaItems(mediaItems, safeIndex, savedPosition)
+                    p.shuffleModeEnabled = snap.shuffleEnabled
+                    p.repeatMode = snap.repeatMode
+                    p.setMediaItems(snap.items, snap.startIndex, snap.positionMs)
                     p.prepare()
-                    // 特意不调用 p.play()：只恢复现场，播放与否交给用户自己按
+                    if (autoPlayAfterRestore) {
+                        p.play()
+                    }
+                    syncSessionCustomLayout()
+                    updateWidgetState()
                 }
             } catch (e: Exception) {
                 Log.e("Auralis-Playback", "恢复播放队列失败", e)
@@ -549,35 +1230,53 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun buildPlayableItem(song: Song): MediaItem {
+    private fun buildPlayableItem(song: Song, parentId: String? = null): MediaItem {
+        val physicalPath = CueSheetParser.sourcePath(song.data)
         val artworkUri = Uri.parse(
             "auralis://cover?path=" + URLEncoder.encode(song.data, "UTF-8")
         )
-        return MediaItem.Builder()
+        val metaBuilder = MediaMetadata.Builder()
+            .setTitle(song.title)
+            .setArtist(song.artist)
+            .setAlbumTitle(song.album)
+            .setArtworkUri(artworkUri)
+            .setIsPlayable(true)
+            .setIsBrowsable(false)
+        if (!parentId.isNullOrBlank()) {
+            metaBuilder.setExtras(Bundle().apply { putString("auralis_parent_id", parentId) })
+        }
+        val builder = MediaItem.Builder()
             .setMediaId(song.data)
-            .setUri(song.data)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(song.title)
-                    .setArtist(song.artist)
-                    .setAlbumTitle(song.album)
-                    .setArtworkUri(artworkUri)
-                    .setIsPlayable(true)
-                    .setIsBrowsable(false)
-                    .build()
-            ).build()
+            .setUri(physicalPath)
+            .setMediaMetadata(metaBuilder.build())
+        if (song.cuePath.isNotEmpty() || song.endMs > song.startMs || song.startMs > 0L) {
+            val clip = MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(song.startMs.coerceAtLeast(0L))
+            if (song.endMs > song.startMs) clip.setEndPositionMs(song.endMs)
+            builder.setClippingConfiguration(clip.build())
+        }
+        return builder.build()
     }
 
-    private fun buildBrowsableItem(id: String, title: String, subtitle: String?): MediaItem =
+    private fun buildBrowsableItem(
+        id: String,
+        title: String,
+        subtitle: String?,
+        artworkUri: Uri? = null,
+        mediaType: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+        extras: Bundle? = null
+    ): MediaItem =
         MediaItem.Builder()
             .setMediaId(id)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(title)
                     .setSubtitle(subtitle)
+                    .apply { if (artworkUri != null) setArtworkUri(artworkUri) }
                     .setIsPlayable(false)
                     .setIsBrowsable(true)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                    .setMediaType(mediaType)
+                    .apply { if (extras != null) setExtras(extras) }
                     .build()
             ).build()
 
@@ -847,11 +1546,22 @@ class PlaybackService : MediaLibraryService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (!isCrossfading && !isUsingPlayer2) savePlaybackState(p1)
+                currentBtLyricLine = ""
                 val newPath = mediaItem?.mediaId ?: ""
                 if (newPath.isNotEmpty()) {
                     currentTrackPath = newPath
+                    refreshFavoriteStatusForCurrentTrack(newPath)
                     if (desiredBitPerfect) negotiateBitPerfectForPath(newPath, showToast = false)
+                    loadFallbackLyricsForBt(newPath)
                 }
+                syncSessionCustomLayout()
+                (mediaSession?.player as? BtLyricsForwardingPlayer)?.emitMetadataChanged()
+                updateWidgetState()
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                if (!isCrossfading && !isUsingPlayer2) savePlaybackState(p1)
+                syncSessionCustomLayout()
                 updateWidgetState()
             }
 
@@ -875,11 +1585,28 @@ class PlaybackService : MediaLibraryService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (!isCrossfading && isUsingPlayer2) savePlaybackState(p2)
+                currentBtLyricLine = ""
                 val newPath = mediaItem?.mediaId ?: ""
                 if (newPath.isNotEmpty()) {
                     currentTrackPath = newPath
+                    refreshFavoriteStatusForCurrentTrack(newPath)
                     if (desiredBitPerfect) negotiateBitPerfectForPath(newPath, showToast = false)
+                    loadFallbackLyricsForBt(newPath)
                 }
+                syncSessionCustomLayout()
+                (mediaSession?.player as? BtLyricsForwardingPlayer)?.emitMetadataChanged()
+                updateWidgetState()
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                if (!isCrossfading && isUsingPlayer2) savePlaybackState(p2)
+                syncSessionCustomLayout()
+                updateWidgetState()
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                if (!isCrossfading && isUsingPlayer2) savePlaybackState(p2)
+                syncSessionCustomLayout()
                 updateWidgetState()
             }
 
@@ -887,16 +1614,35 @@ class PlaybackService : MediaLibraryService() {
         })
     }
 
+    private fun loadFallbackLyricsForBt(path: String) {
+        val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("bluetooth_lyrics_enabled", false)) return
+        if (PlayerStateHolder.lrcLoadedForPath.value == path) return
+        serviceScope.launch {
+            val local = try { LrcParser.parse(path) } catch (_: Exception) { emptyList() }
+            if (local.isNotEmpty() && currentTrackPath == path && PlayerStateHolder.lrcLoadedForPath.value != path) {
+                PlayerStateHolder.updateLyrics(path, local)
+            }
+        }
+    }
+
     private fun createPlayer(
         renderersFactory: DefaultRenderersFactory,
         audioAttributes: AudioAttributes,
         loadControl: DefaultLoadControl
     ): ExoPlayer {
+        val preferredDev = _preferredOutputDeviceId.value?.let { id ->
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == id }
+        }
         return ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this, createExtractorsFactory()))
             .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .setLoadControl(loadControl)
-            .build()
+            .build().apply {
+                if (preferredDev != null) setPreferredAudioDevice(preferredDev)
+            }
     }
 
     fun applyDsdOutputMode(modePref: String) {
@@ -1058,7 +1804,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         isUsingPlayer2 = false
-        mediaSession?.player = newP1
+        mediaSession?.player = sessionWrapperFor(newP1)
         val oldP1 = player
         val oldP2 = player2
         player = newP1
@@ -1085,10 +1831,10 @@ class PlaybackService : MediaLibraryService() {
     private val fadeTag = "Auralis-Fade"
 
     /** 日志里用 P1/P2 代替一长串对象地址，一眼看出是哪个播放器。 */
-    private fun pid(p: Player?): String = when {
-        p == null -> "null"
-        p === player -> "P1"
-        p === player2 -> "P2"
+    private fun pid(p: Player?): String = when (unwrapExoPlayer(p) ?: p) {
+        null -> "null"
+        player -> "P1"
+        player2 -> "P2"
         else -> "?"
     }
 
@@ -1168,6 +1914,7 @@ class PlaybackService : MediaLibraryService() {
         if (fadePhase != FadePhase.IDLE) return
         if (!mainPlayer.isPlaying) return
         val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("enable_gapless", false)) return
         if (!prefs.getBoolean("smart_cut_enabled", false)) return
         // 跳过开头静音：每首歌只处理一次（分析结果出来之前先等，别误判）
         val curPath = mainPlayer.currentMediaItem?.mediaId
@@ -1216,7 +1963,7 @@ class PlaybackService : MediaLibraryService() {
         if (fadePhase == FadePhase.RUNNING) return
 
         // 会话里的播放器才是"真正在播的那个"，以它为准校正 isUsingPlayer2，不让两边对不上
-        val sessionPlayer = mediaSession?.player
+        val sessionPlayer = unwrapExoPlayer(mediaSession?.player)
         if (sessionPlayer != null && sessionPlayer !== mainPlayer) {
             Log.e(fadeTag, "主播放器与会话播放器不一致: main=${pid(mainPlayer)} session=${pid(sessionPlayer)} usingP2=$isUsingPlayer2，按会话校正")
             isUsingPlayer2 = (sessionPlayer === player2)
@@ -1235,7 +1982,8 @@ class PlaybackService : MediaLibraryService() {
         }
 
         val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
-        val crossfadeSecs = prefs.getFloat("crossfade_duration", 0f)
+        val gaplessOn = prefs.getBoolean("enable_gapless", false)
+        val crossfadeSecs = if (gaplessOn) 0f else prefs.getFloat("crossfade_duration", 0f)
         if (crossfadeSecs <= 0f) {
             if (fadePhase == FadePhase.PENDING) cancelPendingCrossfade(shadowPlayer, "淡入淡出被关闭")
             return
@@ -1303,7 +2051,7 @@ class PlaybackService : MediaLibraryService() {
             val commit = Runnable {
                 val remainNow = duration - mainPlayer.currentPosition
                 val stillOk = fadePhase == FadePhase.PENDING && gen == fadeGeneration &&
-                        mediaSession?.player === mainPlayer && mainPlayer.isPlaying &&
+                        unwrapExoPlayer(mediaSession?.player) === mainPlayer && mainPlayer.isPlaying &&
                         mainPlayer.duration > 0 && remainNow <= crossfadeMs + 1500L
                 if (!stillOk) {
                     cancelPendingCrossfade(shadowPlayer, "提交前校验失败 phase=$fadePhase gen=$gen/$fadeGeneration session=${pid(mediaSession?.player)} playing=${mainPlayer.isPlaying} remain=$remainNow")
@@ -1322,7 +2070,7 @@ class PlaybackService : MediaLibraryService() {
                 savePlaybackState(shadowPlayer)
                 crossfadeHandler.postDelayed({
                     try {
-                        mediaSession?.player = shadowPlayer
+                        mediaSession?.player = sessionWrapperFor(shadowPlayer)
                         Log.i(fadeTag, "会话播放器已切到 ${pid(shadowPlayer)}，新歌=${shadowPlayer.currentMediaItem?.mediaId}")
                         savePlaybackState(shadowPlayer)
                         val idx = mainPlayer.currentMediaItemIndex
@@ -1382,7 +2130,7 @@ class PlaybackService : MediaLibraryService() {
                 fadeInPlayer.volume = targetVolume
                 fadeOutPlayer.pause()
                 // 绝不清空"会话当前的播放器"——清空它界面就会收到 title=null
-                if (fadeOutPlayer === mediaSession?.player) {
+                if (fadeOutPlayer === unwrapExoPlayer(mediaSession?.player)) {
                     Log.e(fadeTag, "淡出的播放器就是会话当前播放器，已跳过 clearMediaItems（旧版这里会让界面标题变 null 然后闪退）")
                 } else {
                     fadeOutPlayer.clearMediaItems()
@@ -1821,6 +2569,11 @@ class PlaybackService : MediaLibraryService() {
                                         ?: if (physicalPath != path) CoverArtCache.loadBitmapFromDisk(this@PlaybackService, physicalPath) else null
                                     if (finalBitmap != null) Log.d("PlaybackService", "磁盘缓存封面命中")
                                 }
+                                // 同目录外置封面（cover/folder/front/album/artwork）
+                                if (finalBitmap == null) {
+                                    finalBitmap = CoverArtCache.decodeFolderCover(physicalPath, 1024)
+                                    if (finalBitmap != null) Log.d("PlaybackService", "目录外置封面命中")
+                                }
                                 // MediaStore
                                 if (finalBitmap == null) {
                                     finalBitmap = CoverArtCache.loadAlbumArtFromMediaStore(this@PlaybackService, physicalPath)
@@ -1869,18 +2622,36 @@ class PlaybackService : MediaLibraryService() {
                     Log.e("PlaybackService", "封面加载链路异常: ${e.message}")
                 } finally {
                     if (finalBitmap == null) {
-                        finalBitmap = try {
-                            android.graphics.BitmapFactory.decodeResource(
-                                resources, R.drawable.ic_notification_logo
-                            )
-                        } catch (_: Exception) {
-                            Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-                        }
+                        finalBitmap = buildStyledFallbackCoverBitmap()
                     }
                     future.set(finalBitmap)
                 }
             }
             return future
+        }
+
+        private fun buildStyledFallbackCoverBitmap(): Bitmap {
+            val size = 256
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.shader = android.graphics.LinearGradient(
+                0f, 0f, size.toFloat(), size.toFloat(),
+                intArrayOf(0xFF1A2238.toInt(), 0xFF283C63.toInt(), 0xFF141824.toInt()),
+                null,
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
+            val icon = androidx.core.content.ContextCompat.getDrawable(
+                this@PlaybackService, R.drawable.ic_notification_logo
+            )
+            if (icon != null) {
+                icon.setTint(0xFFDCE6FF.toInt())
+                val pad = size / 4
+                icon.setBounds(pad, pad, size - pad, size - pad)
+                icon.draw(canvas)
+            }
+            return bmp
         }
     }
 }

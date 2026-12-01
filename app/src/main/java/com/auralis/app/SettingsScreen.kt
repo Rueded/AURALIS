@@ -580,21 +580,51 @@ fun SettingsScreen(
                         }
 
                         SettingsSection(stringResource(R.string.crossfade_title), Icons.Outlined.CompareArrows, accent) {
+                            var gaplessOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("enable_gapless", false)) }
+                            var crossfadeSecs by remember(syncRestoreEpoch) { mutableFloatStateOf(prefs.getFloat("crossfade_duration", 0f)) }
+                            var smartCutOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("smart_cut_enabled", false)) }
+
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.GraphicEq,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.gapless_title),
+                                    subtitle = stringResource(R.string.gapless_subtitle),
+                                    checked = gaplessOn,
+                                    onToggle = { enable ->
+                                        gaplessOn = enable
+                                        val editor = prefs.edit().putBoolean("enable_gapless", enable)
+                                        if (enable) {
+                                            crossfadeSecs = 0f
+                                            smartCutOn = false
+                                            editor.putFloat("crossfade_duration", 0f)
+                                                .putBoolean("smart_cut_enabled", false)
+                                        }
+                                        editor.apply()
+                                    }
+                                )
+                            )
+                            SettingsDivider()
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                                var crossfadeSecs by remember(syncRestoreEpoch) { mutableFloatStateOf(prefs.getFloat("crossfade_duration", 0f)) }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Outlined.CompareArrows, null, tint = if (crossfadeSecs > 0f) accent else mutedIcon, modifier = Modifier.size(22.dp))
+                                        Icon(Icons.Outlined.CompareArrows, null, tint = if (crossfadeSecs > 0f && !gaplessOn) accent else mutedIcon, modifier = Modifier.size(22.dp))
                                         Spacer(Modifier.width(14.dp))
                                         Text(stringResource(R.string.crossfade_title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                     }
-                                    Text(if (crossfadeSecs > 0) "${crossfadeSecs.toInt()}s" else stringResource(R.string.state_off), style = MaterialTheme.typography.bodySmall, color = accent, fontWeight = FontWeight.Bold)
+                                    Text(if (crossfadeSecs > 0 && !gaplessOn) "${crossfadeSecs.toInt()}s" else stringResource(R.string.state_off), style = MaterialTheme.typography.bodySmall, color = accent, fontWeight = FontWeight.Bold)
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text(stringResource(R.string.crossfade_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 36.dp))
                                 Slider(
                                     value = crossfadeSecs,
-                                    onValueChange = { crossfadeSecs = it },
+                                    onValueChange = {
+                                        crossfadeSecs = it
+                                        if (it > 0f && gaplessOn) {
+                                            gaplessOn = false
+                                            prefs.edit().putBoolean("enable_gapless", false).apply()
+                                        }
+                                    },
                                     onValueChangeFinished = { prefs.edit().putFloat("crossfade_duration", crossfadeSecs).apply() },
                                     valueRange = 0f..10f,
                                     steps = 9,
@@ -602,18 +632,42 @@ fun SettingsScreen(
                                 )
                             }
                             SettingsDivider()
-                            var smartCutOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("smart_cut_enabled", false)) }
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.SkipNext,
                                     iconTint = accent,
                                     title = stringResource(R.string.smart_cut_title),
                                     subtitle = stringResource(R.string.smart_cut_subtitle),
-                                    checked = smartCutOn,
-                                    onToggle = { smartCutOn = it; prefs.edit().putBoolean("smart_cut_enabled", it).apply() }
+                                    checked = smartCutOn && !gaplessOn,
+                                    onToggle = {
+                                        smartCutOn = it
+                                        val ed = prefs.edit().putBoolean("smart_cut_enabled", it)
+                                        if (it && gaplessOn) {
+                                            gaplessOn = false
+                                            ed.putBoolean("enable_gapless", false)
+                                        }
+                                        ed.apply()
+                                    }
                                 )
                             )
-                            AnimatedVisibility(visible = smartCutOn, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
+                            SettingsDivider()
+                            var autoDeviceEq by remember(syncRestoreEpoch) {
+                                mutableStateOf(DeviceEqProfileStore.isAutoSwitchEnabled(context))
+                            }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.Headset,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.device_eq_auto_switch_title),
+                                    subtitle = stringResource(R.string.device_eq_auto_switch_subtitle),
+                                    checked = autoDeviceEq,
+                                    onToggle = {
+                                        autoDeviceEq = it
+                                        DeviceEqProfileStore.setAutoSwitchEnabled(context, it)
+                                    }
+                                )
+                            )
+                            AnimatedVisibility(visible = smartCutOn && !gaplessOn, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                                     var thresholdSel by remember(syncRestoreEpoch) { mutableFloatStateOf(prefs.getFloat("smart_cut_threshold_db", -60f)) }
                                     Text(stringResource(R.string.smart_cut_threshold_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -743,7 +797,10 @@ fun SettingsScreen(
                                 var coverStyleSel by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("cover_style", "card") ?: "card") }
                                 Text(stringResource(R.string.cover_style_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                ) {
                                     listOf(
                                         "card" to stringResource(R.string.cover_style_card),
                                         "vinyl" to stringResource(R.string.cover_style_vinyl),
@@ -752,7 +809,7 @@ fun SettingsScreen(
                                         FilterChip(
                                             selected = coverStyleSel == key,
                                             onClick = { coverStyleSel = key; prefs.edit().putString("cover_style", key).apply() },
-                                            label = { Text(label, fontSize = 12.sp) }
+                                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                                         )
                                     }
                                 }
@@ -761,7 +818,10 @@ fun SettingsScreen(
                                 var tabletPanelSel by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("tablet_side_panel", "minimal") ?: "minimal") }
                                 Text(stringResource(R.string.tablet_side_panel_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                ) {
                                     listOf(
                                         "minimal" to stringResource(R.string.tablet_panel_minimal),
                                         "queue" to stringResource(R.string.tablet_panel_queue),
@@ -770,7 +830,7 @@ fun SettingsScreen(
                                         FilterChip(
                                             selected = tabletPanelSel == key,
                                             onClick = { tabletPanelSel = key; prefs.edit().putString("tablet_side_panel", key).apply() },
-                                            label = { Text(label, fontSize = 12.sp) }
+                                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                                         )
                                     }
                                 }
@@ -844,6 +904,21 @@ fun SettingsScreen(
                             AnimatedVisibility(visible = enableLyricsOverlay, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
                                 LyricsOverlayStylePanel(prefs, syncRestoreEpoch)
                             }
+                            SettingsDivider()
+                            var btLyricsOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("bluetooth_lyrics_enabled", false)) }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.BluetoothAudio,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.bt_lyrics_title),
+                                    subtitle = stringResource(R.string.bt_lyrics_subtitle),
+                                    checked = btLyricsOn,
+                                    onToggle = {
+                                        btLyricsOn = it
+                                        prefs.edit().putBoolean("bluetooth_lyrics_enabled", it).apply()
+                                    }
+                                )
+                            )
                         }
 
                         SettingsSection(stringResource(R.string.settings_section_lyrics), Icons.Outlined.Lyrics, accent) {

@@ -58,6 +58,12 @@ object AudioCache {
     /** 某首歌的封面后来才抓到 / 更新了：列表里对应的行收到后重新取图。 */
     val coverUpdates: SharedFlow<String> = _coverUpdates
 
+    /** 细粒度 Compose 快照版本号：每行只订阅自己路径的版本，避免每个缩略图开 SharedFlow + StateFlow 协程。 */
+    val coverVersions = androidx.compose.runtime.mutableStateMapOf<String, Int>()
+    private fun bumpCoverVersion(path: String) {
+        coverVersions[path] = (coverVersions[path] ?: 0) + 1
+    }
+
     // ── 内存缓存 ─────────────────────────────────────────────────────────────
 
     /** 内存里只放缩略图；传进来的是全屏大图时先缩小。 */
@@ -65,6 +71,7 @@ object AudioCache {
         val thumb = toThumbImage(bmp)
         val existing = memoryCache.get(path)
         memoryCache.put(path, CachedAudioInfo(existing?.spec, thumb))
+        bumpCoverVersion(path)
     }
 
     private fun toThumbImage(bmp: ImageBitmap): ImageBitmap {
@@ -77,8 +84,14 @@ object AudioCache {
         } catch (e: Throwable) { bmp }
     }
 
-    fun removeFromMemory(path: String) { memoryCache.remove(path) }
-    fun clearMemory() { memoryCache.evictAll() }
+    fun removeFromMemory(path: String) {
+        memoryCache.remove(path)
+        bumpCoverVersion(path)
+    }
+    fun clearMemory() {
+        memoryCache.evictAll()
+        coverVersions.clear()
+    }
     fun getFromMemory(path: String): CachedAudioInfo? = memoryCache.get(path)
 
     // ── 阶段 1：瞬间音质标 ───────────────────────────────────────────────────
@@ -242,6 +255,9 @@ object AudioCache {
             fromNetworkStore = source != null
         }
         if (source == null) {
+            source = CoverArtCache.decodeFolderCover(song.data, 1024)
+        }
+        if (source == null) {
             source = try {
                 val isUnknownAlbum = song.album.isBlank() || song.album.equals("Unknown", true) ||
                         song.album.equals("Unknown album", true) || song.album.equals("Music", true) || song.album == "未知专辑"
@@ -279,6 +295,7 @@ object AudioCache {
                         SongMetaStore.update(app, song) { it.coverState = COVER_NETWORK; it.coverCheckedAt = System.currentTimeMillis() }
                         val old = memoryCache.get(song.data)
                         memoryCache.put(song.data, CachedAudioInfo(old?.spec, thumb.asImageBitmap()))
+                        bumpCoverVersion(song.data)
                         if (song.data == PlayerStateHolder.currentPath) {
                             // 联网拿到的是新封面：允许重新取色
                             PlayerStateHolder.updateFromBitmap(hi, song.data, force = true)

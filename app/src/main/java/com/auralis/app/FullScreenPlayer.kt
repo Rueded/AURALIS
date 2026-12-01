@@ -31,9 +31,14 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -56,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -204,7 +210,7 @@ fun FullScreenPlayer(
             prefs.edit().putBoolean("keep_screen_on", isKeepScreenOn).apply()
         }
 
-        var currentPosition by remember { mutableLongStateOf(0L) }
+        val positionState = remember { mutableLongStateOf(0L) }
         var duration by remember { mutableLongStateOf(0L) }
         var isDraggingSlider by remember { mutableStateOf(false) }
         var sliderProgress by remember { mutableFloatStateOf(0f) }
@@ -314,10 +320,13 @@ fun FullScreenPlayer(
         val enableOnlineLyrics = rememberPrefBoolean(prefs, "enable_online_lyrics", true)
         val listState = rememberLazyListState()
         val isUserDraggingLyrics by listState.interactionSource.collectIsDraggedAsState()
+        val externalLyricsInteraction = remember { MutableInteractionSource() }
+        val isExternalDraggingLyrics by externalLyricsInteraction.collectIsDraggedAsState()
+        val anyLyricsDragging = isUserDraggingLyrics || isExternalDraggingLyrics
         var isLyricsPausedForInteraction by remember { mutableStateOf(false) }
         val lyricsBlurModePref = rememberPrefString(prefs, "lyrics_blur_mode", "next")
-        LaunchedEffect(isUserDraggingLyrics) {
-            if (isUserDraggingLyrics) {
+        LaunchedEffect(anyLyricsDragging) {
+            if (anyLyricsDragging) {
                 isLyricsPausedForInteraction = true
             } else if (isLyricsPausedForInteraction) {
                 delay(2800)
@@ -329,6 +338,7 @@ fun FullScreenPlayer(
         var showTagEditor by remember { mutableStateOf(false) }
         var showEqDialog by remember { mutableStateOf(false) }
         var showQualitySheet by remember { mutableStateOf(false) }
+        var showOutputDeviceSheet by remember { mutableStateOf(false) }
         var showSpeedSheet by remember { mutableStateOf(false) }
         var showSleepTimerSheet by remember { mutableStateOf(false) }
         var showArtistPickerSheet by remember { mutableStateOf(false) }
@@ -397,11 +407,23 @@ fun FullScreenPlayer(
         var isDraggingVolume by remember { mutableStateOf(false) }
         var preMuteVolume by remember { mutableFloatStateOf(maxVolume / 3f) }
 
-        LaunchedEffect(Unit) {
-            while (true) {
-                val v = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
-                if (!isDraggingVolume) currentVolume = v
-                delay(500)
+        DisposableEffect(context, audioManager) {
+            val volReceiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (!isDraggingVolume) {
+                        currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                    }
+                }
+            }
+            val filter = android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            androidx.core.content.ContextCompat.registerReceiver(
+                context,
+                volReceiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+            )
+            onDispose {
+                try { context.unregisterReceiver(volReceiver) } catch (_: Exception) {}
             }
         }
 
@@ -418,9 +440,11 @@ fun FullScreenPlayer(
         }
 
 
-        val currentLyricIndex = remember(currentPosition, lrcLines, lyricOffsetMs) {
-            if (lrcLines.isEmpty()) -1
-            else lrcLines.indexOfLast { it.timeMs <= currentPosition + lyricOffsetMs }.coerceAtLeast(0)
+        val currentLyricIndex by remember(lrcLines, lyricOffsetMs) {
+            derivedStateOf {
+                if (lrcLines.isEmpty()) -1
+                else lrcLines.indexOfLast { it.timeMs <= positionState.longValue + lyricOffsetMs }.coerceAtLeast(0)
+            }
         }
 
 // 当前激活的时间戳（用于让同时间戳的所有行都高亮）
@@ -499,9 +523,10 @@ fun FullScreenPlayer(
         LaunchedEffect(mediaController) {
             while (true) {
                 if (!isDraggingSlider) {
-                    currentPosition = mediaController?.currentPosition ?: 0L
+                    val pos = mediaController?.currentPosition ?: 0L
+                    positionState.longValue = pos
                     duration = mediaController?.duration?.coerceAtLeast(1L) ?: 1L
-                    if (abLoopStart >= 0 && abLoopEnd > abLoopStart && currentPosition >= abLoopEnd) mediaController?.seekTo(
+                    if (abLoopStart >= 0 && abLoopEnd > abLoopStart && pos >= abLoopEnd) mediaController?.seekTo(
                         abLoopStart
                     )
                 }
@@ -1052,10 +1077,25 @@ fun FullScreenPlayer(
                                 hasCheckedCover = true
                             }
 
+                            var heartBurstKey by remember { mutableIntStateOf(0) }
+                            val heartBurstScale = remember { Animatable(0f) }
+                            val heartBurstAlpha = remember { Animatable(0f) }
+                            LaunchedEffect(heartBurstKey) {
+                                if (heartBurstKey > 0) {
+                                    heartBurstScale.snapTo(0.35f)
+                                    heartBurstAlpha.snapTo(1f)
+                                    heartBurstScale.animateTo(1.22f, spring(dampingRatio = 0.45f, stiffness = 500f))
+                                    heartBurstScale.animateTo(1.0f, tween(140))
+                                    delay(220)
+                                    heartBurstAlpha.animateTo(0f, tween(280, easing = FastOutSlowInEasing))
+                                }
+                            }
+
                             val doubleTapGesture = Modifier.pointerInput(path) {
                                 detectTapGestures(
                                     onTap = { onCoverTap?.invoke() },
                                     onDoubleTap = {
+                                        heartBurstKey++
                                         if (!isFavorite) {
                                             haptics.confirm()
                                             onFavoriteClick()
@@ -1064,35 +1104,53 @@ fun FullScreenPlayer(
                                                 context.getString(R.string.added_to_favorites),
                                                 Toast.LENGTH_SHORT
                                             ).show()
+                                        } else {
+                                            haptics.tap()
                                         }
                                     }
                                 )
                             }
 
                             val displayBitmap = highResBitmap ?: instantCached
-                            when {
-                                displayBitmap != null -> {
-                                    Image(
-                                        bitmap = displayBitmap,
-                                        contentDescription = "Cover",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = imageModifier.then(doubleTapGesture)
-                                    )
+                            Box(modifier = imageModifier.then(doubleTapGesture), contentAlignment = Alignment.Center) {
+                                when {
+                                    displayBitmap != null -> {
+                                        Image(
+                                            bitmap = displayBitmap,
+                                            contentDescription = "Cover",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    hasCheckedCover -> {
+                                        AdvancedFluidCover(
+                                            seedString = path,
+                                            customColors = remember(path) { generateElegantColors(path) },
+                                            iconSize = 64.dp,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    else -> {
+                                        // 极短解码窗口内保持中性微透底板，仅在确认无封面时才展现兜底渐变
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+                                        )
+                                    }
                                 }
-                                hasCheckedCover -> {
-                                    AdvancedFluidCover(
-                                        seedString = path,
-                                        customColors = remember(path) { generateElegantColors(path) },
-                                        iconSize = 64.dp,
-                                        modifier = imageModifier.then(doubleTapGesture)
-                                    )
-                                }
-                                else -> {
-                                    // 极短解码窗口内保持中性微透底板，仅在确认无封面时才展现兜底渐变
-                                    Box(
-                                        modifier = imageModifier
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
-                                            .then(doubleTapGesture)
+                                if (heartBurstAlpha.value > 0.01f) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Favorite,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFF4D6D),
+                                        modifier = Modifier
+                                            .size(84.dp)
+                                            .graphicsLayer {
+                                                scaleX = heartBurstScale.value
+                                                scaleY = heartBurstScale.value
+                                                alpha = heartBurstAlpha.value
+                                            }
                                     )
                                 }
                             }
@@ -1103,146 +1161,30 @@ fun FullScreenPlayer(
         }
 
         val tabletSidePanel = rememberPrefString(prefs, "tablet_side_panel", "minimal")
+        val sideQueueVisible = isLandscape && !isCompactLandscape && tabletNoLyrics &&
+            (tabletSidePanel == "queue" || tabletSidePanel == "full")
+        LaunchedEffect(sideQueueVisible) {
+            if (sideQueueVisible && queueOpen) queueOpen = false
+        }
         val rhythmBarEnabled = rememberPrefBoolean(prefs, "rhythm_bar_enabled", true)
 
-        // 播放队列（不再是弹窗）：可内嵌到歌词区 / 封面区 / 平板侧栏，支持滚动、长按拖动排序、点击跳转、一键定位与移出队列
+        // 播放队列（不再是弹窗）：可内嵌到歌词区 / 封面区 / 平板侧栏，支持滚动、长按拖动排序、左滑移除、去重与存为歌单
         @Composable
         fun QueueContent(
             modifier: Modifier = Modifier,
             showHeader: Boolean = true,
+            externalSaveTrigger: Int = 0,
             onPick: () -> Unit = {},
             onClose: () -> Unit = {}
         ) {
-            val playlistState = rememberLazyListState()
-            val currentIndex = mediaController?.currentMediaItemIndex ?: -1
-            LaunchedEffect(Unit) {
-                if (currentIndex >= 0) playlistState.scrollToItem(maxOf(0, currentIndex - 1))
-            }
-                Column(modifier = modifier.fillMaxWidth()) {
-                    if (showHeader) PlaylistQueueHeader(
-                        songCount = mediaController?.mediaItemCount ?: 0,
-                        onDismiss = onClose,
-                        onLocateCurrent = if (currentIndex >= 0) {
-                            { scope.launch { playlistState.animateScrollToItem(maxOf(0, currentIndex - 2)) } }
-                        } else null
-                    )
-                    val count = mediaController?.mediaItemCount ?: 0
-                    val currentList = remember(mediaController?.mediaItemCount) {
-                        mutableStateListOf<MediaItem?>().apply {
-                            for (i in 0 until count) add(mediaController?.getMediaItemAt(i))
-                        }
-                    }
-                    val playingMediaId = mediaController?.currentMediaItem?.mediaId
-                    var draggedItemIndex by remember { mutableStateOf<Int?>(null) }
-                    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-                    LazyColumn(
-                        state = playlistState,
-                        modifier = Modifier.fillMaxWidth().weight(1f)
-                    ) {
-                        itemsIndexed(
-                            items = currentList,
-                            key = { index, item -> "${item?.mediaId ?: "item"}_$index" }
-                        ) { index, item ->
-                            val isCurrentPlaying = playingMediaId == item?.mediaId;
-                            val isBeingDragged = draggedItemIndex == index;
-                            val itemHeightPx = with(LocalDensity.current) { 48.dp.toPx() };
-                            val hoveredIndex = draggedItemIndex?.let {
-                                (it + (dragOffsetY / itemHeightPx).roundToInt()).coerceIn(
-                                    0,
-                                    (currentList.size - 1).coerceAtLeast(0)
-                                )
-                            }
-                            val targetTranslationY =
-                                if (isBeingDragged) dragOffsetY else if (draggedItemIndex != null && hoveredIndex != null) {
-                                    if (draggedItemIndex!! < hoveredIndex && index in (draggedItemIndex!! + 1)..hoveredIndex) -itemHeightPx else if (draggedItemIndex!! > hoveredIndex && index in hoveredIndex until draggedItemIndex!!) itemHeightPx else 0f
-                                } else 0f
-                            val animatedTranslationY by animateFloatAsState(
-                                targetValue = targetTranslationY,
-                                label = "drag"
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    .zIndex(if (isBeingDragged) 1f else 0f)
-                                    .graphicsLayer {
-                                        translationY = animatedTranslationY
-                                        scaleX = if (isBeingDragged) 1.03f else 1f
-                                        scaleY = if (isBeingDragged) 1.03f else 1f
-                                        shadowElevation = if (isBeingDragged) 8f else 0f
-                                        alpha = if (isBeingDragged) 0.92f else 1f
-                                    }
-                                    .pointerInput(item?.mediaId) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = {
-                                                draggedItemIndex = index; dragOffsetY = 0f
-                                            },
-                                            onDragEnd = {
-                                                val from = draggedItemIndex;
-                                                val offset = dragOffsetY; draggedItemIndex =
-                                                null; dragOffsetY = 0f; if (from != null && currentList.isNotEmpty()) {
-                                                val to =
-                                                    (from + (offset / itemHeightPx).roundToInt()).coerceIn(
-                                                        0,
-                                                        currentList.size - 1
-                                                    ); if (from != to) {
-                                                    val movedItem =
-                                                        currentList.removeAt(from); currentList.add(
-                                                        to,
-                                                        movedItem
-                                                    ); mediaController?.moveMediaItem(from, to)
-                                                }
-                                            }
-                                            },
-                                            onDragCancel = {
-                                                draggedItemIndex = null; dragOffsetY = 0f
-                                            },
-                                            onDrag = { change, dragAmount -> change.consume(); dragOffsetY += dragAmount.y })
-                                    }.clickable {
-                                        val realIdx =
-                                            (0 until (mediaController?.mediaItemCount ?: 0)).find { mediaController?.getMediaItemAt(it)?.mediaId == item?.mediaId }; if (realIdx != null) {
-                                        mediaController?.seekTo(realIdx, 0L); mediaController?.play()
-                                    }; onPick()
-                                    },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                PlaylistQueueRow(
-                                    index = index + 1,
-                                    title = item?.mediaMetadata?.title?.toString() ?: stringResource(R.string.unknown_value),
-                                    artist = item?.mediaMetadata?.artist?.toString(),
-                                    isPlaying = isCurrentPlaying,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (!isCurrentPlaying && currentList.size > 1) {
-                                    IconButton(
-                                        onClick = {
-                                            val realCount = mediaController?.mediaItemCount ?: 0
-                                            val realIdx = (0 until realCount).find { mediaController?.getMediaItemAt(it)?.mediaId == item?.mediaId }
-                                            if (realIdx != null) {
-                                                mediaController?.removeMediaItem(realIdx)
-                                                if (index in currentList.indices) currentList.removeAt(index)
-                                            }
-                                        },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Close,
-                                            stringResource(R.string.action_remove_from_queue),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(0.45f),
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                Icon(
-                                    Icons.Filled.DragHandle,
-                                    stringResource(R.string.action_drag_to_reorder),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(0.4f),
-                                    modifier = Modifier.padding(start = 2.dp, end = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+            PlayerQueuePanel(
+                mediaController = mediaController,
+                modifier = modifier,
+                showHeader = showHeader,
+                externalSaveTrigger = externalSaveTrigger,
+                onPick = onPick,
+                onClose = onClose
+            )
         }
 
         // ───────── 工具区 ─────────
@@ -1294,12 +1236,13 @@ fun FullScreenPlayer(
                     onClick = {
                         when {
                             abLoopStart < 0 -> {
-                                abLoopStart = currentPosition
+                                abLoopStart = positionState.longValue
                                 Toast.makeText(context, context.getString(R.string.ab_point_a_set), Toast.LENGTH_SHORT).show()
                             }
                             abLoopEnd < 0 -> {
-                                if (currentPosition > abLoopStart) {
-                                    abLoopEnd = currentPosition
+                                val cur = positionState.longValue
+                                if (cur > abLoopStart) {
+                                    abLoopEnd = cur
                                     Toast.makeText(context, context.getString(R.string.ab_point_b_set), Toast.LENGTH_SHORT).show()
                                 } else {
                                     Toast.makeText(context, context.getString(R.string.ab_point_b_must_after_a), Toast.LENGTH_SHORT).show()
@@ -1380,7 +1323,7 @@ fun FullScreenPlayer(
                     .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
                     .drawWithContent {
                         drawContent()
-                        if (moreToolsExpanded && scroll.canScrollForward) {
+                        if (scroll.canScrollForward) {
                             drawRect(
                                 brush = Brush.horizontalGradient(0f to Color.Black, 0.86f to Color.Black, 1f to Color.Transparent, startX = 0f, endX = size.width),
                                 blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
@@ -1389,50 +1332,46 @@ fun FullScreenPlayer(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (!moreToolsExpanded) {
-                    // 两侧等宽权重翼栏 + 居中 EQ：保证 EQ 与上方主播放键严格垂直中线对齐
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = if (isLandscape) 0.dp else 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                Row(
+                    modifier = Modifier.horizontalScroll(scroll).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AnimatedVisibility(
+                        visible = !moreToolsExpanded,
+                        enter = fadeIn(tween(200)) + expandHorizontally(tween(280), expandFrom = Alignment.Start),
+                        exit = fadeOut(tween(140)) + shrinkHorizontally(tween(260), shrinkTowards = Alignment.Start)
                     ) {
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ToolIconButton(
-                                    icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                    description = if (isFavorite) stringResource(R.string.favorite_added) else stringResource(R.string.favorite_add),
-                                    selected = isFavorite,
-                                    tint = if (isFavorite) MaterialTheme.colorScheme.error else null,
-                                    onClick = onFavoriteClick
-                                )
-                                Spacer(Modifier.width(10.dp))
-                            }
-                        }
-                        PlayerToolChip(label = "EQ", selected = false, onClick = { showEqDialog = true })
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Spacer(Modifier.width(10.dp))
-                                ToolIconButton(
-                                    icon = Icons.Filled.MoreHoriz,
-                                    description = stringResource(R.string.player_more),
-                                    selected = false,
-                                    onClick = { moreToolsExpanded = true }
-                                )
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ToolIconButton(
+                                icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                description = if (isFavorite) stringResource(R.string.favorite_added) else stringResource(R.string.favorite_add),
+                                selected = isFavorite,
+                                tint = if (isFavorite) MaterialTheme.colorScheme.error else null,
+                                onClick = onFavoriteClick
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            PlayerToolChip(label = "EQ", selected = false, onClick = { showEqDialog = true })
+                            Spacer(Modifier.width(8.dp))
                         }
                     }
-                } else {
-                    Row(
-                        modifier = Modifier.horizontalScroll(scroll).padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    ToolIconButton(
+                        icon = if (moreToolsExpanded) Icons.Filled.ChevronLeft else Icons.Filled.MoreHoriz,
+                        description = stringResource(R.string.player_more),
+                        selected = moreToolsExpanded,
+                        onClick = { moreToolsExpanded = !moreToolsExpanded }
+                    )
+                    AnimatedVisibility(
+                        visible = moreToolsExpanded,
+                        enter = fadeIn(tween(220)) + expandHorizontally(tween(280), expandFrom = Alignment.Start),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(240), shrinkTowards = Alignment.Start)
                     ) {
-                        ToolIconButton(
-                            icon = Icons.Filled.ChevronLeft,
-                            description = stringResource(R.string.player_more),
-                            selected = true,
-                            onClick = { moreToolsExpanded = false }
-                        )
-                        ExtraToolChips()
+                        Row(
+                            modifier = Modifier.padding(start = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ExtraToolChips()
+                        }
                     }
                 }
             }
@@ -1484,8 +1423,9 @@ fun FullScreenPlayer(
         // ───────── 进度区 ─────────
         @Composable
         fun ProgressPart(isLandscapeLayout: Boolean, compact: Boolean = false) {
+            val curPos = positionState.longValue
             val actualProgress =
-                if (duration > 0) currentPosition.toFloat() / duration.toFloat() else 0f
+                if (duration > 0) curPos.toFloat() / duration.toFloat() else 0f
             val accentColor = accentColorAnim.value
             val startDrag = {
                 if (!isDraggingSlider) {
@@ -1503,8 +1443,9 @@ fun FullScreenPlayer(
             val endDrag = {
                 isDraggingSlider = false
                 scrubState.isDragging = false
-                mediaController?.seekTo((sliderProgress * duration).toLong())
-                currentPosition = (sliderProgress * duration).toLong()
+                val targetPos = (sliderProgress * duration).toLong()
+                mediaController?.seekTo(targetPos)
+                positionState.longValue = targetPos
                 isLyricsPausedForInteraction = false
             }
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1537,7 +1478,7 @@ fun FullScreenPlayer(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(formatTime(currentPosition), style = MaterialTheme.typography.labelMedium)
+                    Text(formatTime(curPos), style = MaterialTheme.typography.labelMedium)
                     if (abLoopStart >= 0) Text(
                         if (abLoopEnd >= 0) "A:${formatTime(abLoopStart)} ↔ B:${formatTime(abLoopEnd)}" else "A:${formatTime(abLoopStart)} → ?",
                         style = MaterialTheme.typography.labelSmall,
@@ -1762,14 +1703,16 @@ fun FullScreenPlayer(
             if (lrcLines.isNotEmpty()) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().verticalFadeEdges().onSizeChanged { lyricsViewportPx = it.height }.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onLyricsTap() },
+                    modifier = Modifier.fillMaxSize().verticalFadeEdges().onSizeChanged { lyricsViewportPx = it.height }
+                        .tapOnlyWithoutDrag(enabled = true) { onLyricsTap() },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     contentPadding = PaddingValues(vertical = lyricsVerticalPadding)
                 ) {
-                    itemsIndexed(lrcLines) { index, line ->
+                    itemsIndexed(
+                        items = lrcLines,
+                        key = { index, line -> "${line.timeMs}_$index" },
+                        contentType = { _, _ -> "lyric_line" }
+                    ) { index, line ->
                         LyricLineItem(
                             text = line.text,
                             timeMs = line.timeMs,
@@ -1782,12 +1725,13 @@ fun FullScreenPlayer(
                                 showTime = !isCompactLandscape || isLyricsPausedForInteraction,
                                 allowBlur = when (lyricsBlurModePref) {
                                     "off" -> false
-                                    "focus" -> true
+                                    "focus" -> index != currentLyricIndex
                                     else -> index != currentLyricIndex && index != currentLyricIndex + 1
                                 },
+                                blurDistance = computeLyricDistance(lyricsBlurModePref, index, currentLyricIndex),
                                 onSeek = {
                                     mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
-                                    currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
+                                    positionState.longValue = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
                                     isLyricsPausedForInteraction = false
                                 },
                                 onLongClick = {
@@ -1841,8 +1785,8 @@ fun FullScreenPlayer(
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
 
         val hasInlineCard = showTutorial || showLyricSettings || showQualitySheet ||
-            showSpeedSheet || showSleepTimerSheet || showListenTogetherPicker ||
-            showShareToNearbySheet || showArtistPickerSheet || showShareCardSheet
+            showOutputDeviceSheet || showSpeedSheet || showSleepTimerSheet ||
+            showListenTogetherPicker || showShareToNearbySheet || showArtistPickerSheet || showShareCardSheet
         val anyInlineOverlayOpen = hasInlineCard || showEqDialog || showInfoDialog ||
             showDeleteLyricsConfirm || showLyricsSelectorDialog || showCoverSelectorDialog
         androidx.activity.compose.BackHandler(enabled = hasInlineCard) {
@@ -1856,6 +1800,7 @@ fun FullScreenPlayer(
                 showShareToNearbySheet -> showShareToNearbySheet = false
                 showLyricSettings -> showLyricSettings = false
                 showQualitySheet -> showQualitySheet = false
+                showOutputDeviceSheet -> showOutputDeviceSheet = false
             }
         }
         val overlayBlurRadius by animateFloatAsState(
@@ -2074,17 +2019,31 @@ fun FullScreenPlayer(
                 }
             }
 
-            if (isLandscape) {
+            AnimatedContent(
+                targetState = isLandscape,
+                transitionSpec = {
+                    (fadeIn(tween(300, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.96f, animationSpec = tween(320, easing = FastOutSlowInEasing))) togetherWith
+                        (fadeOut(tween(200, easing = FastOutSlowInEasing)) +
+                            scaleOut(targetScale = 0.98f, animationSpec = tween(200, easing = FastOutSlowInEasing)))
+                },
+                modifier = Modifier.fillMaxSize(),
+                label = "playerOrientationTransition"
+            ) { landscapeLayout ->
+            if (landscapeLayout) {
                 val fsLyricsActive = isFullscreenLyrics && lrcLines.isNotEmpty()
                 // ── 横屏布局 (恢复平板优美排版 + 兼容手机高度 + 全屏歌词平滑过渡) ──
                 Column(
                     modifier = Modifier.fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            enabled = fsLyricsActive
-                        ) { onLyricsTap() }
                         .padding(start = 48.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
+                        .scrollable(
+                            state = listState,
+                            orientation = Orientation.Vertical,
+                            reverseDirection = true,
+                            enabled = fsLyricsActive && !queueOpen,
+                            interactionSource = externalLyricsInteraction
+                        )
+                        .tapOnlyWithoutDrag(enabled = fsLyricsActive) { onLyricsTap() }
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().height(52.dp).pointerInput(isFullscreenLyrics) {
@@ -2111,14 +2070,20 @@ fun FullScreenPlayer(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = {
-                            if (isFullscreenLyrics) isFullscreenLyrics = false else onBackClick()
-                        }) {
-                            Icon(
-                                Icons.Filled.KeyboardArrowDown,
-                                "Back",
-                                modifier = Modifier.size(32.dp),
-                                tint = controlColors().content
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                if (isFullscreenLyrics) isFullscreenLyrics = false else onBackClick()
+                            }) {
+                                Icon(
+                                    Icons.Filled.KeyboardArrowDown,
+                                    "Back",
+                                    modifier = Modifier.size(32.dp),
+                                    tint = controlColors().content
+                                )
+                            }
+                            CollapsibleOutputDevicePill(
+                                onOpenDeviceSheet = { showOutputDeviceSheet = true },
+                                modifier = Modifier.padding(start = 6.dp)
                             )
                         }
                         CollapsibleToolsHost(
@@ -2272,7 +2237,7 @@ fun FullScreenPlayer(
                     ) { noLyrics ->
                       val tabletShared = Modifier.sharedElement(
                           rememberSharedContentState(key = "tabletCover"),
-                          animatedVisibilityScope = this@AnimatedContent
+                          animatedVisibilityScope = this
                       )
                       if (noLyrics) {
                         // ── 平板 · 无歌词：单栏居中；两侧可选"队列 / 歌曲信息"（同宽同高、上下居中，左右对称）──
@@ -2283,11 +2248,47 @@ fun FullScreenPlayer(
                             val showQueuePanel = tabletSidePanel == "queue" || tabletSidePanel == "full"
                             val showInfoPanel = tabletSidePanel == "full"
                             if (showQueuePanel) {
+                                var sideSaveTrigger by remember { mutableIntStateOf(0) }
                                 SidePanelCard(
                                     title = stringResource(R.string.queue_panel_title),
-                                    modifier = Modifier.weight(0.75f).fillMaxHeight(0.8f)
+                                    modifier = Modifier.weight(0.75f).fillMaxHeight(0.8f),
+                                    headerAction = if ((mediaController?.mediaItemCount ?: 0) > 0) {
+                                        {
+                                            Surface(
+                                                onClick = { sideSaveTrigger++ },
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = Color.Black.copy(alpha = 0.24f),
+                                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.PlaylistAdd,
+                                                        stringResource(R.string.queue_save_as_playlist),
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(
+                                                        stringResource(R.string.queue_save_as_playlist),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else null
                                 ) {
-                                    QueueContent(modifier = Modifier.fillMaxWidth().weight(1f), showHeader = false)
+                                    QueueContent(
+                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                        showHeader = false,
+                                        externalSaveTrigger = sideSaveTrigger
+                                    )
                                 }
                             } else Spacer(Modifier.weight(0.75f))
                             Spacer(Modifier.width(16.dp))
@@ -2302,7 +2303,15 @@ fun FullScreenPlayer(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     val coverSide = minOf(maxWidth, maxHeight).coerceAtMost(300.dp)
-                                    Crossfade(targetState = queueOpen, animationSpec = tween(280), label = "tabletCoverOrQueue") { q ->
+                                    AnimatedContent(
+                                        targetState = queueOpen && !showQueuePanel,
+                                        transitionSpec = {
+                                            val sign = if (targetState) 1 else -1
+                                            (slideInHorizontally(tween(340)) { sign * it / 3 } + fadeIn(tween(300))) togetherWith
+                                                (slideOutHorizontally(tween(300)) { -sign * it / 3 } + fadeOut(tween(220)))
+                                        },
+                                        label = "tabletCoverOrQueue"
+                                    ) { q ->
                                         if (q) QueueCard(Modifier.fillMaxSize()) else Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                             CoverArtView(
                                                 imageModifier = Modifier.playerCoverFrame(
@@ -2425,12 +2434,15 @@ fun FullScreenPlayer(
                 // ── 竖屏布局 ──
                 Column(
                     modifier = Modifier.fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            enabled = isFullscreenLyrics && lrcLines.isNotEmpty()
-                        ) { onLyricsTap() }
-                        .padding(start = 48.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
+                        .padding(start = 48.dp, end = 24.dp, top = 8.dp, bottom = 8.dp)
+                        .scrollable(
+                            state = listState,
+                            orientation = Orientation.Vertical,
+                            reverseDirection = true,
+                            enabled = isFullscreenLyrics && lrcLines.isNotEmpty() && !queueOpen,
+                            interactionSource = externalLyricsInteraction
+                        )
+                        .tapOnlyWithoutDrag(enabled = isFullscreenLyrics && lrcLines.isNotEmpty()) { onLyricsTap() },
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
@@ -2459,14 +2471,20 @@ fun FullScreenPlayer(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = {
-                            if (isFullscreenLyrics) isFullscreenLyrics = false else onBackClick()
-                        }) {
-                            Icon(
-                                Icons.Filled.KeyboardArrowDown,
-                                "Back",
-                                modifier = Modifier.size(32.dp),
-                                tint = controlColors().content
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                if (isFullscreenLyrics) isFullscreenLyrics = false else onBackClick()
+                            }) {
+                                Icon(
+                                    Icons.Filled.KeyboardArrowDown,
+                                    "Back",
+                                    modifier = Modifier.size(32.dp),
+                                    tint = controlColors().content
+                                )
+                            }
+                            CollapsibleOutputDevicePill(
+                                onOpenDeviceSheet = { showOutputDeviceSheet = true },
+                                modifier = Modifier.padding(start = 6.dp)
                             )
                         }
                         CollapsibleToolsHost(
@@ -2535,14 +2553,16 @@ fun FullScreenPlayer(
                         } else if (page == 1 && lrcLines.isNotEmpty()) {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.fillMaxSize().verticalFadeEdges().onSizeChanged { lyricsViewportPx = it.height }.clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { onLyricsTap() },
+                                modifier = Modifier.fillMaxSize().verticalFadeEdges().onSizeChanged { lyricsViewportPx = it.height }
+                                    .tapOnlyWithoutDrag(enabled = true) { onLyricsTap() },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 contentPadding = PaddingValues(vertical = lyricsVerticalPadding)
                             ) {
-                                itemsIndexed(lrcLines) { index, line ->
+                                itemsIndexed(
+                                    items = lrcLines,
+                                    key = { index, line -> "${line.timeMs}_$index" },
+                                    contentType = { _, _ -> "lyric_line" }
+                                ) { index, line ->
                                     LyricLineItem(
                                         text = line.text,
                                         timeMs = line.timeMs,
@@ -2555,12 +2575,13 @@ fun FullScreenPlayer(
                                         showTime = !isCompactLandscape || isLyricsPausedForInteraction,
                                         allowBlur = when (lyricsBlurModePref) {
                                             "off" -> false
-                                            "focus" -> true
+                                            "focus" -> index != currentLyricIndex
                                             else -> index != currentLyricIndex && index != currentLyricIndex + 1
                                         },
+                                        blurDistance = computeLyricDistance(lyricsBlurModePref, index, currentLyricIndex),
                                         onSeek = {
                                             mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
-                                            currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
+                                            positionState.longValue = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
                                             isLyricsPausedForInteraction = false
                                         },
                                         onLongClick = {
@@ -2662,6 +2683,7 @@ fun FullScreenPlayer(
                         }
                     }
                 }
+            }
             }
         }
         }
@@ -3011,6 +3033,31 @@ fun FullScreenPlayer(
         }
 
 
+        val audioRoute by PlaybackService.audioRouteState.collectAsState()
+        val customCoverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null && audioPath.isNotBlank()) {
+                val targetPath = audioPath
+                scope.launch {
+                    val savedBmp = CoverArtCache.saveCustomCoverFromUri(context, targetPath, uri)
+                    if (savedBmp != null) {
+                        coverForceNetwork = false
+                        coverRefreshNonce++
+                        mediaController?.let { controller ->
+                            val idx = controller.currentMediaItemIndex
+                            val item = controller.currentMediaItem
+                            if (idx >= 0 && item != null) {
+                                val updatedMetadata = item.mediaMetadata.buildUpon()
+                                    .setArtworkUri(android.net.Uri.parse("auralis://cover?path=${android.net.Uri.encode(targetPath)}&nonce=${System.currentTimeMillis()}"))
+                                    .build()
+                                controller.replaceMediaItem(idx, item.buildUpon().setMediaMetadata(updatedMetadata).build())
+                            }
+                        }
+                        Toast.makeText(context, context.getString(R.string.custom_cover_updated), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
         if (showInfoDialog) AlertDialog(
             onDismissRequest = { showInfoDialog = false },
             modifier = Modifier
@@ -3045,6 +3092,37 @@ fun FullScreenPlayer(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            // 0. Audio Signal Path Topology Card
+                            val peqActive = ParametricEqEngine.isAttached() && prefs.getBoolean("peq_enabled", false)
+                            val rgActive = prefs.getBoolean("enable_replay_gain", false)
+                            val dspLabel = when {
+                                bpStatus.active && dsdInfo.isDop -> "DSD DoP ${dsdInfo.dsdLabel} (Direct)"
+                                bpStatus.active -> "Bit-Perfect PCM (${bpStatus.appliedSampleRate / 1000.0}kHz / ${bpStatus.appliedBitDepth}bit)"
+                                offloadActive -> "HW Offload"
+                                else -> listOfNotNull(
+                                    if (peqActive) "10-Band PEQ" else null,
+                                    if (rgActive) "ReplayGain" else null
+                                ).ifEmpty { listOf("Direct Mixer") }.joinToString(" + ")
+                            }
+                            val outputLabel = if (bpStatus.active && bpStatus.deviceName.isNotBlank()) {
+                                "USB DAC · ${bpStatus.deviceName}"
+                            } else {
+                                audioRoute.shortLabel(context)
+                            }
+                            DetailSectionCard(
+                                icon = Icons.Filled.Route,
+                                title = stringResource(R.string.detail_section_topology),
+                                badge = if (bpStatus.active) "Bit-Perfect" else null,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                DetailRow(
+                                    stringResource(R.string.topology_source),
+                                    "${info.extName} · ${info.sampleRateKhz}${if (info.bitDepth > 0) " · ${info.bitDepth}bit" else ""}"
+                                )
+                                DetailRow(stringResource(R.string.topology_dsp), dspLabel)
+                                DetailRow(stringResource(R.string.topology_output), outputLabel)
+                            }
+
                             // 1. Audio Specs Card
                             DetailSectionCard(
                                 icon = Icons.Outlined.GraphicEq,
@@ -3532,6 +3610,13 @@ fun FullScreenPlayer(
         }
         if (showEqDialog) EqDialog(onDismiss = { showEqDialog = false })
 
+        InlineOverlayCard(visible = showOutputDeviceSheet, onDismiss = { showOutputDeviceSheet = false }) {
+            OutputDeviceSheetContent(
+                onDismiss = { showOutputDeviceSheet = false },
+                onOpenEq = { showEqDialog = true }
+            )
+        }
+
         // ── 统一与倍速面板完全一致的底部磨砂玻璃浮层：睡眠定时器 / 附近分享 / 一起听 ──
         InlineOverlayCard(visible = showSleepTimerSheet, onDismiss = { showSleepTimerSheet = false }) {
             SleepTimerContent(
@@ -3970,6 +4055,55 @@ fun FullScreenPlayer(
                 },
                 text = {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    customCoverPicker.launch("image/*")
+                                    showCoverSelectorDialog = false
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Filled.Image, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_change_cover), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val targetPath = audioPath
+                                    showCoverSelectorDialog = false
+                                    scope.launch(Dispatchers.IO) {
+                                        CoverArtCache.invalidate(context, targetPath)
+                                        val fetched = CoverArtCache.loadCover(
+                                            context = context,
+                                            path = targetPath,
+                                            title = title,
+                                            artist = artist,
+                                            forceNetwork = true,
+                                            updateGlobalTheme = true
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            if (fetched != null) {
+                                                coverForceNetwork = true
+                                                coverRefreshNonce++
+                                                Toast.makeText(context, context.getString(R.string.custom_cover_updated), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_refetch_cover), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                         OutlinedTextField(
                             value = coverSearchKeyword,
                             onValueChange = { coverSearchKeyword = it },
@@ -4872,6 +5006,49 @@ fun TimeAxisBar(
         paint.textAlign = android.graphics.Paint.Align.RIGHT
         val textY = h - with(density) { 4.dp.toPx() }
         drawContext.canvas.nativeCanvas.drawText(endText, endTextRight, textY, paint)
+    }
+}
+
+/** 仅在明确轻点（未超过 touchSlop 滑动阈值且未被子控件消费）时触发，彻底避免滑动歌词外空白误退全屏。 */
+private fun Modifier.tapOnlyWithoutDrag(
+    enabled: Boolean,
+    onTap: () -> Unit
+): Modifier = if (!enabled) this else composed {
+    val currentOnTap by rememberUpdatedState(onTap)
+    pointerInput(enabled) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val slop = viewConfiguration.touchSlop
+            var movedTooMuch = false
+            var upChange: PointerInputChange? = null
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (change.isConsumed || (change.position - down.position).getDistance() > slop) {
+                    movedTooMuch = true
+                    break
+                }
+                if (!change.pressed) {
+                    upChange = change
+                    break
+                }
+            }
+            if (!movedTooMuch && upChange != null && !upChange.isConsumed) {
+                upChange.consume()
+                currentOnTap()
+            }
+        }
+    }
+}
+
+private fun computeLyricDistance(blurMode: String, index: Int, currentLyricIndex: Int): Int {
+    if (currentLyricIndex < 0) return 0
+    val raw = kotlin.math.abs(index - currentLyricIndex)
+    return when (blurMode) {
+        "off" -> raw
+        "focus" -> raw
+        else -> if (index == currentLyricIndex || index == currentLyricIndex + 1) 0
+        else (raw - if (index > currentLyricIndex) 1 else 0).coerceAtLeast(1)
     }
 }
 

@@ -82,6 +82,59 @@ object CoverArtCache {
         }
     }
 
+    private val FOLDER_COVER_NAMES = setOf(
+        "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
+        "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
+        "front.jpg", "front.jpeg", "front.png", "front.webp",
+        "album.jpg", "album.jpeg", "album.png", "artwork.jpg", "artwork.png"
+    )
+
+    /** 扫描音频同目录下的常见外置专辑封面（如 cover.jpg / folder.jpg / front.png）。 */
+    fun findFolderCoverFile(audioPath: String): File? {
+        return try {
+            val physical = CueSheetParser.sourcePath(audioPath)
+            val parent = File(physical).parentFile ?: return null
+            if (!parent.isDirectory) return null
+            parent.listFiles()?.firstOrNull { f ->
+                f.isFile && f.name.lowercase() in FOLDER_COVER_NAMES && f.length() in 1024L..(25L * 1024 * 1024)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun decodeFolderCover(audioPath: String, maxSide: Int): Bitmap? {
+        val f = findFolderCoverFile(audioPath) ?: return null
+        return try { decodeSampled(f.readBytes(), maxSide) } catch (_: Exception) { null }
+    }
+
+    /** 用户手动从相册/文件选择器替换自定义封面，落盘高清+缩略图并立刻刷新全局与列表缓存。 */
+    suspend fun saveCustomCoverFromUri(context: Context, path: String, uri: android.net.Uri): Bitmap? = withContext(Dispatchers.IO) {
+        if (path.isBlank()) return@withContext null
+        try {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
+            val bmp = decodeSampled(bytes, HI_MAX) ?: return@withContext null
+            saveBitmap(context, path, bmp)
+            saveThumb(context, path, bmp)
+            SongMetaStore.updateByPath(context, path) {
+                it.coverState = COVER_LOCAL
+                it.coverCheckedAt = System.currentTimeMillis()
+                it.theme = null
+            }
+            val img = bmp.asImageBitmap()
+            hiResMemCache.put(path, img)
+            AudioCache.putCoverInMemory(path, img)
+            _cacheTick.value++
+            if (path == PlayerStateHolder.currentPath) {
+                PlayerStateHolder.updateFromBitmap(bmp, path, force = true)
+            }
+            bmp
+        } catch (e: Exception) {
+            Log.w(TAG, "自定义封面保存失败: ${e.message}")
+            null
+        }
+    }
+
     /** 按长边不超过 [maxSide] 解码（内嵌封面经常是 3000px 的大图，没必要整张解出来）。 */
     fun decodeSampled(bytes: ByteArray, maxSide: Int): Bitmap? {
         return try {
@@ -198,6 +251,7 @@ object CoverArtCache {
         }
         val bmp = readEmbeddedPicture(path)?.let { decodeSampled(it, 1080) }
             ?: loadBitmapFromDisk(context, path)
+            ?: decodeFolderCover(path, 1080)
             ?: loadAlbumArtFromMediaStore(context, path)
         bmp?.asImageBitmap()?.let { img ->
             hiResMemCache.put(path, img)
@@ -236,6 +290,7 @@ object CoverArtCache {
         if (!forceNetwork) {
             readEmbeddedPicture(path)?.let { bitmap = decodeSampled(it, 2048) }
             if (bitmap == null) bitmap = loadBitmapFromDisk(context, path)
+            if (bitmap == null) bitmap = decodeFolderCover(path, 2048)
         }
 
         if (bitmap == null || forceNetwork) {

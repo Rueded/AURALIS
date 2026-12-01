@@ -182,7 +182,11 @@ object DriveSyncManager {
         @SerializedName("listenbrainzEnabled") val listenbrainzEnabled: Boolean? = null,
         @SerializedName("listenbrainzToken") val listenbrainzToken: String? = null,
         @SerializedName("appLanguage") val appLanguage: String? = null,
-        @SerializedName("sleepFinishSong") val sleepFinishSong: Boolean? = null
+        @SerializedName("sleepFinishSong") val sleepFinishSong: Boolean? = null,
+        @SerializedName("enableGapless") val enableGapless: Boolean? = null,
+        @SerializedName("autoSwitchEqByDevice") val autoSwitchEqByDevice: Boolean? = null,
+        @SerializedName("deviceEqProfilesJson") val deviceEqProfilesJson: String? = null,
+        @SerializedName("bluetoothLyricsEnabled") val bluetoothLyricsEnabled: Boolean? = null
     )
 
     // 敏感设置：cookie 这个字段在 JSON 里存的已经是加密后的密文，不是明文。
@@ -468,7 +472,11 @@ object DriveSyncManager {
             listenbrainzEnabled = if (prefs.contains(ScrobbleManager.KEY_ENABLED)) prefs.getBoolean(ScrobbleManager.KEY_ENABLED, false) else null,
             listenbrainzToken = prefs.getString(ScrobbleManager.KEY_TOKEN, null),
             appLanguage = prefs.getString("app_language", null),
-            sleepFinishSong = if (prefs.contains("sleep_finish_song")) prefs.getBoolean("sleep_finish_song", false) else null
+            sleepFinishSong = if (prefs.contains("sleep_finish_song")) prefs.getBoolean("sleep_finish_song", false) else null,
+            enableGapless = if (prefs.contains("enable_gapless")) prefs.getBoolean("enable_gapless", false) else null,
+            autoSwitchEqByDevice = if (prefs.contains(DeviceEqProfileStore.KEY_AUTO_SWITCH_EQ)) prefs.getBoolean(DeviceEqProfileStore.KEY_AUTO_SWITCH_EQ, true) else null,
+            deviceEqProfilesJson = DeviceEqProfileStore.exportJson(context).ifBlank { null },
+            bluetoothLyricsEnabled = if (prefs.contains("bluetooth_lyrics_enabled")) prefs.getBoolean("bluetooth_lyrics_enabled", false) else null
         )
     }
 
@@ -785,8 +793,12 @@ object DriveSyncManager {
             ap.listenbrainzToken?.let { putString(ScrobbleManager.KEY_TOKEN, it) }
             ap.appLanguage?.let { putString("app_language", it) }
             ap.sleepFinishSong?.let { putBoolean("sleep_finish_song", it) }
+            ap.enableGapless?.let { putBoolean("enable_gapless", it) }
+            ap.autoSwitchEqByDevice?.let { putBoolean(DeviceEqProfileStore.KEY_AUTO_SWITCH_EQ, it) }
+            ap.bluetoothLyricsEnabled?.let { putBoolean("bluetooth_lyrics_enabled", it) }
             apply()
         }
+        DeviceEqProfileStore.importJsonIfNonEmpty(context, ap.deviceEqProfilesJson)
         ap.bannedLyrics?.let { list ->
             context.getSharedPreferences(LYRICS_BLACKLIST_PREFS, Context.MODE_PRIVATE)
                 .edit().putStringSet(KEY_BANNED_LYRICS, list.toHashSet()).apply()
@@ -896,7 +908,7 @@ object DriveSyncManager {
         "lyrics_blur_mode", "replay_gain_mode",
         ParametricEqEngine.KEY_PEQ_BANDS, ParametricEqEngine.KEY_PEQ_PREAMP,
         ScrobbleManager.KEY_ENABLED, ScrobbleManager.KEY_TOKEN,
-        "app_language", "sleep_finish_song"
+        "app_language", "sleep_finish_song", "enable_gapless", DeviceEqProfileStore.KEY_AUTO_SWITCH_EQ, "bluetooth_lyrics_enabled"
     )
     private var prefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var blacklistPrefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null

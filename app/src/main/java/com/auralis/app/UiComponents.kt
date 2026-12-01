@@ -10,7 +10,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
@@ -244,6 +246,7 @@ fun PremiumMiniPlayerBar(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onBarClick: () -> Unit,
+    onDragUpProgress: ((Float) -> Unit)? = null,
     // 封面共享元素（迷你 ↔ 全屏），由 MusicAppScreen 传入
     coverModifier: Modifier = Modifier
 ) {
@@ -258,6 +261,20 @@ fun PremiumMiniPlayerBar(
     val scope = rememberCoroutineScope()
     val dragOffsetX = remember { Animatable(0f) }
     val dragOffsetY = remember { Animatable(0f) }
+    var lastSkipDir by remember { mutableIntStateOf(1) }
+    val miniCoverCache = remember { mutableStateMapOf<String, ImageBitmap>() }
+    LaunchedEffect(audioPath, coverBitmap) {
+        if (audioPath.isNotBlank() && coverBitmap != null) {
+            miniCoverCache[audioPath] = coverBitmap
+            if (miniCoverCache.size > 4) {
+                miniCoverCache.keys.firstOrNull { it != audioPath }?.let { miniCoverCache.remove(it) }
+            }
+        }
+    }
+    LaunchedEffect(audioPath) {
+        kotlinx.coroutines.delay(450)
+        lastSkipDir = 1
+    }
 
     Surface(
         modifier = Modifier
@@ -266,6 +283,9 @@ fun PremiumMiniPlayerBar(
             .graphicsLayer {
                 translationX = dragOffsetX.value
                 translationY = dragOffsetY.value
+                val upFrac = (-dragOffsetY.value / 110f).coerceIn(0f, 1f)
+                scaleX = 1f + upFrac * 0.025f
+                scaleY = 1f + upFrac * 0.025f
             }
             .shadow(com.auralis.app.ui.theme.AuralisElevation.level3, RoundedCornerShape(22.dp), spotColor = primary.copy(alpha = 0.25f))
             .clip(RoundedCornerShape(22.dp))
@@ -281,10 +301,11 @@ fun PremiumMiniPlayerBar(
                     },
                     onDragEnd = {
                         when {
-                            axis == 1 && totalX < -72f -> onNextClick()
-                            axis == 1 && totalX > 72f -> onPreviousClick()
+                            axis == 1 && totalX < -72f -> { lastSkipDir = 1; onNextClick() }
+                            axis == 1 && totalX > 72f -> { lastSkipDir = -1; onPreviousClick() }
                             axis == 2 && totalY < -54f -> onBarClick()
                         }
+                        onDragUpProgress?.invoke(0f)
                         scope.launch {
                             dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
                         }
@@ -293,6 +314,7 @@ fun PremiumMiniPlayerBar(
                         }
                     },
                     onDragCancel = {
+                        onDragUpProgress?.invoke(0f)
                         scope.launch { dragOffsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
                         scope.launch { dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
                     },
@@ -311,7 +333,9 @@ fun PremiumMiniPlayerBar(
                             scope.launch { dragOffsetX.snapTo((totalX * 0.42f).coerceIn(-88f, 88f)) }
                         } else if (axis == 2) {
                             change.consume()
-                            scope.launch { dragOffsetY.snapTo((totalY * 0.55f).coerceIn(-68f, 0f)) }
+                            val dy = (totalY * 0.65f).coerceIn(-110f, 0f)
+                            onDragUpProgress?.invoke((-dy / 110f).coerceIn(0f, 1f))
+                            scope.launch { dragOffsetY.snapTo(dy) }
                         }
                     }
                 )
@@ -327,14 +351,14 @@ fun PremiumMiniPlayerBar(
                 progress = { animatedProgress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp),
+                    .height(2.5.dp),
                 color = primary,
                 trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
             )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -342,25 +366,40 @@ fun PremiumMiniPlayerBar(
                         .size(52.dp)
                         .clip(RoundedCornerShape(14.dp))
                 ) {
-                    if (coverBitmap != null) {
-                        Image(
-                            bitmap = coverBitmap,
-                            contentDescription = stringResource(R.string.content_desc_cover),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        AdvancedFluidCover(
-                            seedString = audioPath.ifEmpty { title },
-                            modifier = Modifier.fillMaxSize(),
-                            iconSize = 22.dp
-                        )
+                    AnimatedContent(
+                        targetState = audioPath,
+                        transitionSpec = {
+                            val dir = lastSkipDir
+                            (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { dir * it / 2 } + fadeIn(tween(220))) togetherWith
+                                (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it / 2 } + fadeOut(tween(180)))
+                        },
+                        label = "miniCoverSlide"
+                    ) { curPath ->
+                        val cachedBmp = if (curPath == audioPath) {
+                            coverBitmap ?: miniCoverCache[curPath] ?: AudioCache.getFromMemory(curPath)?.bitmap
+                        } else {
+                            miniCoverCache[curPath] ?: AudioCache.getFromMemory(curPath)?.bitmap
+                        }
+                        if (cachedBmp != null) {
+                            Image(
+                                bitmap = cachedBmp,
+                                contentDescription = stringResource(R.string.content_desc_cover),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            AdvancedFluidCover(
+                                seedString = curPath.ifEmpty { title },
+                                modifier = Modifier.fillMaxSize(),
+                                iconSize = 22.dp
+                            )
+                        }
                     }
                     if (isPlaying) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.35f)),
+                                .background(Color.Black.copy(alpha = 0.32f)),
                             contentAlignment = Alignment.Center
                         ) {
                             PlayingWaveform(isPlaying = true)
@@ -370,22 +409,36 @@ fun PremiumMiniPlayerBar(
 
                 Spacer(Modifier.width(12.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (isPlaying) Modifier.basicMarquee() else Modifier
-                    )
-                    Text(
-                        artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                AnimatedContent(
+                    targetState = Triple(audioPath, title, artist),
+                    contentKey = { it.first },
+                    transitionSpec = {
+                        val dir = lastSkipDir
+                        (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { dir * it / 4 } + fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it / 4 } + fadeOut(tween(180)))
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = "miniMetaSlide"
+                ) { meta ->
+                    val shownTitle = meta.second
+                    val shownArtist = meta.third
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            shownTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (isPlaying) Modifier.basicMarquee() else Modifier
+                        )
+                        Text(
+                            shownArtist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 AnimatedEqIcon(
@@ -394,35 +447,33 @@ fun PremiumMiniPlayerBar(
                     tint = primary
                 )
 
-                FilledIconButton(
-                    onClick = onPreviousClick,
-                    modifier = Modifier.size(40.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                    )
+                IconButton(
+                    onClick = { lastSkipDir = -1; onPreviousClick() },
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(Icons.Filled.SkipPrevious, stringResource(R.string.content_desc_previous), modifier = Modifier.size(22.dp))
                 }
 
+                Spacer(Modifier.width(4.dp))
+
                 FilledIconButton(
                     onClick = onPlayPauseClick,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(44.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = primary)
                 ) {
                     Icon(
-                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         stringResource(R.string.content_desc_play_pause),
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(24.dp),
                         tint = MaterialTheme.colorScheme.onPrimary
                     )
                 }
 
-                FilledIconButton(
-                    onClick = onNextClick,
-                    modifier = Modifier.size(40.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                    )
+                Spacer(Modifier.width(4.dp))
+
+                IconButton(
+                    onClick = { lastSkipDir = 1; onNextClick() },
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(Icons.Filled.SkipNext, stringResource(R.string.content_desc_next), modifier = Modifier.size(22.dp))
                 }
@@ -846,9 +897,13 @@ fun PlaylistRow(
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    coverSong: Song? = null
+    coverSong: Song? = null,
+    coverSongs: List<Song> = emptyList()
 ) {
     val primary = MaterialTheme.colorScheme.primary
+    val resolvedCovers = remember(coverSong, coverSongs) {
+        if (coverSongs.isNotEmpty()) coverSongs else listOfNotNull(coverSong)
+    }
     Surface(
         onClick = onClick,
         modifier = modifier
@@ -861,48 +916,23 @@ fun PlaylistRow(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (coverSong != null) {
-                SongCoverThumb(
-                    song = coverSong,
-                    isCurrentSong = false,
-                    isPlaying = false,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(14.dp)),
-                    iconSize = 22.dp
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(primary.copy(0.35f), MaterialTheme.colorScheme.tertiary.copy(0.25f))
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Filled.QueueMusic,
-                        null,
-                        tint = primary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-            }
+            PlaylistMosaicCover(
+                coverSongs = resolvedCovers,
+                size = 52.dp,
+                cornerRadius = 14.dp
+            )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (onRename != null) {
-                IconButton(onClick = onRename, modifier = Modifier.size(36.dp)) {
+                TipIconButton(description = stringResource(R.string.action_rename_playlist), onClick = onRename, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Outlined.Edit, stringResource(R.string.action_rename_playlist), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (onDelete != null) {
-                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                TipIconButton(description = stringResource(R.string.action_delete), onClick = onDelete, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Outlined.DeleteOutline, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.outline)
                 }
             } else if (onRename == null) {
@@ -1107,13 +1137,14 @@ fun SongsActionHeader(
     songCount: Int,
     onPlayAll: () -> Unit,
     onShuffleAll: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onMultiSelectClick: (() -> Unit)? = null
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         FilledTonalButton(
@@ -1150,6 +1181,17 @@ fun SongsActionHeader(
             maxLines = 1,
             softWrap = false
         )
+
+        if (onMultiSelectClick != null && songCount > 0) {
+            IconButton(onClick = onMultiSelectClick, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.Filled.Checklist,
+                    stringResource(R.string.action_multi_select),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
@@ -1180,8 +1222,14 @@ fun CollectionDetailView(
     onDelete: (Song) -> Unit,
     onRemoveFromCollection: ((Song) -> Unit)? = null,
     onShareToNearby: ((Song) -> Unit)? = null,
+    onRequestImportLrc: ((Song) -> Unit)? = null,
     emptyActionLabel: String? = null,
-    onEmptyAction: (() -> Unit)? = null
+    onEmptyAction: (() -> Unit)? = null,
+    showBackButton: Boolean = true,
+    selectionMode: Boolean = false,
+    selectedPaths: Set<String> = emptySet(),
+    onToggleSelect: ((Song) -> Unit)? = null,
+    onStartMultiSelect: ((Song) -> Unit)? = null
 ) {
     val coverShape = if (isArtistAvatar) CircleShape else RoundedCornerShape(20.dp)
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1191,10 +1239,14 @@ fun CollectionDetailView(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, stringResource(R.string.action_back))
+            if (showBackButton) {
+                TipIconButton(description = stringResource(R.string.action_back), onClick = onBack) {
+                    Icon(Icons.Filled.ArrowBack, stringResource(R.string.action_back))
+                }
+                Spacer(Modifier.width(4.dp))
+            } else {
+                Spacer(Modifier.width(8.dp))
             }
-            Spacer(Modifier.width(4.dp))
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
@@ -1332,25 +1384,46 @@ fun CollectionDetailView(
                 }
             }
         } else {
+            val detailListState = androidx.compose.foundation.lazy.rememberLazyListState()
+            var lastDetailSortKey by remember(title) { mutableStateOf("${sortType}_${isAscending}") }
+            LaunchedEffect(sortType, isAscending) {
+                val nextKey = "${sortType}_${isAscending}"
+                if (nextKey != lastDetailSortKey) {
+                    lastDetailSortKey = nextKey
+                    detailListState.scrollToItem(0)
+                }
+            }
             LazyColumn(
+                state = detailListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)
             ) {
-                itemsIndexed(items = songs, key = { _, song -> song.data }) { index, song ->
+                itemsIndexed(
+                    items = songs,
+                    key = { _, song -> song.data },
+                    contentType = { _, _ -> "song_item" }
+                ) { index, song ->
                     val isCurrent = currentAudioPath == song.data
-                    SongItemUI(
-                        song = song,
-                        index = index,
-                        isCurrentSong = isCurrent,
-                        isPlaying = isPlaying,
-                        allowMarquee = allowMarquee,
-                        onClick = { onSongClick(song, index) },
-                        onPlayNext = { onPlayNext(song) },
-                        onAddToPlaylist = { onAddToPlaylist(song) },
-                        onRemoveFromPlaylist = onRemoveFromCollection?.let { cb -> { cb(song) } },
-                        onDelete = { onDelete(song) },
-                        onShareToNearby = onShareToNearby?.let { cb -> { cb(song) } }
-                    )
+                    Box(modifier = Modifier.animateItem()) {
+                        SongItemUI(
+                            song = song,
+                            index = index,
+                            isCurrentSong = isCurrent,
+                            isPlaying = isPlaying,
+                            allowMarquee = allowMarquee,
+                            onClick = { onSongClick(song, index) },
+                            onPlayNext = { onPlayNext(song) },
+                            onAddToPlaylist = { onAddToPlaylist(song) },
+                            onRemoveFromPlaylist = onRemoveFromCollection?.let { cb -> { cb(song) } },
+                            onDelete = { onDelete(song) },
+                            onShareToNearby = onShareToNearby?.let { cb -> { cb(song) } },
+                            onRequestImportLrc = onRequestImportLrc,
+                            selectionMode = selectionMode,
+                            isSelected = song.data in selectedPaths,
+                            onToggleSelect = onToggleSelect?.let { cb -> { cb(song) } },
+                            onStartMultiSelect = onStartMultiSelect?.let { cb -> { cb(song) } }
+                        )
+                    }
                 }
             }
         }

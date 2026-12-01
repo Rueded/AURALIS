@@ -55,13 +55,17 @@ private data class HistoryPageState(
     val selectedMonth: Int = 0,          // 0 = 年视图，1-12 = 具体月份
     val monthlyData: List<MonthCount> = emptyList(),
     val dailyData: List<DayCount> = emptyList(),
-    val topSongs: List<PeriodTopSong> = emptyList(),
+    val topByCount: List<PeriodTopSong> = emptyList(),
+    val topByRecent: List<PeriodTopSong> = emptyList(),
     val totalPlays: Int = 0,
     val totalListenedMs: Long = 0L,
     val uniqueTracks: Int = 0,
     val isLoading: Boolean = true,
     val sortByRecent: Boolean = false    // false = 按时段内播放次数，true = 按最近播放时间
-)
+) {
+    val activeTopSongs: List<PeriodTopSong>
+        get() = if (sortByRecent) topByRecent else topByCount
+}
 
 // 模块级缓存：跟 HistoryScreen() Composable 生命周期脱钩，切页再回来零转圈
 private var cachedHistoryState: HistoryPageState? = null
@@ -106,7 +110,7 @@ fun HistoryScreen(
         }
     }
 
-    LaunchedEffect(state.selectedYear, state.selectedMonth, state.sortByRecent) {
+    LaunchedEffect(state.selectedYear, state.selectedMonth) {
         if (state.selectedYear.isNotEmpty()) {
             val silentRefresh = !firstLoadHandled && cachedHistoryState?.availableYears?.isNotEmpty() == true
             firstLoadHandled = true
@@ -132,9 +136,10 @@ fun HistoryScreen(
                 )
             }
         } else {
-            val topSongEntities = remember(state.topSongs) { state.topSongs.map { it.song } }
-            val maxPlaysInList = remember(state.topSongs) {
-                (state.topSongs.maxOfOrNull { it.periodPlays } ?: 1).coerceAtLeast(1)
+            val activeTopSongs = state.activeTopSongs
+            val topSongEntities = remember(activeTopSongs) { activeTopSongs.map { it.song } }
+            val maxPlaysInList = remember(activeTopSongs) {
+                (activeTopSongs.maxOfOrNull { it.periodPlays } ?: 1).coerceAtLeast(1)
             }
 
             LazyColumn(
@@ -188,13 +193,13 @@ fun HistoryScreen(
                 }
 
                 // Top 歌曲标题 + 排序切换
-                if (state.topSongs.isNotEmpty()) {
+                if (activeTopSongs.isNotEmpty()) {
                     item(key = "top_header") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -203,33 +208,49 @@ fun HistoryScreen(
                                 else
                                     stringResource(R.string.this_month_favorite),
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 FilterChip(
                                     selected = !state.sortByRecent,
-                                    onClick = { state = state.copy(sortByRecent = false) },
-                                    label = { Text(stringResource(R.string.sort_by_count), fontSize = 12.sp) }
+                                    onClick = {
+                                        val next = state.copy(sortByRecent = false)
+                                        state = next
+                                        cachedHistoryState = next
+                                    },
+                                    label = { Text(stringResource(R.string.history_sort_count), fontSize = 12.sp, maxLines = 1, softWrap = false) }
                                 )
                                 FilterChip(
                                     selected = state.sortByRecent,
-                                    onClick = { state = state.copy(sortByRecent = true) },
-                                    label = { Text(stringResource(R.string.sort_by_recent), fontSize = 12.sp) }
+                                    onClick = {
+                                        val next = state.copy(sortByRecent = true)
+                                        state = next
+                                        cachedHistoryState = next
+                                    },
+                                    label = { Text(stringResource(R.string.history_sort_recent), fontSize = 12.sp, maxLines = 1, softWrap = false) }
                                 )
                             }
                         }
                     }
                     itemsIndexed(
-                        items = state.topSongs,
+                        items = activeTopSongs,
                         key = { _, item -> item.song.data }
                     ) { index, item ->
-                        TopSongRow(
-                            item = item,
-                            rank = index + 1,
-                            maxPeriodPlays = maxPlaysInList,
-                            context = context,
-                            onClick = { onPlaySong(item.song, topSongEntities) }
-                        )
+                        Box(modifier = Modifier.animateItem()) {
+                            TopSongRow(
+                                item = item,
+                                rank = index + 1,
+                                maxPeriodPlays = maxPlaysInList,
+                                context = context,
+                                onClick = { onPlaySong(item.song, topSongEntities) }
+                            )
+                        }
                     }
                 }
 
@@ -277,8 +298,8 @@ private suspend fun loadPeriodData(context: Context, state: HistoryPageState): H
                 }.timeInMillis
 
                 val monthly = dao.getMonthlyPlayCounts(yearStart, yearEnd)
-                val top = if (state.sortByRecent) dao.getRecentSongsInPeriod(yearStart, yearEnd, 15)
-                else dao.getTopSongsInPeriod(yearStart, yearEnd, 15)
+                val topCount = dao.getTopSongsInPeriod(yearStart, yearEnd, 15)
+                val topRecent = dao.getRecentSongsInPeriod(yearStart, yearEnd, 15)
                 val total = dao.getTotalPlaysInYear(yearStart, yearEnd)
                 val totalMs = dao.getListenedMsInPeriod(yearStart, yearEnd) ?: 0L
                 val unique = dao.getUniqueSongsCountInPeriod(yearStart, yearEnd)
@@ -286,7 +307,8 @@ private suspend fun loadPeriodData(context: Context, state: HistoryPageState): H
                 state.copy(
                     monthlyData = monthly,
                     dailyData = emptyList(),
-                    topSongs = top,
+                    topByCount = topCount,
+                    topByRecent = topRecent,
                     totalPlays = total,
                     totalListenedMs = totalMs,
                     uniqueTracks = unique,
@@ -301,8 +323,8 @@ private suspend fun loadPeriodData(context: Context, state: HistoryPageState): H
                 }.timeInMillis
 
                 val daily = dao.getDailyPlayCounts(monthStart, monthEnd)
-                val top = if (state.sortByRecent) dao.getRecentSongsInPeriod(monthStart, monthEnd, 15)
-                else dao.getTopSongsInPeriod(monthStart, monthEnd, 15)
+                val topCount = dao.getTopSongsInPeriod(monthStart, monthEnd, 15)
+                val topRecent = dao.getRecentSongsInPeriod(monthStart, monthEnd, 15)
                 val total = dao.getPlayCountInPeriod(monthStart, monthEnd)
                 val totalMs = dao.getListenedMsInPeriod(monthStart, monthEnd) ?: 0L
                 val unique = dao.getUniqueSongsCountInPeriod(monthStart, monthEnd)
@@ -310,7 +332,8 @@ private suspend fun loadPeriodData(context: Context, state: HistoryPageState): H
                 state.copy(
                     dailyData = daily,
                     monthlyData = emptyList(),
-                    topSongs = top,
+                    topByCount = topCount,
+                    topByRecent = topRecent,
                     totalPlays = total,
                     totalListenedMs = totalMs,
                     uniqueTracks = unique,
@@ -398,7 +421,9 @@ private fun YearMonthSelector(
         }
 
         LazyRow(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .horizontalFadeEdges(0.08f),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(13) { index ->
@@ -406,7 +431,7 @@ private fun YearMonthSelector(
                 FilterChip(
                     selected = isSelected,
                     onClick = { onMonthSelected(index) },
-                    label = { Text(monthLabels[index], fontSize = 12.sp) },
+                    label = { Text(monthLabels[index], fontSize = 12.sp, maxLines = 1, softWrap = false) },
                     shape = RoundedCornerShape(20.dp)
                 )
             }
@@ -550,19 +575,24 @@ private fun MonthlyBarChart(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     stringResource(R.string.year_play_distribution, selectedYear),
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     stringResource(R.string.history_tap_bar_hint),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                    fontSize = 10.sp
+                    fontSize = 10.sp,
+                    maxLines = 2,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(14.dp))

@@ -267,9 +267,18 @@ fun EqDialog(onDismiss: () -> Unit) {
         )
     }
 
+    val audioRoute by PlaybackService.audioRouteState.collectAsState()
+    var deviceBoundProfile by remember(audioRoute.deviceKey) {
+        mutableStateOf(DeviceEqProfileStore.getProfile(context, audioRoute.deviceKey))
+    }
+
     fun syncEngine(enabled: Boolean = eqEnabled) {
         eqEnabled = enabled
         ParametricEqEngine.saveSettings(context, enabled, bandLevels.toList(), preampDb)
+        if (deviceBoundProfile != null) {
+            DeviceEqProfileStore.bindCurrentProfile(context, audioRoute, enabled, preampDb, bandLevels.toList())
+            deviceBoundProfile = DeviceEqProfileStore.getProfile(context, audioRoute.deviceKey)
+        }
     }
 
     val autoEqLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -327,6 +336,62 @@ fun EqDialog(onDismiss: () -> Unit) {
         text = {
             ApplyDialogBlur()
             Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                // 当前输出路由徽章 + 按设备绑定 EQ 开关
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.device_eq_active_badge, audioRoute.shortLabel(context)),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        FilterChip(
+                            selected = deviceBoundProfile != null,
+                            onClick = {
+                                if (deviceBoundProfile == null) {
+                                    DeviceEqProfileStore.bindCurrentProfile(
+                                        context, audioRoute, eqEnabled, preampDb, bandLevels.toList()
+                                    )
+                                    deviceBoundProfile = DeviceEqProfileStore.getProfile(context, audioRoute.deviceKey)
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.device_eq_bound_toast, audioRoute.displayName),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    DeviceEqProfileStore.unbindProfile(context, audioRoute.deviceKey)
+                                    deviceBoundProfile = null
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.device_eq_unbound_toast, audioRoute.displayName),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(
+                                        if (deviceBoundProfile != null) R.string.device_eq_unbind
+                                        else R.string.device_eq_bind_current
+                                    ),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
