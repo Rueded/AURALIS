@@ -19,7 +19,7 @@ Bit-perfect · DSD (DoP) · Audio chain self-check · Multi-source lyrics · LAN
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
-[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
+[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [v14.0 Changelog](#changelog) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
 
 <img src="docs/screenshots/land.jpg" width="860" alt="AURALIS">
 
@@ -133,24 +133,27 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 | **USB bit-perfect** | See [above](#bit-perfect-output) |
 | **Hardware offload** | Optional, off by default (Settings → Audio Quality). Hands decoding to the audio DSP to save power; only works for formats the chip supports and falls back to normal playback otherwise. Mutually exclusive with bit-perfect |
 | **PCM output precision** | 16-bit safe, Auto (32-bit float with a USB DAC; integer output when bit-perfect is active), or 32-bit float; switching does not restart the player |
-| **Equalizer** | System `Equalizer` / `BassBoost` / `LoudnessEnhancer`, with ReplayGain (from PC Hub tags or built-in on-device K-weighted loudness scanner in Settings → Library); bypassed under bit-perfect, DoP or offload |
-| **Also** | Crossfade, sleep timer, playback speed, A-B loop, skip leading/trailing silence, level-based loudness matching |
+| **Output routing & switching** | Dedicated frosted-glass Audio Output Device sheet on both Home and Player pills to inspect hardware sample rates/bit depths, switch between USB DAC / Bluetooth / Wired / Speaker routes, open the Android System Media Output Switcher (API 34+), and view Signal Path topology |
+| **Equalizer** | 10-band Parametric EQ (`DynamicsProcessing`) with interactive frequency-response canvas, Preamp headroom, AutoEQ `.txt` preset import, and per-device EQ auto-switching; bypassed under bit-perfect, DoP, or offload |
+| **Queue & extras** | Long-press drag-to-reorder, horizontal swipe-to-remove with Undo pill, and one-tap Save as Playlist; crossfade, sleep timer, playback speed, A-B loop, skip leading/trailing silence, ReplayGain, and on-device K-weighted loudness scanner |
 | **Open with** | `.dsf`, `.dff`, `.flac`, `.wav` and others can be played or imported from a file manager; Settings → Library has a manual import too |
 
 ### Metadata and library
 
 - The scan reads specs with `jaudiotagger` and `MediaExtractor` in one pass and writes to Room (`OnConflictStrategy.IGNORE`); playback reads from the database
-- Detail panel: format, sample rate, bit depth, channels (including 12-channel spatial audio detection), bitrate, ReplayGain, file size, duration, play count, last played, modified time, path
-- **Folder browser & `.cue` cue sheets**: dedicated Folders tab grouping tracks by physical directory, plus `.cue` split-track playback via `ClippingConfiguration`
+- Detail panel & Tag Editor: format, sample rate, bit depth, channels (including 12-channel spatial audio detection), bitrate, ReplayGain, file size, duration, play count, last played, path, plus an in-app metadata Tag Editor and full-track spectrogram analysis
+- **Folder tree & `.cue` cue sheets**: Folders tab supports **Folder Tree / Flat List** views and `.cue` split-track playback via `ClippingConfiguration`; Home multi-select bar for batch Play Next, Add to Playlist, Nearby Share, and Delete
+- **Tiered quality filters & search**: one-tap `DSD` / `Master` / `Hi-Res+` / `Hi-Res` / `CD` / `HQ` / `Standard` quality pills, recent search history, and direct Album/Artist/Playlist match chips
 - Multi-artist splitting on `,`, `/`, `、`, `&`, `feat.` and similar, with a whitelist for band names (toggle in Settings → Library). Tapping a multi-artist track asks which artist to open; per-tab sorting plus track-level sorting inside album, artist, and folder detail views
 - System-aware Chinese & English UI (defaults to English on non-Chinese locales)
 
 ### Cover art and lyrics
 
-- **Cover art**: QQ Music, NetEase, iTunes and Deezer are queried concurrently; the first valid result wins
+- **Cover art**: QQ Music, NetEase, iTunes and Deezer are queried concurrently; the first valid result wins. Supports picking local custom cover art and re-fetching online covers
 - **Lyrics**: NetEase, QQ Music, KuGou and LRCLIB, with a priority order you can change in settings. Word-by-word lyrics are used when NetEase has them, and translations can be shown under each line
-- **Strict matching**: scored on title, artist and duration. Title similarity below 0.85 is rejected outright, and a total below 0.75 is not used
-- Results are cached as local `.lrc` files
+- **Visuals & gestures**: progressive distance-based depth-of-field lyric blur, full-screen swipe scrolling outside the centered lyrics column (exiting only on tap)
+- **Bluetooth / Car Live Lyrics (AVRCP)**: optional real-time lyric push via media metadata for supported car head units and headsets
+- **Strict matching**: scored on title, artist and duration (title similarity below 0.85 rejected outright; total below 0.75 discarded), cached locally as `.lrc`
 - Floating lyrics: a draggable system overlay, off by default; enable it in Settings → Lyrics
 
 ### Sync and transfer
@@ -163,11 +166,17 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 ### Interface
 
 - Jetpack Compose and Material 3, with 4 curated player backgrounds (Android 13+ AGSL fluid aurora with anti-banding dithering & fallback, reactive horizon, stardust, and OLED minimal) that dim softly when reading lyrics or queue, plus unified transparent glass controls, grade-dot audio badges, and an optional live rhythm bar
+- **Tablet & landscape adaptation**: live container-size orientation switching with smooth transitions, a full-height integrated navigation sidebar (tap to jump to active track, double-tap All Songs to scroll to top), right-pane-anchored Mini Player, and dual-pane Master-Detail views for Albums, Artists, Folders, and Playlists
+- **Mini Player**: swipe left/right to skip tracks, drag up with continuous physical transition into the full-screen player, and smooth instant track transitions across large libraries
 - Share card: generated from the full-screen player as a 1080×1440 PNG in two layouts, Cover Poster and Lyric Quote, with optional quality badge and translation, plus a QR code. The QR points to the track page on song.link, NetEase, QQ Music, Spotify, Apple Music or YouTube Music when one is found, and to a search page otherwise
 - A two-page first-run guide, replayable from Settings
-- Home screen widget (Glance)
+- Home screen widget (Glance) and 4-state notification Play Mode cycle (`Sequence` / `Repeat All` / `Repeat One` / `Shuffle`)
 - Android Auto
-- Listening history and insights (period top tracks and playback distribution)
+- Listening history and insights (period top tracks, instant in-memory `By plays` / `Recent` switching, playback distribution) + Last.fm Scrobble
+
+## Changelog
+
+See **[CHANGELOG.md](CHANGELOG.md)** for full release notes across `v13.6` and `v14.0`.
 
 ### Spectrogram and lossless check (experimental)
 
