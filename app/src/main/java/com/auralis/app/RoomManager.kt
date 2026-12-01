@@ -30,7 +30,8 @@ object RoomManager {
         val positionMs: Long,
         val durationMs: Long,
         val isPlaying: Boolean,
-        val updatedAtMs: Long = System.currentTimeMillis()
+        val updatedAtMs: Long = System.currentTimeMillis(),
+        val stateAgeMs: Long = 0L
     )
 
     // ── 房主侧 ──────────────────────────────────────────────

@@ -33,6 +33,9 @@ interface SongDao {
     @Query("UPDATE songs SET replayGain = :gain WHERE data = :audioPath")
     suspend fun updateReplayGain(audioPath: String, gain: Float)
 
+    @Query("UPDATE songs SET title = :title, artist = :artist, album = :album, trackNumber = :trackNumber, discNumber = :discNumber WHERE data = :audioPath")
+    suspend fun updateSongTags(audioPath: String, title: String, artist: String, album: String, trackNumber: Int, discNumber: Int)
+
     // ── 播放历史统计 (新增) ──
     @Insert
     suspend fun insertHistory(history: PlayHistory)

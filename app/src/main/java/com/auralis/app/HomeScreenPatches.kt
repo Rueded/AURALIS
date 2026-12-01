@@ -561,8 +561,11 @@ fun SongItemUI(
                 }
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val formattedArtist = remember(song.artist) {
+                        song.artist.replace(Regex("\\s*/\\s*"), " / ")
+                    }
                     Text(
-                        song.artist,
+                        formattedArtist,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -571,12 +574,16 @@ fun SongItemUI(
                             .weight(1f, fill = false)
                             .then(marqueeModifier)
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "${song.size / 1048576} MB",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
-                    )
+                    if (song.duration > 0L) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            formatTime(song.duration),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 

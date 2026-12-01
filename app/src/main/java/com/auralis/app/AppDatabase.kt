@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ Song::class, PlayHistory::class, Playlist::class, PlaylistSong::class, EqPreset::class ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -75,6 +75,9 @@ abstract class AppDatabase : RoomDatabase() {
             if ("playCount" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `playCount` INTEGER NOT NULL DEFAULT 0")
             if ("lastPlayed" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `lastPlayed` INTEGER NOT NULL DEFAULT 0")
             if ("replayGain" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `replayGain` REAL NOT NULL DEFAULT 0")
+            if ("albumReplayGain" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `albumReplayGain` REAL NOT NULL DEFAULT 0")
+            if ("trackNumber" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `trackNumber` INTEGER NOT NULL DEFAULT 0")
+            if ("discNumber" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `discNumber` INTEGER NOT NULL DEFAULT 1")
             if ("bitDepth" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `bitDepth` INTEGER NOT NULL DEFAULT 16")
             if ("samplingRate" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `samplingRate` INTEGER NOT NULL DEFAULT 44100")
             if ("startMs" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `startMs` INTEGER NOT NULL DEFAULT 0")
@@ -82,7 +85,7 @@ abstract class AppDatabase : RoomDatabase() {
             if ("cuePath" !in cols) db.execSQL("ALTER TABLE `songs` ADD COLUMN `cuePath` TEXT NOT NULL DEFAULT ''")
         }
 
-        private fun migrationFrom(startVersion: Int) = object : Migration(startVersion, 6) {
+        private fun migrationFrom(startVersion: Int) = object : Migration(startVersion, 7) {
             override fun migrate(db: SupportSQLiteDatabase) = migrateToV6(db)
         }
 
@@ -91,7 +94,8 @@ abstract class AppDatabase : RoomDatabase() {
             migrationFrom(2),
             migrationFrom(3),
             migrationFrom(4),
-            migrationFrom(5)
+            migrationFrom(5),
+            migrationFrom(6)
         )
 
         fun getDatabase(context: Context): AppDatabase {

@@ -150,6 +150,29 @@ object OnlineLyricsRepository {
 
     // ── 公开 API ──────────────────────────────────────────────────────────────
 
+    private fun readEmbeddedLyrics(audioPath: String): List<LrcLine> {
+        val realPath = CueSheetParser.sourcePath(audioPath)
+        val file = File(realPath)
+        if (!file.isFile || !file.canRead() || DsdParser.isDsdPath(realPath)) return emptyList()
+        return try {
+            java.util.logging.Logger.getLogger("org.jaudiotagger").level = java.util.logging.Level.OFF
+            val tag = org.jaudiotagger.audio.AudioFileIO.read(file).tag ?: return emptyList()
+            val raw = tag.getFirst(org.jaudiotagger.tag.FieldKey.LYRICS)?.trim().orEmpty()
+            if (raw.isEmpty()) return emptyList()
+            val synced = LrcParser.parseRaw(raw)
+            if (synced.isNotEmpty()) {
+                synced
+            } else {
+                raw.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .mapIndexed { idx, line -> LrcLine(idx.toLong() * 10L, line) }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     suspend fun getLyrics(
         audioPath: String,
         title: String,
@@ -164,6 +187,11 @@ object OnlineLyricsRepository {
             if (local.isNotEmpty()) {
                 Log.d(TAG, "使用本地 LRC：$audioPath")
                 return@withContext LyricsResult(local, LyricsSource.LOCAL)
+            }
+            val embedded = readEmbeddedLyrics(audioPath)
+            if (embedded.isNotEmpty()) {
+                Log.d(TAG, "使用音频内嵌标签歌词：$audioPath")
+                return@withContext LyricsResult(embedded, LyricsSource.LOCAL)
             }
         }
 

@@ -23,9 +23,12 @@ data class Song(
     val playCount: Int = 0,          // 播放总次数
     val lastPlayed: Long = 0L,        // 最后一次播放的时间戳
     val replayGain: Float = 0f,
-    // 新增：存储高级音频参数
+    val albumReplayGain: Float = 0f,
+    // 新增：存储高级音频参数与音轨号
     val bitDepth: Int = 16,       // 位深度 (默认 16)
     val samplingRate: Int = 44100, // 采样率 (默认 44100)
+    val trackNumber: Int = 0,
+    val discNumber: Int = 1,
     // CUE 分轨字段（普通单曲均为 0 / ""）
     val startMs: Long = 0L,
     val endMs: Long = 0L,

@@ -315,8 +315,18 @@ fun FullScreenPlayer(
         val listState = rememberLazyListState()
         val isUserDraggingLyrics by listState.interactionSource.collectIsDraggedAsState()
         var isLyricsPausedForInteraction by remember { mutableStateOf(false) }
+        val lyricsBlurModePref = rememberPrefString(prefs, "lyrics_blur_mode", "next")
+        LaunchedEffect(isUserDraggingLyrics) {
+            if (isUserDraggingLyrics) {
+                isLyricsPausedForInteraction = true
+            } else if (isLyricsPausedForInteraction) {
+                delay(2800)
+                isLyricsPausedForInteraction = false
+            }
+        }
 
         var showInfoDialog by remember { mutableStateOf(false) }
+        var showTagEditor by remember { mutableStateOf(false) }
         var showEqDialog by remember { mutableStateOf(false) }
         var showQualitySheet by remember { mutableStateOf(false) }
         var showSpeedSheet by remember { mutableStateOf(false) }
@@ -1370,7 +1380,7 @@ fun FullScreenPlayer(
                     .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
                     .drawWithContent {
                         drawContent()
-                        if (scroll.canScrollForward) {
+                        if (moreToolsExpanded && scroll.canScrollForward) {
                             drawRect(
                                 brush = Brush.horizontalGradient(0f to Color.Black, 0.86f to Color.Black, 1f to Color.Transparent, startX = 0f, endX = size.width),
                                 blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
@@ -1379,46 +1389,50 @@ fun FullScreenPlayer(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.horizontalScroll(scroll).padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AnimatedVisibility(
-                        visible = !moreToolsExpanded,
-                        enter = fadeIn(tween(200)) + expandHorizontally(tween(280), expandFrom = Alignment.Start),
-                        exit = fadeOut(tween(140)) + shrinkHorizontally(tween(260), shrinkTowards = Alignment.Start)
+                if (!moreToolsExpanded) {
+                    // 两侧等宽权重翼栏 + 居中 EQ：保证 EQ 与上方主播放键严格垂直中线对齐
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = if (isLandscape) 0.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            ToolIconButton(
-                                icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                description = if (isFavorite) stringResource(R.string.favorite_added) else stringResource(R.string.favorite_add),
-                                selected = isFavorite,
-                                tint = if (isFavorite) MaterialTheme.colorScheme.error else null,
-                                onClick = onFavoriteClick
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            PlayerToolChip(label = "EQ", selected = false, onClick = { showEqDialog = true })
-                            Spacer(Modifier.width(8.dp))
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ToolIconButton(
+                                    icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                    description = if (isFavorite) stringResource(R.string.favorite_added) else stringResource(R.string.favorite_add),
+                                    selected = isFavorite,
+                                    tint = if (isFavorite) MaterialTheme.colorScheme.error else null,
+                                    onClick = onFavoriteClick
+                                )
+                                Spacer(Modifier.width(10.dp))
+                            }
+                        }
+                        PlayerToolChip(label = "EQ", selected = false, onClick = { showEqDialog = true })
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Spacer(Modifier.width(10.dp))
+                                ToolIconButton(
+                                    icon = Icons.Filled.MoreHoriz,
+                                    description = stringResource(R.string.player_more),
+                                    selected = false,
+                                    onClick = { moreToolsExpanded = true }
+                                )
+                            }
                         }
                     }
-                    ToolIconButton(
-                        icon = if (moreToolsExpanded) Icons.Filled.ChevronLeft else Icons.Filled.MoreHoriz,
-                        description = stringResource(R.string.player_more),
-                        selected = moreToolsExpanded,
-                        onClick = { moreToolsExpanded = !moreToolsExpanded }
-                    )
-                    AnimatedVisibility(
-                        visible = moreToolsExpanded,
-                        enter = fadeIn(tween(220)) + expandHorizontally(tween(280), expandFrom = Alignment.Start),
-                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(240), shrinkTowards = Alignment.Start)
+                } else {
+                    Row(
+                        modifier = Modifier.horizontalScroll(scroll).padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Spacer(Modifier.width(0.dp))
-                            ExtraToolChips()
-                        }
+                        ToolIconButton(
+                            icon = Icons.Filled.ChevronLeft,
+                            description = stringResource(R.string.player_more),
+                            selected = true,
+                            onClick = { moreToolsExpanded = false }
+                        )
+                        ExtraToolChips()
                     }
                 }
             }
@@ -1765,7 +1779,12 @@ fun FullScreenPlayer(
                                 isCurrent = lrcLines.getOrNull(index)?.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L,
                                 isPausedForInteraction = isLyricsPausedForInteraction,
                                 fontSizeSp = lyricsEffectiveFont,
-                                showTime = !isCompactLandscape,
+                                showTime = !isCompactLandscape || isLyricsPausedForInteraction,
+                                allowBlur = when (lyricsBlurModePref) {
+                                    "off" -> false
+                                    "focus" -> true
+                                    else -> index != currentLyricIndex && index != currentLyricIndex + 1
+                                },
                                 onSeek = {
                                     mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
                                     currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
@@ -2533,7 +2552,12 @@ fun FullScreenPlayer(
                                         isCurrent = lrcLines.getOrNull(index)?.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L,
                                         isPausedForInteraction = isLyricsPausedForInteraction,
                                         fontSizeSp = lyricsEffectiveFont,
-                            showTime = !isCompactLandscape,
+                                        showTime = !isCompactLandscape || isLyricsPausedForInteraction,
+                                        allowBlur = when (lyricsBlurModePref) {
+                                            "off" -> false
+                                            "focus" -> true
+                                            else -> index != currentLyricIndex && index != currentLyricIndex + 1
+                                        },
                                         onSeek = {
                                             mediaController?.seekTo((line.timeMs - lyricOffsetMs).coerceAtLeast(0L))
                                             currentPosition = (line.timeMs - lyricOffsetMs).coerceAtLeast(0L)
@@ -2737,62 +2761,80 @@ fun FullScreenPlayer(
             )
         }
 
-        // 歌词设置：一个面板收纳所有歌词相关选项（画在播放器自己的窗口里，不弹系统窗口）
+        // 歌词设置：支持横屏自适应垂直滚动 + 新增非当前行模糊策略（支持 K 歌保留下一句清晰）
         InlineOverlayCard(visible = showLyricSettings, onDismiss = { showLyricSettings = false }) {
-            Text(stringResource(R.string.lyric_settings_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.lyric_font_size), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Text("${lyricsFontSize.toInt()}sp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Slider(
-                value = lyricsFontSize,
-                onValueChange = { lyricsFontSize = it.coerceIn(12f, 36f) },
-                valueRange = 12f..36f
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.lyric_time_offset), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                LyricOffsetControl()
-            }
-            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-            LyricSwitchRow(stringResource(R.string.lyric_show_translation), showTranslation) {
-                showTranslation = it; prefs.edit().putBoolean("bilingual_lyrics_enabled", it).apply()
-            }
-            LyricSwitchRow(stringResource(R.string.lyric_show_words), showWords) {
-                showWords = it; prefs.edit().putBoolean("word_lyrics_enabled", it).apply()
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.lyric_mini_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(
-                    "original" to stringResource(R.string.lyric_mini_original),
-                    "translation" to stringResource(R.string.lyric_mini_translation),
-                    "both" to stringResource(R.string.lyric_mini_both)
-                ).forEach { (key, label) ->
-                    FilterChip(
-                        selected = miniLyricMode == key,
-                        onClick = { miniLyricMode = key; prefs.edit().putString("mini_lyric_mode", key).apply() },
-                        label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                    )
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.lyric_settings_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.lyric_font_size), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text("${lyricsFontSize.toInt()}sp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { showLyricSettings = false; showLyricsSelectorDialog = true }) {
-                    Icon(Icons.Default.Search, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_select_lyrics), maxLines = 1, softWrap = false)
+                Slider(
+                    value = lyricsFontSize,
+                    onValueChange = { lyricsFontSize = it.coerceIn(12f, 36f) },
+                    valueRange = 12f..36f
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.lyric_time_offset), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    LyricOffsetControl()
                 }
-                OutlinedButton(onClick = { showLyricSettings = false; lrcPickerInPlayer.launch("*/*") }) {
-                    Icon(Icons.Filled.FileOpen, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_import_lrc), maxLines = 1, softWrap = false)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                LyricSwitchRow(stringResource(R.string.lyric_show_translation), showTranslation) {
+                    showTranslation = it; prefs.edit().putBoolean("bilingual_lyrics_enabled", it).apply()
                 }
-                OutlinedButton(onClick = {
-                    showLyricSettings = false
-                    if (skipDeleteConfirm) doDeleteLyrics() else showDeleteLyricsConfirm = true
-                }) {
-                    Icon(Icons.Outlined.DeleteOutline, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_delete_lyrics_cover), maxLines = 1, softWrap = false)
+                LyricSwitchRow(stringResource(R.string.lyric_show_words), showWords) {
+                    showWords = it; prefs.edit().putBoolean("word_lyrics_enabled", it).apply()
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(stringResource(R.string.lyric_blur_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(
+                        "off" to stringResource(R.string.lyric_blur_off),
+                        "next" to stringResource(R.string.lyric_blur_next),
+                        "focus" to stringResource(R.string.lyric_blur_focus)
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = lyricsBlurModePref == key,
+                            onClick = { prefs.edit().putString("lyrics_blur_mode", key).apply() },
+                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(stringResource(R.string.lyric_mini_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(
+                        "original" to stringResource(R.string.lyric_mini_original),
+                        "translation" to stringResource(R.string.lyric_mini_translation),
+                        "both" to stringResource(R.string.lyric_mini_both)
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = miniLyricMode == key,
+                            onClick = { miniLyricMode = key; prefs.edit().putString("mini_lyric_mode", key).apply() },
+                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { showLyricSettings = false; showLyricsSelectorDialog = true }) {
+                        Icon(Icons.Default.Search, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_select_lyrics), maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { showLyricSettings = false; lrcPickerInPlayer.launch("*/*") }) {
+                        Icon(Icons.Filled.FileOpen, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_import_lrc), maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = {
+                        showLyricSettings = false
+                        if (skipDeleteConfirm) doDeleteLyrics() else showDeleteLyricsConfirm = true
+                    }) {
+                        Icon(Icons.Outlined.DeleteOutline, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_delete_lyrics_cover), maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -3447,9 +3489,40 @@ fun FullScreenPlayer(
                 }
             },
             confirmButton = {
-                FilledTonalButton(onClick = { showInfoDialog = false }) { Text(stringResource(R.string.action_close)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (audioPath.isNotBlank() && !DsdParser.isDsdPath(CueSheetParser.sourcePath(audioPath))) {
+                        OutlinedButton(onClick = { showTagEditor = true }) {
+                            Text(stringResource(R.string.action_edit_tags), maxLines = 1, softWrap = false)
+                        }
+                    }
+                    FilledTonalButton(onClick = { showInfoDialog = false }) {
+                        Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false)
+                    }
+                }
             }
         )
+        if (showTagEditor) {
+            val info = songDetailsInfo
+            TagEditorDialog(
+                audioPath = audioPath,
+                initialTitle = info?.title ?: title,
+                initialArtist = info?.artist ?: artist,
+                initialAlbum = info?.album.orEmpty(),
+                initialGenre = info?.genre?.takeIf { it != context.getString(R.string.unknown_genre) }.orEmpty(),
+                initialYear = info?.year?.takeIf { it != context.getString(R.string.unknown_year) }.orEmpty(),
+                context = context,
+                onDismiss = { showTagEditor = false },
+                onSaved = { newT, newA, newAl, newG, newY ->
+                    songDetailsInfo = info?.copy(
+                        title = newT,
+                        artist = newA,
+                        album = newAl,
+                        genre = newG.ifBlank { context.getString(R.string.unknown_genre) },
+                        year = newY.ifBlank { context.getString(R.string.unknown_year) }
+                    )
+                }
+            )
+        }
         if (showSpectrogramViewer && spectrogramResult != null) {
             FullscreenSpectrogramViewer(
                 result = spectrogramResult!!,

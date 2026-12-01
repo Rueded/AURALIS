@@ -274,6 +274,7 @@ fun InlineOverlayCard(
                         )
                     )
                     .widthIn(max = 520.dp)
+                    .heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp)
                     .fillMaxWidth()
                     .padding(12.dp)
                     .clickable(
@@ -1070,6 +1071,7 @@ fun LyricLineItem(
     translation: String? = null,
     positionProvider: (() -> Long)? = null,
     showTime: Boolean = true,
+    allowBlur: Boolean = true,
     onSeek: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
@@ -1081,14 +1083,15 @@ fun LyricLineItem(
     val alpha by animateFloatAsState(
         when {
             isCurrent -> 1f
-            isPausedForInteraction -> 0.72f
+            isPausedForInteraction -> 0.78f
+            !allowBlur -> 0.56f
             else -> 0.34f
         },
         tween(240),
         label = "lyricAlpha"
     )
     val inactiveBlur by animateDpAsState(
-        targetValue = if (!isCurrent && !isPausedForInteraction) 1.2.dp else 0.dp,
+        targetValue = if (!isCurrent && !isPausedForInteraction && allowBlur) 1.2.dp else 0.dp,
         animationSpec = tween(260),
         label = "lyricBlur"
     )

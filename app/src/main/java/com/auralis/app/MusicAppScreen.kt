@@ -206,7 +206,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     var artistSortAsc by remember { mutableStateOf(prefs.getBoolean("artist_sort_asc", true)) }
     var playlistSortType by remember { mutableStateOf(prefs.getString("playlist_sort_type", "Date") ?: "Date") }
     var playlistSortAsc by remember { mutableStateOf(prefs.getBoolean("playlist_sort_asc", false)) }
-    var albumDetailSortType by remember { mutableStateOf(prefs.getString("album_detail_sort_type", "Name") ?: "Name") }
+    var albumDetailSortType by remember { mutableStateOf(prefs.getString("album_detail_sort_type", "Track") ?: "Track") }
     var albumDetailSortAsc by remember { mutableStateOf(prefs.getBoolean("album_detail_sort_asc", true)) }
     var artistDetailSortType by remember { mutableStateOf(prefs.getString("artist_detail_sort_type", "Name") ?: "Name") }
     var artistDetailSortAsc by remember { mutableStateOf(prefs.getBoolean("artist_detail_sort_asc", true)) }
@@ -228,7 +228,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
             artistSortAsc = prefs.getBoolean("artist_sort_asc", true)
             playlistSortType = prefs.getString("playlist_sort_type", "Date") ?: "Date"
             playlistSortAsc = prefs.getBoolean("playlist_sort_asc", false)
-            albumDetailSortType = prefs.getString("album_detail_sort_type", "Name") ?: "Name"
+            albumDetailSortType = prefs.getString("album_detail_sort_type", "Track") ?: "Track"
             albumDetailSortAsc = prefs.getBoolean("album_detail_sort_asc", true)
             artistDetailSortType = prefs.getString("artist_detail_sort_type", "Name") ?: "Name"
             artistDetailSortAsc = prefs.getBoolean("artist_detail_sort_asc", true)
@@ -659,47 +659,54 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         }
     }
 
-    // ── 一起听：访客端跟播 ─────────────────────────────────────
-    // 加入了某个房主之后，每 1.5 秒去问一次对方现在放到哪了，
-    // 换歌就在本地库里按文件名找同名歌曲切过去，进度偏差超过 1.2 秒就纠偏，
-    // 播放/暂停状态也跟房主保持一致。找不到本地同名歌曲就只更新状态、提示用户，不强行播放。
+    // ── 一起听：访客端跟播（消除跨设备时钟漂移 + RTT 补偿 + 标题艺人兜底匹配 + 断线容错） ──
     LaunchedEffect(mediaController) {
         var lastSyncedFilename = ""
-        // 记录"已经确认在本机找不到"的那个文件名——
-        // 之前的 bug 就出在这：找不到本地版本时，只是把 lastSyncedFilename 标记成"已处理"，
-        // 但下一轮轮询一看"文件名没变"，就会进到"同一首歌，校正播放/暂停状态"那个分支，
-        // 把主机的播放/暂停状态硬套到本机当前正在放的、完全不相关的内容上——
-        // 于是主机一暂停，本机正在放的别的歌也会跟着被暂停。
-        // 现在明确记一个"确认缺失"的状态，只要还是这首缺失的歌，就完全不碰本机播放器。
         var missingFilename = ""
+        var lastSeekAt = 0L
+        var missCount = 0
         while (isActive) {
             val joined = RoomManager.joinedHost.value
             val controller = mediaController
             if (joined != null && controller != null) {
-                val state = withContext(Dispatchers.IO) { fetchRoomState(context, joined) }
-                RoomManager.setRemoteState(state)
-                if (state != null) {
+                val fetched = withContext(Dispatchers.IO) { fetchRoomState(context, joined) }
+                if (fetched == null) {
+                    missCount++
+                    if (missCount >= 3) RoomManager.setRemoteState(null)
+                } else {
+                    missCount = 0
+                    val (state, rttMs) = fetched
+                    RoomManager.setRemoteState(state)
                     if (state.filename == missingFilename) {
                         // 已知这首歌本机没有，不对本机播放器做任何播放/暂停/进度控制
                     } else if (state.filename != lastSyncedFilename) {
-                        val localSong = allSongs.find { File(it.data).name == state.filename }
+                        val localSong = allSongs.find { File(CueSheetParser.sourcePath(it.data)).name.equals(state.filename, ignoreCase = true) }
+                            ?: allSongs.find {
+                                it.title.equals(state.title, ignoreCase = true) &&
+                                    it.artist.equals(state.artist, ignoreCase = true)
+                            }
                         if (localSong != null) {
                             val index = allSongs.indexOf(localSong)
                             onSongClickAction(localSong, index, allSongs)
                             lastSyncedFilename = state.filename
                             missingFilename = ""
+                            lastSeekAt = android.os.SystemClock.elapsedRealtime()
                         } else {
                             Toast.makeText(context, context.getString(R.string.room_song_missing, state.title), Toast.LENGTH_SHORT).show()
                             missingFilename = state.filename
-                            lastSyncedFilename = "" // 万一之后主机又切回一首本机有的歌，能正常触发切歌
+                            lastSyncedFilename = ""
                         }
                     } else {
-                        // 同一首本机确实有的歌：校正播放/暂停状态 + 进度漂移
+                        // 用房主计算的 stateAgeMs + 半程 RTT 推算远端当前毫秒位置，零跨机时钟偏差
                         val estimatedRemotePos = if (state.isPlaying) {
-                            state.positionMs + (System.currentTimeMillis() - state.updatedAtMs)
+                            state.positionMs + state.stateAgeMs + (rttMs / 2L)
                         } else state.positionMs
                         val drift = kotlin.math.abs(controller.currentPosition - estimatedRemotePos)
-                        if (drift > 1200L) controller.seekTo(estimatedRemotePos.coerceAtLeast(0L))
+                        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                        if (drift > 1400L && nowElapsed - lastSeekAt > 2500L) {
+                            controller.seekTo(estimatedRemotePos.coerceAtLeast(0L))
+                            lastSeekAt = nowElapsed
+                        }
                         if (state.isPlaying && !controller.isPlaying) controller.play()
                         if (!state.isPlaying && controller.isPlaying) controller.pause()
                     }
@@ -707,8 +714,29 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
             } else if (joined == null) {
                 lastSyncedFilename = ""
                 missingFilename = ""
+                missCount = 0
             }
-            delay(1500)
+            delay(800)
+        }
+    }
+
+    // ── ListenBrainz 自动 Scrobble：超过 50% 或 4 分钟时上报单曲听歌记录 ──
+    LaunchedEffect(currentAudioPath, isPlaying, allSongs) {
+        val song = allSongs.find { it.data == currentAudioPath } ?: return@LaunchedEffect
+        if (!ScrobbleManager.isConfigured(context)) return@LaunchedEffect
+        val startedAtSec = System.currentTimeMillis() / 1000L
+        ScrobbleManager.submitNowPlaying(context, song)
+        val thresholdMs = minOf((song.duration / 2L).coerceAtLeast(30_000L), 240_000L)
+        var listenedMs = 0L
+        while (isActive && currentAudioPath == song.data) {
+            delay(1000L)
+            if (isPlaying) {
+                listenedMs += 1000L
+                if (listenedMs >= thresholdMs) {
+                    ScrobbleManager.submitListen(context, song, startedAtSec)
+                    break
+                }
+            }
         }
     }
 
@@ -829,7 +857,12 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                         if (path.isNotEmpty() && enableReplayGain && !isDsdDopProtected) {
                             val allSongsList = dao.getAllSongs().first()
                             val currentSongDb = allSongsList.find { it.data == path }
-                            var gainDb = currentSongDb?.replayGain ?: 0f
+                            val rgMode = prefs.getString("replay_gain_mode", "track") ?: "track"
+                            var gainDb = when {
+                                currentSongDb == null -> 0f
+                                rgMode == "album" && currentSongDb.albumReplayGain != 0f -> currentSongDb.albumReplayGain
+                                else -> currentSongDb.replayGain
+                            }
                             // 没有 ReplayGain 标签的歌：用后台分析估算一个衰减量（分析还没完成时先保持原音量，下次播放生效）
                             if (gainDb == 0f) TailSilence.estimatedGainDb(context, path)?.let { gainDb = it }
                             val linearVolume = (10.0).pow(gainDb / 20.0).toFloat().coerceIn(0.1f, 1.0f)
@@ -1075,7 +1108,13 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
                 val songSortOptions = listOf(
                     "Name" to stringResource(R.string.sort_by_name),
+                    "Artist" to stringResource(R.string.sort_by_artist),
+                    "Album" to stringResource(R.string.sort_by_album),
                     "Date" to stringResource(R.string.sort_by_date),
+                    "Duration" to stringResource(R.string.sort_by_duration),
+                    "Quality" to stringResource(R.string.sort_by_quality),
+                    "PlayCount" to stringResource(R.string.sort_by_play_count),
+                    "Recent" to stringResource(R.string.sort_by_recent),
                     "Size" to stringResource(R.string.sort_by_size)
                 )
                 val albumSortOptions = listOf(
@@ -1091,20 +1130,26 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                 )
                 val playlistSortOptions = listOf(
                     "Name" to stringResource(R.string.sort_by_name),
-                    "Date" to stringResource(R.string.sort_by_date)
+                    "Date" to stringResource(R.string.sort_by_date),
+                    "Count" to stringResource(R.string.sort_by_song_count)
                 )
                 val albumDetailSortOptions = listOf(
+                    "Track" to stringResource(R.string.sort_by_track),
                     "Name" to stringResource(R.string.sort_by_name),
+                    "Duration" to stringResource(R.string.sort_by_duration),
+                    "Quality" to stringResource(R.string.sort_by_quality),
+                    "PlayCount" to stringResource(R.string.sort_by_play_count),
                     "Date" to stringResource(R.string.sort_by_date),
-                    "Size" to stringResource(R.string.sort_by_size),
-                    "PlayCount" to stringResource(R.string.sort_by_play_count)
+                    "Size" to stringResource(R.string.sort_by_size)
                 )
                 val artistDetailSortOptions = listOf(
                     "Name" to stringResource(R.string.sort_by_name),
                     "Album" to stringResource(R.string.sort_by_album),
+                    "Duration" to stringResource(R.string.sort_by_duration),
+                    "Quality" to stringResource(R.string.sort_by_quality),
+                    "PlayCount" to stringResource(R.string.sort_by_play_count),
                     "Date" to stringResource(R.string.sort_by_date),
-                    "Size" to stringResource(R.string.sort_by_size),
-                    "PlayCount" to stringResource(R.string.sort_by_play_count)
+                    "Size" to stringResource(R.string.sort_by_size)
                 )
                 val folderSortOptions = listOf(
                     "Name" to stringResource(R.string.sort_by_name),
@@ -1351,11 +1396,17 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                                 }
                                             }
 
-                                            if (sortType != "Date" && sortType != "Size") {
+                                            if (sortType in setOf("Name", "Artist", "Album")) {
                                                 FastIndexScroller(
                                                     songs = currentProcessedSongs,
                                                     listState = listState,
-                                                    keySelector = { it.title },
+                                                    keySelector = {
+                                                        when (sortType) {
+                                                            "Artist" -> it.artist
+                                                            "Album" -> it.album
+                                                            else -> it.title
+                                                        }
+                                                    },
                                                     headerCount = 1,
                                                     modifier = Modifier.align(Alignment.CenterEnd)
                                                 )
@@ -1841,11 +1892,12 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                         sorted.size to sorted.firstOrNull()
                                     }
                                 }
-                                val filteredPlaylists = remember(allPlaylists, lowerQuery, playlistSortType, playlistSortAsc) {
+                                val filteredPlaylists = remember(allPlaylists, playlistSummaries, lowerQuery, playlistSortType, playlistSortAsc) {
                                     val base = if (lowerQuery.isEmpty()) allPlaylists
                                     else allPlaylists.filter { it.name.lowercase().contains(lowerQuery) }
                                     val sorted = when (playlistSortType) {
                                         "Name" -> base.sortedBy { it.name.lowercase() }
+                                        "Count" -> base.sortedBy { playlistSummaries[it.id]?.first ?: 0 }
                                         else -> base.sortedBy { it.createdAt }
                                     }
                                     if (playlistSortAsc) sorted else sorted.reversed()
@@ -1877,26 +1929,50 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                     label = "playlistDetailTransition"
                                 ) { targetPlaylist ->
                                     if (targetPlaylist == null) {
+                                        val m3uImportLauncher = rememberLauncherForActivityResult(
+                                            ActivityResultContracts.OpenDocument()
+                                        ) { uri ->
+                                            if (uri != null) {
+                                                scope.launch {
+                                                    val (plName, addedCount) = MusicUtils.importM3uPlaylist(context, uri, dao)
+                                                    val msg = if (addedCount > 0) {
+                                                        context.getString(R.string.m3u_imported_toast, plName, addedCount)
+                                                    } else {
+                                                        context.getString(R.string.m3u_import_empty)
+                                                    }
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
                                         Column(modifier = Modifier.fillMaxSize()) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 FilledTonalButton(
                                                     onClick = { showNewPlaylistDialog = true },
                                                     shape = RoundedCornerShape(20.dp),
-                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                                     colors = ButtonDefaults.filledTonalButtonColors(
                                                         containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
                                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                                     )
                                                 ) {
                                                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
-                                                    Spacer(Modifier.width(6.dp))
+                                                    Spacer(Modifier.width(5.dp))
                                                     Text(stringResource(R.string.action_new_custom_playlist), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { m3uImportLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "*/*")) },
+                                                    shape = RoundedCornerShape(20.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                                ) {
+                                                    Icon(Icons.Default.FileOpen, null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(stringResource(R.string.action_import_m3u), fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, softWrap = false)
                                                 }
                                                 Spacer(Modifier.weight(1f))
                                                 Text(
@@ -2943,21 +3019,21 @@ private val roomStateHttpClient by lazy {
 }
 private val roomStateGson = Gson()
 
-/** 房主没开“一起听”或者请求失败，都直接返回 null——调用方按“暂时同步不上”处理，不崩、不弹一堆错误。 */
-private fun fetchRoomState(context: Context, device: DiscoveredDevice): RoomManager.RoomState? {
+/** 房主没开“一起听”或者请求失败，都直接返回 null——附带请求往返耗时 RTT 供访客精确校准。 */
+private fun fetchRoomState(context: Context, device: DiscoveredDevice): Pair<RoomManager.RoomState, Long>? {
     return try {
-        // 用"当前最新"的地址：加入房间时记下的 host 可能已经过期，或者当时选的就是个连不上的地址
         val live = NsdHelper.currentDevice(device.deviceId) ?: device
         val request = Request.Builder()
             .url(NsdHelper.peerUrl(live.host, live.port, "auralis", "room", "state"))
             .get()
             .build()
-        // 绑定到 Wi-Fi：开着移动数据而 Wi-Fi/热点没有外网时，Android 会把默认网络切到移动数据，
-        // 普通请求发往 192.168.x.x 就走了移动数据、连不上——这就是"开 data 后一起听失效"
+        val t0 = android.os.SystemClock.elapsedRealtime()
         LanNet.clientFor(context, roomStateHttpClient, live.host).newCall(request).execute().use { resp ->
+            val rtt = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
             if (!resp.isSuccessful) return null
             val body = resp.body?.string() ?: return null
-            roomStateGson.fromJson(body, RoomManager.RoomState::class.java)
+            val state = roomStateGson.fromJson(body, RoomManager.RoomState::class.java) ?: return null
+            state to rtt
         }
     } catch (e: Exception) {
         null
@@ -2981,10 +3057,29 @@ suspend fun androidx.compose.foundation.lazy.LazyListState.smoothJumpTo(index: I
 private fun sortSongsList(songs: List<Song>, sortType: String, ascending: Boolean): List<Song> {
     if (songs.size <= 1) return songs
     val sorted = when (sortType) {
+        "Track" -> songs.sortedWith(
+            compareBy<Song>(
+                { if (it.discNumber > 0) it.discNumber else 1 },
+                { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE },
+                { it.title.lowercase() }
+            )
+        )
+        "Artist" -> songs.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.title.lowercase() }))
+        "Album" -> songs.sortedWith(compareBy({ it.album.lowercase() }, { it.discNumber }, { it.trackNumber }, { it.title.lowercase() }))
+        "Duration" -> songs.sortedWith(compareBy({ it.duration }, { it.title.lowercase() }))
+        "Quality" -> songs.sortedWith(
+            compareBy<Song>(
+                {
+                    if (DsdParser.isDsdPath(it.data)) 100_000_000L + it.samplingRate
+                    else it.bitDepth.toLong() * 1_000_000L + it.samplingRate
+                },
+                { it.title.lowercase() }
+            )
+        )
+        "PlayCount" -> songs.sortedWith(compareBy({ it.playCount }, { it.title.lowercase() }))
+        "Recent" -> songs.sortedWith(compareBy({ it.lastPlayed }, { it.title.lowercase() }))
         "Date" -> songs.sortedBy { it.dateModified }
         "Size" -> songs.sortedBy { it.size }
-        "Album" -> songs.sortedWith(compareBy({ it.album.lowercase() }, { it.title.lowercase() }))
-        "PlayCount" -> songs.sortedWith(compareBy({ it.playCount }, { it.title.lowercase() }))
         else -> songs.sortedBy { it.title.lowercase() }
     }
     return if (ascending) sorted else sorted.reversed()

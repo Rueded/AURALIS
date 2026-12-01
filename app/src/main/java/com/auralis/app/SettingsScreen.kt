@@ -86,9 +86,14 @@ fun SettingsScreen(
 
     val folderPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            val folderName = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name
-                ?: return@rememberLauncherForActivityResult
-            onFolderAdded(folderName)
+            val treePath = runCatching {
+                val docId = android.provider.DocumentsContract.getTreeDocumentId(uri)
+                docId.substringAfter(':', "").trim().trim('/')
+            }.getOrNull().orEmpty()
+            val folderName = treePath.ifEmpty {
+                androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name.orEmpty()
+            }
+            if (folderName.isNotBlank()) onFolderAdded(folderName)
         }
     }
 
@@ -387,6 +392,25 @@ fun SettingsScreen(
                                     onToggle = onReplayGainChange
                                 )
                             )
+                            AnimatedVisibility(visible = enableReplayGain, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
+                                Column(modifier = Modifier.padding(start = 52.dp, end = 16.dp, bottom = 10.dp)) {
+                                    var rgMode by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("replay_gain_mode", "track") ?: "track") }
+                                    Text(stringResource(R.string.replaygain_mode_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf(
+                                            "track" to stringResource(R.string.replaygain_mode_track),
+                                            "album" to stringResource(R.string.replaygain_mode_album)
+                                        ).forEach { (key, label) ->
+                                            FilterChip(
+                                                selected = rgMode == key,
+                                                onClick = { rgMode = key; prefs.edit().putString("replay_gain_mode", key).apply() },
+                                                label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             SettingsDivider()
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                                 var dsdModePref by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("dsd_output_mode", "auto") ?: "auto") }
@@ -900,6 +924,31 @@ fun SettingsScreen(
                                 }
                             }
                             SettingsDivider()
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                var blurMode by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("lyrics_blur_mode", "next") ?: "next") }
+                                Text(stringResource(R.string.lyric_blur_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
+                                    listOf(
+                                        "off" to stringResource(R.string.lyric_blur_off),
+                                        "next" to stringResource(R.string.lyric_blur_next),
+                                        "focus" to stringResource(R.string.lyric_blur_focus)
+                                    ).forEach { (key, label) ->
+                                        FilterChip(
+                                            selected = blurMode == key,
+                                            onClick = {
+                                                blurMode = key
+                                                prefs.edit().putString("lyrics_blur_mode", key).apply()
+                                            },
+                                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                }
+                            }
+                            SettingsDivider()
                             SettingsClickRow(
                                 icon = Icons.Outlined.FileOpen,
                                 iconTint = mutedIcon,
@@ -1343,9 +1392,117 @@ fun SettingsScreen(
                                         }) { Text(stringResource(R.string.action_restore_backup)) }
                                     },
                                     dismissButton = {
-                                        TextButton(onClick = { showRestoreConfirm = false }) { Text(stringResource(R.string.action_cancel)) }
+                                        TextButton(onClick = { showRestoreConfirm = false }) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) }
                                     }
                                 )
+                            }
+
+                            SettingsDivider()
+
+                            // ── 本地离线备份导出 / 导入 ──
+                            val localExportLauncher = rememberLauncherForActivityResult(
+                                ActivityResultContracts.CreateDocument("application/json")
+                            ) { uri ->
+                                if (uri == null) return@rememberLauncherForActivityResult
+                                scope.launch {
+                                    try {
+                                        val json = DriveSyncManager.exportBackupJson(context)
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                                out.write(json.toByteArray(Charsets.UTF_8))
+                                            }
+                                        }
+                                        Toast.makeText(context, context.getString(R.string.local_backup_exported), Toast.LENGTH_SHORT).show()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, context.getString(R.string.local_backup_export_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                            val localImportLauncher = rememberLauncherForActivityResult(
+                                ActivityResultContracts.OpenDocument()
+                            ) { uri ->
+                                if (uri == null) return@rememberLauncherForActivityResult
+                                scope.launch {
+                                    try {
+                                        val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                                        }
+                                        val err = DriveSyncManager.importBackupJson(context, json)
+                                        if (err == null) {
+                                            lastBackupAt = DriveSyncManager.lastBackupAt(context)
+                                            Toast.makeText(context, context.getString(R.string.local_backup_imported), Toast.LENGTH_LONG).show()
+                                        } else {
+                                            Toast.makeText(context, context.getString(R.string.local_backup_import_failed, err), Toast.LENGTH_LONG).show()
+                                        }
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, context.getString(R.string.local_backup_import_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                            Column(modifier = Modifier.padding(20.dp)) {
+                                Text(stringResource(R.string.local_backup_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    stringResource(R.string.local_backup_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val tag = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+                                            localExportLauncher.launch("auralis_backup_$tag.json")
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(stringResource(R.string.action_export_local_backup), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { localImportLauncher.launch(arrayOf("application/json", "*/*")) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(stringResource(R.string.action_import_local_backup), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+
+                        // 5. ListenBrainz 听歌记录同步
+                        var scrobbleOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean(ScrobbleManager.KEY_ENABLED, false)) }
+                        var scrobbleToken by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString(ScrobbleManager.KEY_TOKEN, "") ?: "") }
+                        SettingsSection(stringResource(R.string.scrobble_section_title), Icons.Outlined.History, accent) {
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.CloudUpload,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.scrobble_enable_title),
+                                    subtitle = stringResource(R.string.scrobble_enable_subtitle),
+                                    checked = scrobbleOn,
+                                    onToggle = {
+                                        scrobbleOn = it
+                                        prefs.edit().putBoolean(ScrobbleManager.KEY_ENABLED, it).apply()
+                                    }
+                                )
+                            )
+                            AnimatedVisibility(visible = scrobbleOn, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
+                                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                    OutlinedTextField(
+                                        value = scrobbleToken,
+                                        onValueChange = {
+                                            scrobbleToken = it
+                                            prefs.edit().putString(ScrobbleManager.KEY_TOKEN, it).apply()
+                                        },
+                                        label = { Text(stringResource(R.string.scrobble_token_label)) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }

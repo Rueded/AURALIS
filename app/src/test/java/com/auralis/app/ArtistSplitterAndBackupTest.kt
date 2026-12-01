@@ -249,4 +249,31 @@ class ArtistSplitterAndBackupTest {
         assertEquals("remoteEnc", restoreResult.settings?.neteaseCookieEnc)
         assertTrue(restoreResult.appPrefs?.bannedLyrics!!.containsAll(listOf("localBan", "remoteBan")))
     }
+
+    @Test
+    fun autoEqParserSupportsGraphicAndParametricPresets() {
+        val graphic = "GraphicEQ: 25 -2.0; 31 -2.0; 1000 3.0; 16000 -1.0"
+        val gp = ParametricEqEngine.parseAutoEqText(graphic, "HD600")!!
+        assertEquals("HD600", gp.name)
+        assertEquals(10, gp.bandGainsDb.size)
+        assertEquals(-2.0f, gp.bandGainsDb[0], 0.1f)
+        assertEquals(3.0f, gp.bandGainsDb[5], 0.1f)
+        assertEquals(-3.0f, gp.preampDb, 0.1f)
+
+        val param = """
+            Preamp: -4.5 dB
+            Filter 1: ON PK Fc 1000 Hz Gain 4.5 dB Q 1.41
+        """.trimIndent()
+        val pp = ParametricEqEngine.parseAutoEqText(param, "Aria")!!
+        assertEquals(-4.5f, pp.preampDb, 0.05f)
+        assertEquals(4.5f, pp.bandGainsDb[5], 0.25f)
+    }
+
+    @Test
+    fun allowedFolderFilterMatchesNestedRelativeAndExactSegment() {
+        assertTrue(MusicUtils.isPathInAllowedFolders("/storage/emulated/0/Music/HiRes/song.flac", setOf("Music/HiRes")))
+        assertTrue(MusicUtils.isPathInAllowedFolders("/storage/emulated/0/Download/HiRes/album/01.dsf", setOf("HiRes")))
+        assertTrue(!MusicUtils.isPathInAllowedFolders("/storage/emulated/0/Music/Podcast/talk.mp3", setOf("Music/HiRes")))
+        assertTrue(!MusicUtils.isPathInAllowedFolders("/storage/emulated/0/Notification/ding.ogg", setOf("Music")))
+    }
 }

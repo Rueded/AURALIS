@@ -12,16 +12,22 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -224,53 +230,77 @@ fun EqDialog(onDismiss: () -> Unit) {
         return
     }
 
-    var eqErrorMessage by remember { mutableStateOf<String?>(null) }
-    val eq = remember {
-        try {
-            if (PlaybackService.audioSessionId != 0) {
-                Equalizer(0, PlaybackService.audioSessionId).also { it.enabled = true }
-            } else {
-                eqErrorMessage = context.getString(R.string.audio_session_not_ready)
-                null
-            }
-        } catch (e: Exception) {
-            eqErrorMessage = context.getString(R.string.equalizer_request_rejected, e.message)
-            null
-        }
-    }
-
-    if (eq == null) {
+    val audioSessionId = PlaybackService.audioSessionId
+    if (audioSessionId == 0) {
         AlertDialog(
             onDismissRequest = onDismiss,
             shape = RoundedCornerShape(24.dp),
             containerColor = glassFill,
             tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.equalizer_unavailable_title)) },
-            text = { Text(eqErrorMessage ?: stringResource(R.string.unknown_error)) },
+            text = { Text(stringResource(R.string.audio_session_not_ready)) },
             confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
- TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } }
+                ApplyDialogBlur()
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false) }
+            }
         )
         return
     }
 
-    val numBands = eq.numberOfBands.toInt()
-    val bandRange = eq.bandLevelRange
-    val minLevel = bandRange[0].toFloat()
-    val maxLevel = bandRange[1].toFloat()
-    val bandLevels = remember { mutableStateListOf<Int>().apply { repeat(numBands) { i -> add(eq.getBandLevel(i.toShort()).toInt()) } } }
-    val numPresets = eq.numberOfPresets.toInt()
-    val presetNames = remember { (0 until numPresets).map { eq.getPresetName(it.toShort()) } }
-    val eqPrefs = remember { context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE) }
-    fun persistEqState(enabled: Boolean = true) {
-        eqPrefs.edit()
-            .putBoolean("eq_enabled", enabled)
-            .putString("eq_bands", bandLevels.joinToString(","))
-            .apply()
+    val bandFreqs = ParametricEqEngine.BAND_LABELS
+    val bandCount = ParametricEqEngine.BAND_FREQS_HZ.size
+    val minDb = -15f
+    val maxDb = 15f
+    val bandLevels = remember { mutableStateListOf<Float>().apply { addAll(ParametricEqEngine.readBandGains(context)) } }
+    var preampDb by remember { mutableFloatStateOf(ParametricEqEngine.readPreampDb(context)) }
+    var eqEnabled by remember { mutableStateOf(ParametricEqEngine.isEnabled(context)) }
+
+    val curatedPresets = remember {
+        listOf(
+            "Flat" to listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+            "Harman" to listOf(3.8f, 3.2f, 1.5f, -0.5f, -0.8f, 0.2f, 1.6f, 3.0f, 2.5f, 1.2f),
+            "Bass +" to listOf(5.5f, 4.8f, 3.2f, 1.4f, 0f, 0f, 0.5f, 0.8f, 0.5f, 0f),
+            "Vocal" to listOf(-2.0f, -1.5f, -0.5f, 1.2f, 2.8f, 3.5f, 3.2f, 2.0f, 0.8f, 0f),
+            "Bright" to listOf(0f, 0f, 0f, 0.2f, 0.8f, 1.5f, 2.8f, 4.2f, 5.0f, 4.5f),
+            "Warm" to listOf(2.5f, 2.2f, 1.8f, 1.0f, 0.5f, -0.4f, -1.0f, -1.6f, -2.0f, -2.2f),
+            "Club" to listOf(4.2f, 3.6f, 2.0f, 0f, 0.8f, 1.8f, 2.4f, 2.0f, 2.6f, 3.0f)
+        )
+    }
+
+    fun syncEngine(enabled: Boolean = eqEnabled) {
+        eqEnabled = enabled
+        ParametricEqEngine.saveSettings(context, enabled, bandLevels.toList(), preampDb)
+    }
+
+    val autoEqLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val imported = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return@withContext null
+                    val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')?.trim().orEmpty().ifEmpty { "AutoEQ" }
+                    ParametricEqEngine.parseAutoEqText(raw, name)
+                } catch (_: Exception) { null }
+            }
+            if (imported != null) {
+                for (i in 0 until bandCount) {
+                    bandLevels[i] = imported.bandGainsDb.getOrElse(i) { 0f }
+                }
+                preampDb = imported.preampDb
+                syncEngine(true)
+                val encoded = "PEQ10:${String.format(java.util.Locale.US, "%.2f", preampDb)}|" +
+                    bandLevels.joinToString(",") { String.format(java.util.Locale.US, "%.2f", it) }
+                db.eqPresetDao().insertPreset(EqPreset(name = imported.name, bandLevels = encoded))
+                Toast.makeText(context, context.getString(R.string.autoeq_imported_toast, imported.name), Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, context.getString(R.string.autoeq_import_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     var showSaveNameDialog by remember { mutableStateOf(false) }
     var saveNameText by remember { mutableStateOf("") }
+    val presetRowState = rememberLazyListState()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -278,38 +308,78 @@ fun EqDialog(onDismiss: () -> Unit) {
         containerColor = glassFill,
         tonalElevation = 0.dp,
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.audiophile_equalizer_title), fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    stringResource(R.string.audiophile_equalizer_title),
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = eqEnabled,
+                    onCheckedChange = { syncEngine(it) }
+                )
                 IconButton(onClick = { showSaveNameDialog = true }) {
                     Icon(Icons.Default.Save, stringResource(R.string.action_save_preset), tint = MaterialTheme.colorScheme.primary)
                 }
             }
         },
         text = {
-            // 给这个对话框的窗口加上"背后模糊"的毛玻璃效果——安卓12以下自动跳过，
-            // 不影响对话框本身的显示，只是没有模糊这一层
             ApplyDialogBlur()
             Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(stringResource(R.string.system_presets_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(
+                        onClick = { autoEqLauncher.launch(arrayOf("text/plain", "*/*")) },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Icon(Icons.Filled.FileOpen, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.action_import_autoeq), fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+
                 // 自定义预设区域
                 if (customPresets.isNotEmpty()) {
                     Text(stringResource(R.string.my_presets_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(customPresets) { preset ->
                             FilterChip(
                                 selected = false,
                                 onClick = {
-                                    val levels = preset.bandLevels.split(",").map { it.toShort() }
-                                    levels.forEachIndexed { idx, level ->
-                                        if (idx < numBands) {
-                                            eq.setBandLevel(idx.toShort(), level)
-                                            bandLevels[idx] = level.toInt()
+                                    val raw = preset.bandLevels.trim()
+                                    if (raw.startsWith("PEQ10:")) {
+                                        val body = raw.removePrefix("PEQ10:")
+                                        preampDb = body.substringBefore("|", "0").toFloatOrNull()?.coerceIn(-12f, 6f) ?: 0f
+                                        val gains = body.substringAfter("|").split(",").mapNotNull { it.trim().toFloatOrNull() }
+                                        for (i in 0 until bandCount) bandLevels[i] = (gains.getOrNull(i) ?: 0f).coerceIn(minDb, maxDb)
+                                    } else {
+                                        val legacy = raw.split(",").mapNotNull { it.trim().toFloatOrNull() }
+                                        if (legacy.size == bandCount) {
+                                            for (i in 0 until bandCount) bandLevels[i] = legacy[i].coerceIn(minDb, maxDb)
+                                        } else if (legacy.isNotEmpty()) {
+                                            // 兼容旧版 5 段毫贝 (-1500..1500) 自动插值到 10 段 dB
+                                            for (i in 0 until bandCount) {
+                                                val pos = i.toFloat() / (bandCount - 1) * (legacy.size - 1)
+                                                val i0 = pos.toInt().coerceIn(0, legacy.lastIndex)
+                                                val i1 = (i0 + 1).coerceIn(0, legacy.lastIndex)
+                                                val t = pos - i0
+                                                val mb = legacy[i0] + (legacy[i1] - legacy[i0]) * t
+                                                bandLevels[i] = (mb / 100f).coerceIn(minDb, maxDb)
+                                            }
                                         }
                                     }
-                                    eq.enabled = true
-                                    persistEqState(true)
+                                    syncEngine(true)
                                 },
-                                label = { Text(preset.name, fontSize = 11.sp) },
+                                label = { Text(preset.name, fontSize = 11.sp, maxLines = 1, softWrap = false) },
                                 trailingIcon = {
                                     Icon(
                                         Icons.Default.Close,
@@ -322,139 +392,207 @@ fun EqDialog(onDismiss: () -> Unit) {
                             )
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
                 }
 
-                if (presetNames.isNotEmpty()) {
-                    Text(stringResource(R.string.system_presets_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                            .drawWithContent {
-                                drawContent()
-                                val fadePx = 22.dp.toPx()
+                // 精选曲线预设：左端首位不渐隐，仅在可向对应方向滚动时才渐隐边缘
+                LazyRow(
+                    state = presetRowState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val fadeLeft = presetRowState.canScrollBackward
+                            val fadeRight = presetRowState.canScrollForward
+                            if (fadeLeft || fadeRight) {
+                                val fadeFrac = (22.dp.toPx() / size.width.coerceAtLeast(1f)).coerceIn(0.02f, 0.18f)
                                 drawRect(
                                     brush = Brush.horizontalGradient(
                                         colorStops = arrayOf(
-                                            0f to Color.Transparent,
-                                            (fadePx / size.width.coerceAtLeast(1f)).coerceIn(0f, 0.25f) to Color.Black,
-                                            (1f - fadePx / size.width.coerceAtLeast(1f)).coerceIn(0.75f, 1f) to Color.Black,
-                                            1f to Color.Transparent
+                                            0f to (if (fadeLeft) Color.Transparent else Color.Black),
+                                            fadeFrac to Color.Black,
+                                            (1f - fadeFrac) to Color.Black,
+                                            1f to (if (fadeRight) Color.Transparent else Color.Black)
                                         )
                                     ),
                                     blendMode = BlendMode.DstIn
                                 )
+                            }
+                        },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(curatedPresets) { (name, vals) ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                for (i in 0 until bandCount) bandLevels[i] = vals[i]
+                                val maxBoost = vals.maxOrNull()?.coerceAtLeast(0f) ?: 0f
+                                preampDb = (-maxBoost * 0.8f).coerceIn(-12f, 0f)
+                                syncEngine(true)
                             },
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        itemsIndexed(presetNames) { idx, name ->
-                            FilterChip(
-                                selected = false,
-                                onClick = {
-                                    eq.usePreset(idx.toShort())
-                                    repeat(numBands) { i -> bandLevels[i] = eq.getBandLevel(i.toShort()).toInt() }
-                                    eq.enabled = true
-                                    persistEqState(true)
+                            label = { Text(name, fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+
+                // 可交互拖拽频响曲线画布
+                val curvePrimary = MaterialTheme.colorScheme.primary
+                val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                var activeDragBand by remember { mutableIntStateOf(-1) }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f))
+                        .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .pointerInput(bandCount) {
+                            detectTapGestures { offset ->
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                val idx = ((offset.x / w) * (bandCount - 1)).roundToInt().coerceIn(0, bandCount - 1)
+                                val gain = (maxDb - (offset.y / h).coerceIn(0f, 1f) * (maxDb - minDb))
+                                    .let { (it * 2f).roundToInt() / 2f }
+                                bandLevels[idx] = gain
+                                syncEngine(true)
+                            }
+                        }
+                        .pointerInput(bandCount) {
+                            detectDragGestures(
+                                onDragStart = { start ->
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    activeDragBand = ((start.x / w) * (bandCount - 1)).roundToInt().coerceIn(0, bandCount - 1)
                                 },
-                                label = { Text(name, fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                                onDragEnd = { activeDragBand = -1; syncEngine(true) },
+                                onDragCancel = { activeDragBand = -1 }
+                            ) { change, _ ->
+                                change.consume()
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                val idx = ((change.position.x / w) * (bandCount - 1)).roundToInt().coerceIn(0, bandCount - 1)
+                                val gain = (maxDb - (change.position.y / h).coerceIn(0f, 1f) * (maxDb - minDb))
+                                    .let { (it * 2f).roundToInt() / 2f }
+                                activeDragBand = idx
+                                bandLevels[idx] = gain
+                                ParametricEqEngine.applyLiveIfAttached(true, bandLevels.toList(), preampDb)
+                            }
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val midY = size.height / 2f
+                        drawLine(
+                            color = baselineColor,
+                            start = Offset(0f, midY),
+                            end = Offset(size.width, midY),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        val points = bandLevels.mapIndexed { idx, lvl ->
+                            val x = idx.toFloat() / (bandCount - 1) * size.width
+                            val norm = ((lvl - minDb) / (maxDb - minDb)).coerceIn(0f, 1f)
+                            val y = size.height * (1f - norm)
+                            Offset(x, y)
+                        }
+                        if (points.size >= 2) {
+                            val linePath = Path().apply {
+                                moveTo(points.first().x, points.first().y)
+                                for (i in 0 until points.lastIndex) {
+                                    val p0 = points[i]
+                                    val p1 = points[i + 1]
+                                    val cx = (p0.x + p1.x) / 2f
+                                    cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                                }
+                            }
+                            val fillPath = Path().apply {
+                                addPath(linePath)
+                                lineTo(points.last().x, size.height)
+                                lineTo(points.first().x, size.height)
+                                close()
+                            }
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    listOf(curvePrimary.copy(alpha = if (eqEnabled) 0.30f else 0.12f), Color.Transparent)
+                                )
+                            )
+                            drawPath(
+                                path = linePath,
+                                color = if (eqEnabled) curvePrimary else curvePrimary.copy(alpha = 0.45f),
+                                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                        points.forEachIndexed { idx, pt ->
+                            val selected = idx == activeDragBand
+                            drawCircle(
+                                color = curvePrimary.copy(alpha = if (selected) 0.42f else 0.22f),
+                                radius = (if (selected) 8.dp else 5.dp).toPx(),
+                                center = pt
+                            )
+                            drawCircle(
+                                color = if (eqEnabled) curvePrimary else curvePrimary.copy(alpha = 0.55f),
+                                radius = (if (selected) 4.2.dp else 2.8.dp).toPx(),
+                                center = pt
                             )
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
                 }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    stringResource(R.string.eq_drag_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                )
+                Spacer(Modifier.height(8.dp))
 
-                // 频响曲线实时预览（磨砂底卡 + 0dB 基准线 + 平滑三次贝塞尔曲线）
-                if (bandLevels.isNotEmpty() && maxLevel > minLevel) {
-                    val curvePrimary = MaterialTheme.colorScheme.primary
-                    val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(78.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val midY = size.height / 2f
-                            drawLine(
-                                color = baselineColor,
-                                start = Offset(0f, midY),
-                                end = Offset(size.width, midY),
-                                strokeWidth = 1.dp.toPx()
-                            )
-                            val count = bandLevels.size
-                            val points = bandLevels.mapIndexed { idx, lvl ->
-                                val x = if (count <= 1) size.width / 2f else idx.toFloat() / (count - 1) * size.width
-                                val norm = ((lvl - minLevel) / (maxLevel - minLevel)).coerceIn(0f, 1f)
-                                val y = size.height * (1f - norm)
-                                Offset(x, y)
-                            }
-                            if (points.size >= 2) {
-                                val linePath = Path().apply {
-                                    moveTo(points.first().x, points.first().y)
-                                    for (i in 0 until points.lastIndex) {
-                                        val p0 = points[i]
-                                        val p1 = points[i + 1]
-                                        val cx = (p0.x + p1.x) / 2f
-                                        cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
-                                    }
-                                }
-                                val fillPath = Path().apply {
-                                    addPath(linePath)
-                                    lineTo(points.last().x, size.height)
-                                    lineTo(points.first().x, size.height)
-                                    close()
-                                }
-                                drawPath(
-                                    path = fillPath,
-                                    brush = Brush.verticalGradient(
-                                        listOf(curvePrimary.copy(alpha = 0.28f), Color.Transparent)
-                                    )
-                                )
-                                drawPath(
-                                    path = linePath,
-                                    color = curvePrimary,
-                                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
-                                )
-                            }
-                            points.forEach { pt ->
-                                drawCircle(color = curvePrimary.copy(alpha = 0.28f), radius = 6.dp.toPx(), center = pt)
-                                drawCircle(color = curvePrimary, radius = 3.2.dp.toPx(), center = pt)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
+                // Preamp 滑块
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.eq_preamp_label), style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                    Text(
+                        String.format(java.util.Locale.US, "%+.1f dB", preampDb),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
+                Slider(
+                    value = preampDb,
+                    onValueChange = {
+                        preampDb = (it * 2f).roundToInt() / 2f
+                        ParametricEqEngine.applyLiveIfAttached(true, bandLevels.toList(), preampDb)
+                    },
+                    onValueChangeFinished = { syncEngine(true) },
+                    valueRange = -12f..6f,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-                repeat(numBands) { bandIdx ->
-                    val freqRange = eq.getBandFreqRange(bandIdx.toShort())
-                    val centerFreq = (freqRange[0] + freqRange[1]) / 2
-                    val freqLabel = if (centerFreq >= 1000000) "${centerFreq / 1000000}k" else "${centerFreq / 1000}"
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                        Text("${freqLabel}Hz", style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(48.dp), fontSize = 10.sp)
+                // 10 段频点滑块
+                repeat(bandCount) { bandIdx ->
+                    val gainVal = bandLevels[bandIdx]
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+                        Text("${bandFreqs[bandIdx]}Hz", style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(46.dp), fontSize = 10.sp)
                         Slider(
-                            value = bandLevels[bandIdx].toFloat(),
+                            value = gainVal,
                             onValueChange = { newVal ->
-                                val level = newVal.roundToInt().toShort()
-                                bandLevels[bandIdx] = level.toInt()
-                                eq.setBandLevel(bandIdx.toShort(), level)
-                                eq.enabled = true
+                                bandLevels[bandIdx] = (newVal * 2f).roundToInt() / 2f
+                                eqEnabled = true
+                                ParametricEqEngine.applyLiveIfAttached(true, bandLevels.toList(), preampDb)
                             },
-                            onValueChangeFinished = { persistEqState(true) },
-                            valueRange = minLevel..maxLevel,
+                            onValueChangeFinished = { syncEngine(true) },
+                            valueRange = minDb..maxDb,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            "${bandLevels[bandIdx] / 100}dB",
-                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(40.dp), textAlign = TextAlign.End, fontSize = 10.sp,
+                            String.format(java.util.Locale.US, "%+.1fdB", gainVal),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.width(46.dp),
+                            textAlign = TextAlign.End,
+                            fontSize = 10.sp,
+                            maxLines = 1,
                             color = when {
-                                bandLevels[bandIdx] > 0 -> MaterialTheme.colorScheme.primary
-                                bandLevels[bandIdx] < 0 -> MaterialTheme.colorScheme.error
+                                gainVal > 0.05f -> MaterialTheme.colorScheme.primary
+                                gainVal < -0.05f -> MaterialTheme.colorScheme.error
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
@@ -463,7 +601,13 @@ fun EqDialog(onDismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_done), maxLines = 1, softWrap = false) } },
-        dismissButton = { TextButton(onClick = { repeat(numBands) { i -> eq.setBandLevel(i.toShort(), 0); bandLevels[i] = 0 }; eq.enabled = false; persistEqState(false) }) { Text(stringResource(R.string.action_reset), maxLines = 1, softWrap = false) } }
+        dismissButton = {
+            TextButton(onClick = {
+                for (i in 0 until bandCount) bandLevels[i] = 0f
+                preampDb = 0f
+                syncEngine(false)
+            }) { Text(stringResource(R.string.action_reset), maxLines = 1, softWrap = false) }
+        }
     )
 
     if (showSaveNameDialog) {
@@ -483,20 +627,20 @@ fun EqDialog(onDismiss: () -> Unit) {
                 )
             },
             confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
-
+                ApplyDialogBlur()
                 Button(onClick = {
                     if (saveNameText.isNotBlank()) {
                         scope.launch {
-                            val levelsStr = bandLevels.joinToString(",")
-                            db.eqPresetDao().insertPreset(EqPreset(name = saveNameText, bandLevels = levelsStr))
+                            val encoded = "PEQ10:${String.format(java.util.Locale.US, "%.2f", preampDb)}|" +
+                                bandLevels.joinToString(",") { String.format(java.util.Locale.US, "%.2f", it) }
+                            db.eqPresetDao().insertPreset(EqPreset(name = saveNameText.trim(), bandLevels = encoded))
                             showSaveNameDialog = false
                             saveNameText = ""
                         }
                     }
-                }) { Text(stringResource(R.string.action_save)) }
+                }) { Text(stringResource(R.string.action_save), maxLines = 1, softWrap = false) }
             },
-            dismissButton = { TextButton(onClick = { showSaveNameDialog = false }) { Text(stringResource(R.string.action_cancel)) } }
+            dismissButton = { TextButton(onClick = { showSaveNameDialog = false }) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) } }
         )
     }
 }

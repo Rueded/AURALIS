@@ -175,6 +175,12 @@ object DriveSyncManager {
         @SerializedName("showHomePcSyncButton") val showHomePcSyncButton: Boolean? = null,
         @SerializedName("auralisReceiveEnabled") val auralisReceiveEnabled: Boolean? = null,
         @SerializedName("skipDeleteLyricsConfirm") val skipDeleteLyricsConfirm: Boolean? = null,
+        @SerializedName("lyricsBlurMode") val lyricsBlurMode: String? = null,
+        @SerializedName("replayGainMode") val replayGainMode: String? = null,
+        @SerializedName("peqBands10") val peqBands10: String? = null,
+        @SerializedName("peqPreampDb") val peqPreampDb: Float? = null,
+        @SerializedName("listenbrainzEnabled") val listenbrainzEnabled: Boolean? = null,
+        @SerializedName("listenbrainzToken") val listenbrainzToken: String? = null,
         @SerializedName("appLanguage") val appLanguage: String? = null,
         @SerializedName("sleepFinishSong") val sleepFinishSong: Boolean? = null
     )
@@ -272,6 +278,30 @@ object DriveSyncManager {
     @androidx.media3.common.util.UnstableApi
     suspend fun autoSync(context: Context): String? =
         mergeSync(context, requireRemote = false, mode = SyncMode.AUTO_SYNC)
+
+    /** 离线本地备份导出：不依赖 Google 登录，直接打包当前设备全部收藏/历史/歌单/EQ/设置 JSON。 */
+    suspend fun exportBackupJson(context: Context): String = withContext(Dispatchers.IO) {
+        val accountEmail = getSignedInAccount(context)?.email ?: "auralis_local"
+        val payload = buildLocalPayload(context, accountEmail)
+        gson.toJson(payload)
+    }
+
+    /** 离线本地备份导入恢复：将 JSON 解析并按只增不丢 + 设置覆盖恢复到本地。 */
+    @androidx.media3.common.util.UnstableApi
+    suspend fun importBackupJson(context: Context, rawJson: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val remotePayload = gson.fromJson(rawJson, BackupPayload::class.java)
+                ?: return@withContext context.getString(R.string.drive_no_backup_found)
+            val accountEmail = getSignedInAccount(context)?.email ?: "auralis_local"
+            val localPayload = buildLocalPayload(context, accountEmail)
+            val merged = mergePayloads(localPayload, remotePayload, SyncMode.MANUAL_RESTORE)
+            applyPayloadToLocal(context, merged, accountEmail, notifyUi = true)
+            null
+        } catch (e: Exception) {
+            android.util.Log.e("DriveSync", "local import failed", e)
+            e.message ?: context.getString(R.string.drive_backup_failed)
+        }
+    }
 
     @androidx.media3.common.util.UnstableApi
     private suspend fun mergeSync(context: Context, requireRemote: Boolean, mode: SyncMode): String? =
@@ -431,6 +461,12 @@ object DriveSyncManager {
             showHomePcSyncButton = if (prefs.contains("show_home_pc_sync_button")) prefs.getBoolean("show_home_pc_sync_button", false) else null,
             auralisReceiveEnabled = if (prefs.contains("auralis_receive_enabled")) prefs.getBoolean("auralis_receive_enabled", true) else null,
             skipDeleteLyricsConfirm = if (prefs.contains("skip_delete_lyrics_confirm")) prefs.getBoolean("skip_delete_lyrics_confirm", false) else null,
+            lyricsBlurMode = prefs.getString("lyrics_blur_mode", null),
+            replayGainMode = prefs.getString("replay_gain_mode", null),
+            peqBands10 = prefs.getString(ParametricEqEngine.KEY_PEQ_BANDS, null),
+            peqPreampDb = if (prefs.contains(ParametricEqEngine.KEY_PEQ_PREAMP)) prefs.getFloat(ParametricEqEngine.KEY_PEQ_PREAMP, 0f) else null,
+            listenbrainzEnabled = if (prefs.contains(ScrobbleManager.KEY_ENABLED)) prefs.getBoolean(ScrobbleManager.KEY_ENABLED, false) else null,
+            listenbrainzToken = prefs.getString(ScrobbleManager.KEY_TOKEN, null),
             appLanguage = prefs.getString("app_language", null),
             sleepFinishSong = if (prefs.contains("sleep_finish_song")) prefs.getBoolean("sleep_finish_song", false) else null
         )
@@ -632,9 +668,14 @@ object DriveSyncManager {
         // 敏感设置：只解密应用 cookie。局域网 IP 不再从云端下发，
         // 保持每台设备自己本地那份设置不被覆盖。
         if (merged.settings != null) {
+            val passphrase = BackupPassphraseStore.get(context)
             val decryptedCookie = SettingsEncryptionHelper.decrypt(
-                merged.settings.neteaseCookieEnc, accountEmail, BackupPassphraseStore.get(context)
-            )
+                merged.settings.neteaseCookieEnc, accountEmail, passphrase
+            ).ifEmpty {
+                if (accountEmail != "auralis_local") {
+                    SettingsEncryptionHelper.decrypt(merged.settings.neteaseCookieEnc, "auralis_local", passphrase)
+                } else ""
+            }
             // 云端的 cookie 是用口令加密的、而这台设备没有口令（或口令不对）：记下来，设置页会提示用户
             val needsPass = merged.settings.neteaseCookieEnc.isNotEmpty() &&
                 SettingsEncryptionHelper.needsPassphrase(merged.settings.neteaseCookieEnc) && decryptedCookie.isEmpty()
@@ -736,6 +777,12 @@ object DriveSyncManager {
             ap.showHomePcSyncButton?.let { putBoolean("show_home_pc_sync_button", it) }
             ap.auralisReceiveEnabled?.let { putBoolean("auralis_receive_enabled", it) }
             ap.skipDeleteLyricsConfirm?.let { putBoolean("skip_delete_lyrics_confirm", it) }
+            ap.lyricsBlurMode?.let { putString("lyrics_blur_mode", it) }
+            ap.replayGainMode?.let { putString("replay_gain_mode", it) }
+            ap.peqBands10?.let { putString(ParametricEqEngine.KEY_PEQ_BANDS, it) }
+            ap.peqPreampDb?.let { putFloat(ParametricEqEngine.KEY_PEQ_PREAMP, it) }
+            ap.listenbrainzEnabled?.let { putBoolean(ScrobbleManager.KEY_ENABLED, it) }
+            ap.listenbrainzToken?.let { putString(ScrobbleManager.KEY_TOKEN, it) }
             ap.appLanguage?.let { putString("app_language", it) }
             ap.sleepFinishSong?.let { putBoolean("sleep_finish_song", it) }
             apply()
@@ -747,6 +794,7 @@ object DriveSyncManager {
         ThemeManager.loadSaved(context)
         LocalizationManager.init(context)
         android.os.Handler(android.os.Looper.getMainLooper()).post {
+            ParametricEqEngine.applyFromPrefs(context)
             ap.dsdOutputMode?.let { PlaybackService.instance?.applyDsdOutputMode(it) }
             ap.pcmOutputPrecision?.let { PlaybackService.instance?.applyPcmOutputPrecision(it) }
             isRestoringSettings = false
@@ -845,6 +893,9 @@ object DriveSyncManager {
         "playlist_detail_sort_type", "playlist_detail_sort_asc",
         "playback_speed", "share_qr_enabled", "share_qr_platform",
         "show_home_pc_sync_button", "auralis_receive_enabled", "skip_delete_lyrics_confirm",
+        "lyrics_blur_mode", "replay_gain_mode",
+        ParametricEqEngine.KEY_PEQ_BANDS, ParametricEqEngine.KEY_PEQ_PREAMP,
+        ScrobbleManager.KEY_ENABLED, ScrobbleManager.KEY_TOKEN,
         "app_language", "sleep_finish_song"
     )
     private var prefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null

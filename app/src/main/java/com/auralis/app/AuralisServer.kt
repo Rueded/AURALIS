@@ -278,11 +278,12 @@ class AuralisServer(
         return jsonResponse(mapOf("ok" to true))
     }
 
-    // GET /auralis/room/state → “一起听歌”：本机作为房主时，把当前播放状态原样吐出去
+    // GET /auralis/room/state → “一起听歌”：本机作为房主时，附带 stateAgeMs 消除跨设备时钟误差
     private fun handleRoomState(): Response {
         val state = RoomManager.hostState.value
         return if (RoomManager.isHosting.value && state != null) {
-            jsonResponse(state)
+            val age = (System.currentTimeMillis() - state.updatedAtMs).coerceAtLeast(0L)
+            jsonResponse(state.copy(stateAgeMs = age))
         } else {
             newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not_hosting")
         }

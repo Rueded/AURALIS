@@ -598,17 +598,19 @@ class PlaybackService : MediaLibraryService() {
             val ldEnabled = prefs.getBoolean("loudness_enabled", false)
 
             releaseEqualizerEffects()
-            equalizer = android.media.audiofx.Equalizer(0, sessionId).apply { enabled = eqEnabled }
+            val peqAttached = ParametricEqEngine.attach(this, sessionId, bypassForDspDirect = false)
+            equalizer = if (!peqAttached) android.media.audiofx.Equalizer(0, sessionId).apply { enabled = eqEnabled } else null
             bassBoost = android.media.audiofx.BassBoost(0, sessionId).apply { enabled = bbEnabled }
             loudnessEnhancer = android.media.audiofx.LoudnessEnhancer(sessionId).apply { enabled = ldEnabled }
             restoreEqSettings()
-            Log.d("PlaybackService", "EQ 初始化成功 sessionId=$sessionId")
+            Log.d("PlaybackService", "EQ 初始化成功 sessionId=$sessionId peq=$peqAttached")
         } catch (e: Exception) {
             Log.e("PlaybackService", "EQ 初始化失败: ${e.message}")
         }
     }
 
     private fun releaseEqualizerEffects() {
+        ParametricEqEngine.release()
         try { equalizer?.release() } catch (_: Exception) {}
         try { bassBoost?.release() } catch (_: Exception) {}
         try { loudnessEnhancer?.release() } catch (_: Exception) {}
@@ -702,6 +704,7 @@ class PlaybackService : MediaLibraryService() {
                 targetVolume = 1.0f
                 player?.volume = 1.0f
                 player2?.volume = 1.0f
+                ParametricEqEngine.setBypassed(true)
                 if (equalizer?.enabled == true) equalizer?.enabled = false
                 if (bassBoost?.enabled == true) bassBoost?.enabled = false
                 if (loudnessEnhancer?.enabled == true) loudnessEnhancer?.enabled = false
@@ -723,6 +726,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
                 savedDopTrackPath = ""
+                ParametricEqEngine.setBypassed(false, this@PlaybackService)
                 if (savedEqEnabled) equalizer?.enabled = true
                 if (savedBassEnabled) bassBoost?.enabled = true
                 if (savedLoudEnabled) loudnessEnhancer?.enabled = true

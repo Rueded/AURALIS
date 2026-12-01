@@ -18,6 +18,18 @@ object MusicUtils {
     fun hasAllFilesAccess(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
 
+    fun isPathInAllowedFolders(path: String, allowedFolders: Set<String>): Boolean {
+        if (allowedFolders.isEmpty()) return true
+        val normPath = path.replace('\\', '/')
+        return allowedFolders.any { raw ->
+            val clean = raw.trim().trim('/').replace('\\', '/')
+            clean.isNotEmpty() && (
+                normPath.contains("/$clean/", ignoreCase = true) ||
+                    normPath.substringBeforeLast('/').endsWith("/$clean", ignoreCase = true)
+                )
+        }
+    }
+
     // 【终极进化完全体】：同步引擎 + 幽灵清道夫 + 自动元数据纠正
     suspend fun syncLocalMusicToDatabase(
         context: Context,
@@ -37,16 +49,20 @@ object MusicUtils {
                 MediaStore.Audio.Media.SIZE,
                 MediaStore.Audio.Media.DATE_MODIFIED,
                 MediaStore.Audio.Media.ALBUM_ID,
-                MediaStore.Audio.Media.ALBUM
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.TRACK
             )
 
             var selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
             var selectionArgs: Array<String>? = null
 
             if (allowedFolders.isNotEmpty()) {
-                val folderConditions = allowedFolders.joinToString(" OR ") { "${MediaStore.Audio.Media.DATA} LIKE ?" }
-                selection += " AND ($folderConditions)"
-                selectionArgs = allowedFolders.map { "%/$it/%" }.toTypedArray()
+                val cleanFolders = allowedFolders.map { it.trim().trim('/').replace('\\', '/') }.filter { it.isNotEmpty() }
+                if (cleanFolders.isNotEmpty()) {
+                    val folderConditions = cleanFolders.joinToString(" OR ") { "${MediaStore.Audio.Media.DATA} LIKE ?" }
+                    selection += " AND ($folderConditions)"
+                    selectionArgs = cleanFolders.map { "%/$it/%" }.toTypedArray()
+                }
             }
 
             val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
@@ -61,9 +77,11 @@ object MusicUtils {
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
                 val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
                 val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
 
                 while (cursor.moveToNext()) {
                     val data = cursor.getString(dataCol) ?: continue
+                    if (!isPathInAllowedFolders(data, allowedFolders)) continue
                     val file = File(data)
 
                     // 1. 如果文件物理上都不存在，直接跳过（后面会有大扫除清理数据库）
@@ -78,6 +96,9 @@ object MusicUtils {
                     var size = cursor.getLong(sizeCol)
                     val dateModified = cursor.getLong(dateCol)
                     val albumId = cursor.getLong(albumIdCol)
+                    val rawMediaStoreTrack = if (trackCol >= 0) cursor.getInt(trackCol) else 0
+                    var discNum = if (rawMediaStoreTrack >= 1000) rawMediaStoreTrack / 1000 else 1
+                    var trackNum = if (rawMediaStoreTrack >= 1000) rawMediaStoreTrack % 1000 else rawMediaStoreTrack
 
                     // 3. 【核心修正】：如果系统给的数据不靠谱，App 自己搜身
                     // 始终用物理文件大小，MediaStore 的值不可靠
@@ -86,9 +107,10 @@ object MusicUtils {
                     val existingSong = songDao.getSongByPath(data)
                     // 只有当是新歌，或者文件被改动过，才走耗时的 jaudiotagger 解析
                     // 修复：dateModified 为 0 时（MediaStore 延迟）也强制重扫，确保 size 正确
-                    if (existingSong == null || existingSong.dateModified < dateModified || existingSong.size <= 0L) {
+                    if (existingSong == null || existingSong.dateModified < dateModified || existingSong.size <= 0L || (existingSong.trackNumber == 0 && trackNum == 0)) {
 
                         var gain = 0f
+                        var albumGain = 0f
                         var bits = 0
                         var sampleRate = 0
 
@@ -121,6 +143,9 @@ object MusicUtils {
                             bits = parsed.bitDepth
                             sampleRate = parsed.sampleRate
                             gain = parsed.replayGain
+                            albumGain = parsed.albumReplayGain
+                            if (parsed.trackNumber > 0) trackNum = parsed.trackNumber
+                            if (parsed.discNumber > 0) discNum = parsed.discNumber
                         }
 
                         songList.add(
@@ -131,7 +156,10 @@ object MusicUtils {
                                 isFavorite = existingSong?.isFavorite ?: false,
                                 playCount = existingSong?.playCount ?: 0,
                                 lastPlayed = existingSong?.lastPlayed ?: 0L,
-                                replayGain = gain, bitDepth = bits, samplingRate = sampleRate
+                                replayGain = gain, albumReplayGain = albumGain,
+                                bitDepth = bits, samplingRate = sampleRate,
+                                trackNumber = trackNum.coerceAtLeast(0),
+                                discNumber = discNum.coerceAtLeast(1)
                             )
                         )
                     }
@@ -201,9 +229,13 @@ object MusicUtils {
                     val existingDbPaths = songDao.getAllSongs().first().mapTo(HashSet()) { it.data }
                     val rootDir = Environment.getExternalStorageDirectory()
                     val rootsToScan = if (allowedFolders.isNotEmpty()) {
-                        allowedFolders.map { folder ->
-                            val direct = File(rootDir, folder)
-                            if (direct.exists()) direct else rootDir
+                        allowedFolders.mapNotNull { folder ->
+                            val clean = folder.trim().trim('/').replace('\\', '/')
+                            val direct = File(rootDir, clean)
+                            if (direct.exists()) direct
+                            else listOf("Music", "Download", "Downloads", "Audio")
+                                .map { File(File(rootDir, it), clean) }
+                                .firstOrNull { it.exists() }
                         }.distinct()
                     } else {
                         listOf(rootDir)
@@ -223,7 +255,7 @@ object MusicUtils {
                                 val ext = file.extension.lowercase()
                                 if (ext !in audioExts) return@forEach
                                 val path = file.absolutePath
-                                if (allowedFolders.isNotEmpty() && allowedFolders.none { path.contains("/$it/") }) return@forEach
+                                if (!isPathInAllowedFolders(path, allowedFolders)) return@forEach
                                 if (path in scannedPaths || path in existingDbPaths) return@forEach
                                 // For non-DSD formats, MediaStore.Audio already covers standard folders unless unindexed;
                                 // still inspect DSD and any unindexed lossless/audio files cleanly.
@@ -260,9 +292,13 @@ object MusicUtils {
                 if (hasAllFilesAccess()) {
                     val rootDir = Environment.getExternalStorageDirectory()
                     val rootsToScan = if (allowedFolders.isNotEmpty()) {
-                        allowedFolders.map { folder ->
-                            val direct = File(rootDir, folder)
-                            if (direct.exists()) direct else rootDir
+                        allowedFolders.mapNotNull { folder ->
+                            val clean = folder.trim().trim('/').replace('\\', '/')
+                            val direct = File(rootDir, clean)
+                            if (direct.exists()) direct
+                            else listOf("Music", "Download", "Downloads", "Audio")
+                                .map { File(File(rootDir, it), clean) }
+                                .firstOrNull { it.exists() }
                         }.distinct()
                     } else listOf(rootDir)
                     val skipDirNames = setOf("android", "dcim", "pictures", "movies", ".thumbnails", ".cache", ".git")
@@ -276,7 +312,7 @@ object MusicUtils {
                             .forEach { f ->
                                 if (f.isFile && f.extension.equals("cue", ignoreCase = true)) {
                                     val p = f.absolutePath
-                                    if (allowedFolders.isEmpty() || allowedFolders.any { p.contains("/$it/") }) {
+                                    if (isPathInAllowedFolders(p, allowedFolders)) {
                                         cueFiles[p] = f
                                     }
                                 }
@@ -327,8 +363,11 @@ object MusicUtils {
                                     playCount = existing?.playCount ?: 0,
                                     lastPlayed = existing?.lastPlayed ?: 0L,
                                     replayGain = existing?.replayGain ?: metaTemplate.replayGain,
+                                    albumReplayGain = existing?.albumReplayGain ?: metaTemplate.albumReplayGain,
                                     bitDepth = metaTemplate.bitDepth,
                                     samplingRate = metaTemplate.samplingRate,
+                                    trackNumber = t.trackNumber,
+                                    discNumber = 1,
                                     startMs = t.startMs,
                                     endMs = endMs,
                                     cuePath = cueFile.absolutePath
@@ -347,15 +386,19 @@ object MusicUtils {
                 Log.d("MusicApp", "成功入库 ${songList.size} 首新解析的歌曲")
             }
 
-            // 5. 【幽灵清道夫】：清理数据库中已不存在的物理文件
+            // 5. 【幽灵与白名单清理】：清理不存在的文件 + 若用户设置了指定扫描目录，自动移出范围外的曲目（无需再点一次 Deep Scan）
             try {
                 val allDbSongs = songDao.getAllSongs().first()
                 val ghostSongs = allDbSongs.filter { s ->
                     if (s.data.startsWith("content://")) false
                     else {
-                        val physicalMissing = !File(CueSheetParser.sourcePath(s.data)).exists()
+                        val srcPath = CueSheetParser.sourcePath(s.data)
+                        val physicalMissing = !File(srcPath).exists()
                         val cueMissing = s.cuePath.isNotBlank() && !File(s.cuePath).exists()
-                        physicalMissing || cueMissing
+                        val outsideScope = allowedFolders.isNotEmpty() &&
+                            !srcPath.contains("/external_imports/") &&
+                            !isPathInAllowedFolders(srcPath, allowedFolders)
+                        physicalMissing || cueMissing || outsideScope
                     }
                 }
 
@@ -410,6 +453,59 @@ object MusicUtils {
         }
     }
 
+    /**
+     * 导入 .m3u / .m3u8 歌单并匹配本地曲库（支持完整路径与文件名兜底匹配）。
+     * 返回 Pair(歌单名, 匹配并导入的曲目数)。
+     */
+    suspend fun importM3uPlaylist(
+        context: Context,
+        uri: Uri,
+        songDao: SongDao
+    ): Pair<String, Int> = withContext(Dispatchers.IO) {
+        var displayName: String? = null
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) displayName = c.getString(0)
+        }
+        val rawName = displayName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: "Imported"
+        val playlistName = rawName.substringBeforeLast('.').trim().ifEmpty { "Imported" }
+
+        val content = context.contentResolver.openInputStream(uri)?.use { ins ->
+            ins.bufferedReader(Charsets.UTF_8).readText()
+        }.orEmpty()
+        if (content.isBlank()) return@withContext playlistName to 0
+
+        val allSongs = songDao.getAllSongs().first()
+        val byExactPath = allSongs.associateBy { it.data }
+        val byFileName = allSongs.groupBy { File(CueSheetParser.sourcePath(it.data)).name.lowercase() }
+
+        val matchedPaths = LinkedHashSet<String>()
+        content.lines().forEach { line ->
+            val entry = line.trim()
+            if (entry.isEmpty() || entry.startsWith("#")) return@forEach
+            val direct = byExactPath[entry]
+            if (direct != null) {
+                matchedPaths.add(direct.data)
+            } else {
+                val base = entry.replace('\\', '/').substringAfterLast('/').lowercase()
+                byFileName[base]?.firstOrNull()?.let { matchedPaths.add(it.data) }
+            }
+        }
+
+        if (matchedPaths.isEmpty()) return@withContext playlistName to 0
+
+        val existing = songDao.getAllPlaylistsSync().firstOrNull { it.name == playlistName }
+        val playlistId = existing?.id ?: songDao.createPlaylist(Playlist(name = playlistName))
+        val existingSet = songDao.getPlaylistSongPaths(playlistId).toHashSet()
+        val toInsert = matchedPaths.filter { it !in existingSet }
+            .map { PlaylistSong(playlistId = playlistId, songPath = it) }
+        if (toInsert.isNotEmpty()) {
+            songDao.addSongsToPlaylist(toInsert)
+        }
+        playlistName to toInsert.size
+    }
+
     private data class ParsedAudioMeta(
         val title: String,
         val artist: String,
@@ -417,7 +513,10 @@ object MusicUtils {
         val duration: Long,
         val bitDepth: Int,
         val sampleRate: Int,
-        val replayGain: Float
+        val replayGain: Float,
+        val albumReplayGain: Float,
+        val trackNumber: Int,
+        val discNumber: Int
     )
 
     private fun readAudioMetadataWithJaudioTagger(
@@ -435,6 +534,9 @@ object MusicUtils {
         var bits = 0
         var sampleRate = 0
         var gain = 0f
+        var albumGain = 0f
+        var trackNumber = 0
+        var discNumber = 1
 
         try {
             java.util.logging.Logger.getLogger("org.jaudiotagger").level = java.util.logging.Level.OFF
@@ -459,23 +561,32 @@ object MusicUtils {
             }
 
             if (tag != null) {
-                try {
-                    val replayGainKey = org.jaudiotagger.tag.FieldKey.values().find { it.name == "REPLAYGAIN_TRACK_GAIN" }
-                    var gainStr = if (replayGainKey != null) tag.getFirst(replayGainKey) ?: "" else ""
+                trackNumber = tag.getFirst(org.jaudiotagger.tag.FieldKey.TRACK)
+                    ?.substringBefore("/")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                discNumber = tag.getFirst(org.jaudiotagger.tag.FieldKey.DISC_NO)
+                    ?.substringBefore("/")?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
+                fun parseGainTag(fieldKeyName: String): Float? {
+                    val key = org.jaudiotagger.tag.FieldKey.values().find { it.name == fieldKeyName }
+                    var gainStr = if (key != null) tag.getFirst(key) ?: "" else ""
                     if (gainStr.isBlank()) {
                         val fields = tag.fields
                         while (fields.hasNext()) {
                             val f = fields.next()
-                            if (f.id.uppercase().contains("REPLAYGAIN_TRACK_GAIN")) {
+                            if (f.id.uppercase().contains(fieldKeyName)) {
                                 gainStr = f.toString()
                                 break
                             }
                         }
                     }
-                    if (gainStr.isNotBlank()) {
-                        val rawValue = if (gainStr.contains(":")) gainStr.substringAfterLast(":") else gainStr
-                        gain = rawValue.replace(Regex("[^0-9.\\-]"), "").toFloatOrNull() ?: 0f
-                    }
+                    if (gainStr.isBlank()) return null
+                    val rawValue = if (gainStr.contains(":")) gainStr.substringAfterLast(":") else gainStr
+                    return rawValue.replace(Regex("[^0-9.\\-]"), "").toFloatOrNull()
+                }
+
+                try {
+                    gain = parseGainTag("REPLAYGAIN_TRACK_GAIN") ?: 0f
+                    albumGain = parseGainTag("REPLAYGAIN_ALBUM_GAIN") ?: 0f
                 } catch (e: Exception) {
                     Log.e("MusicUtils", "Gain解析异常: ${e.message}")
                 }
@@ -484,7 +595,7 @@ object MusicUtils {
             Log.w("MusicUtils", "文件深度解析失败: ${file.absolutePath}")
         }
 
-        return ParsedAudioMeta(title, artist, album, duration, bits, sampleRate, gain)
+        return ParsedAudioMeta(title, artist, album, duration, bits, sampleRate, gain, albumGain, trackNumber, discNumber)
     }
 
     private fun buildSongFromFile(context: Context, file: File, stableId: Long = 0L): Song? {
@@ -497,6 +608,9 @@ object MusicUtils {
         var bits = 0
         var sampleRate = 0
         var gain = 0f
+        var albumGain = 0f
+        var trackNum = 0
+        var discNum = 1
         val id = if (stableId != 0L) stableId else (path.hashCode().toLong() and 0x7FFFFFFFL)
 
         if (DsdParser.isDsdPath(path)) {
@@ -527,6 +641,9 @@ object MusicUtils {
             bits = parsed.bitDepth
             sampleRate = parsed.sampleRate
             gain = parsed.replayGain
+            albumGain = parsed.albumReplayGain
+            trackNum = parsed.trackNumber
+            discNum = parsed.discNumber
 
             if (duration <= 0L || sampleRate <= 0) {
                 val r = MediaMetadataRetriever()
@@ -561,8 +678,11 @@ object MusicUtils {
             dateModified = file.lastModified() / 1000L,
             albumId = 0L,
             replayGain = gain,
+            albumReplayGain = albumGain,
             bitDepth = bits,
-            samplingRate = sampleRate
+            samplingRate = sampleRate,
+            trackNumber = trackNum,
+            discNumber = discNum
         )
     }
 
