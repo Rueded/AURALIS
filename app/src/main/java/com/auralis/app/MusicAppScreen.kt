@@ -131,21 +131,18 @@ import com.auralis.app.PlayerStateHolder.dominantColor
 import com.auralis.app.ui.theme.AuralisTheme
 import kotlin.apply
 
-// 同步弹窗的排序逻辑：按时间戳或文件名排序，并支持升/降序
-private fun sortMissingSongs(list: List<SyncItem>, byDate: Boolean, ascending: Boolean): List<SyncItem> {
-    val sorted = if (byDate) {
-        list.sortedBy { it.remoteSong.dateModified }
-    } else {
-        list.sortedBy { it.remoteSong.filename.lowercase() }
-    }
-    return if (ascending) sorted else sorted.reversed()
-}
+// 同步弹窗的排序逻辑：委托给 LibrarySorting
+private fun sortMissingSongs(list: List<SyncItem>, byDate: Boolean, ascending: Boolean): List<SyncItem> =
+    LibrarySorting.sortMissingSongs(list, byDate, ascending)
 
 // ==========================================
 @androidx.media3.common.util.UnstableApi
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalAnimationApi::class, ExperimentalFoundationApi::class, androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
-fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
+fun MusicAppScreen(
+    shouldOpenPlayer: MutableState<Boolean>,
+    libraryViewModel: LibraryViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberAuralisHaptics()
@@ -153,17 +150,17 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     val prefs = remember { context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE) }
 
     val db = remember { AppDatabase.getDatabase(context) }
-    val dao = remember { db.songDao() }
+    val dao = remember { libraryViewModel.songDao }
 
-    val allSongs by dao.getAllSongs().collectAsState(initial = emptyList())
-    val favSongs by dao.getFavoriteSongs().collectAsState(initial = emptyList())
-    val topSongs by dao.getMostPlayedSongs().collectAsState(initial = emptyList())
-    val recentSongs by dao.getRecentlyPlayedSongs().collectAsState(initial = emptyList())
+    val allSongs by libraryViewModel.allSongs.collectAsState()
+    val favSongs by libraryViewModel.favSongs.collectAsState()
+    val topSongs by libraryViewModel.topSongs.collectAsState()
+    val recentSongs by libraryViewModel.recentSongs.collectAsState()
     // 「最近常听」页的排序方式：false = 按播放次数（原本行为），true = 按最近播放时间
     var historySortByRecent by remember { mutableStateOf(false) }
-    // 新增：获取所有歌单数据
-    val allPlaylists by dao.getAllPlaylists().collectAsState(initial = emptyList())
-    val allPlaylistRefs by dao.getAllPlaylistSongRefs().collectAsState(initial = emptyList())
+    // 新增：获取所有歌单数据（由 LibraryViewModel 驱动）
+    val allPlaylists by libraryViewModel.allPlaylists.collectAsState()
+    val allPlaylistRefs by libraryViewModel.allPlaylistRefs.collectAsState()
     var enableReplayGain by remember { mutableStateOf(prefs.getBoolean("enable_replay_gain", false)) }
 
     // 新增：USB Bit-perfect 与硬件音频卸载开关状态（两者互斥）
@@ -280,6 +277,19 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var selectedSmartRuleName by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedSmartRule = selectedSmartRuleName?.let { n -> SmartPlaylistRule.entries.firstOrNull { it.name == n } }
+    LaunchedEffect(selectedPlaylist) {
+        selectedPlaylistId = selectedPlaylist?.id
+        if (selectedPlaylist != null) selectedSmartRuleName = null
+    }
+    LaunchedEffect(allPlaylists, selectedPlaylistId) {
+        val savedId = selectedPlaylistId
+        if (savedId != null && selectedPlaylist == null) {
+            selectedPlaylist = allPlaylists.firstOrNull { it.id == savedId }
+        }
+    }
     var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
     var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
     var renamePlaylistText by remember { mutableStateOf("") }
@@ -289,9 +299,10 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     var liveWidthDp by remember { mutableStateOf(config.screenWidthDp.dp) }
     var liveHeightDp by remember { mutableStateOf(config.screenHeightDp.dp) }
     val isLandscapeWindow = liveWidthDp > liveHeightDp
+    val isCompactPhoneLandscape = isLandscapeWindow && liveHeightDp < 500.dp
     val isWideGrid = liveWidthDp >= 600.dp
-    val isWideNav = isLandscapeWindow && liveWidthDp >= 760.dp
-    val isDualPane = isLandscapeWindow && liveWidthDp >= 720.dp
+    val isWideNav = isLandscapeWindow && liveWidthDp >= 760.dp && !isCompactPhoneLandscape
+    val isDualPane = isLandscapeWindow && liveWidthDp >= 720.dp && !isCompactPhoneLandscape
     var selectedAlbumName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedArtistName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedFolderPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -361,18 +372,19 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         stringResource(R.string.tab_playlists),
         stringResource(R.string.tab_history)
     )
-    val pagerState = rememberPagerState(pageCount = { tabs.size })
     var wideTabIndex by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(pagerState.currentPage, isWideNav) {
-        if (!isWideNav) wideTabIndex = pagerState.currentPage
-    }
-    LaunchedEffect(isWideNav) {
-        if (!isWideNav && pagerState.currentPage != wideTabIndex) {
-            pagerState.scrollToPage(wideTabIndex)
+    val pagerState = rememberPagerState(initialPage = wideTabIndex, pageCount = { tabs.size })
+    var pagerReadyForSync by remember { mutableStateOf(!isWideNav) }
+    LaunchedEffect(pagerState.settledPage, pagerReadyForSync, isWideNav) {
+        if (!isWideNav && pagerReadyForSync) {
+            wideTabIndex = pagerState.settledPage
         }
     }
-    val activeCurrentPage = if (isWideNav) wideTabIndex else pagerState.currentPage
-    val activeTargetPage = if (isWideNav) wideTabIndex else pagerState.targetPage
+    LaunchedEffect(isWideNav) {
+        if (isWideNav) pagerReadyForSync = false
+    }
+    val activeCurrentPage = if (isWideNav || !pagerReadyForSync) wideTabIndex else pagerState.currentPage
+    val activeTargetPage = if (isWideNav || !pagerReadyForSync) wideTabIndex else pagerState.targetPage
     fun navigateToTab(index: Int) {
         focusManager.clearFocus()
         wideTabIndex = index
@@ -395,6 +407,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showNearbyScreen by remember { mutableStateOf(false) }
+    var showNetworkSourcesScreen by remember { mutableStateOf(false) }
     var showAboutScreen  by remember { mutableStateOf(false) }
     var showHomeTutorial by remember { mutableStateOf(false) }
     var showOutputDeviceSheet by remember { mutableStateOf(false) }
@@ -449,8 +462,15 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         return builder.build()
     }
 
+    fun isStreamOrContentUri(path: String): Boolean =
+        path.startsWith("content://", ignoreCase = true) ||
+            path.startsWith("http://", ignoreCase = true) ||
+            path.startsWith("https://", ignoreCase = true)
+
     fun startQueuePlayback(list: List<Song>, shuffle: Boolean) {
-        val validSongs = list.filter { java.io.File(CueSheetParser.sourcePath(it.data)).exists() }
+        val validSongs = list.filter {
+            isStreamOrContentUri(it.data) || java.io.File(CueSheetParser.sourcePath(it.data)).exists()
+        }
         if (validSongs.isNotEmpty()) {
             mediaController?.let { controller ->
                 val startIndex = if (shuffle) kotlin.random.Random.nextInt(validSongs.size) else 0
@@ -464,9 +484,9 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
     // 核心重构：将点击播放、插队播放、删除原封不动提取成通用 Lambda，保证在 Pager 中一点代码都不丢失
     val onSongClickAction: (Song, Int, List<Song>) -> Unit = { song, index, currentList ->
-        // 1. 核心防御：在播放前检查物理文件是否还存活（content:// URI 直接放行）
-        val isContentUri = song.data.startsWith("content://")
-        val file = if (isContentUri) null else java.io.File(CueSheetParser.sourcePath(song.data))
+        // 1. 核心防御：在播放前检查物理文件是否还存活（content:// 与网络音源 URI 直接放行）
+        val isRemoteOrContent = isStreamOrContentUri(song.data)
+        val file = if (isRemoteOrContent) null else java.io.File(CueSheetParser.sourcePath(song.data))
         if (file != null && !file.exists()) {
             // 发现幽灵文件！提示用户并自动清理数据库
             android.widget.Toast.makeText(context, context.getString(R.string.file_deleted_externally_cleanup), android.widget.Toast.LENGTH_SHORT).show()
@@ -605,6 +625,12 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
     val scanWhitelistLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
             val folderName = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name ?: return@rememberLauncherForActivityResult
             val newSet = allowedFolders.toMutableSet().apply { add(folderName) }
             allowedFolders = newSet
@@ -1068,7 +1094,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     val miniCover by PlayerStateHolder.coverBitmap.collectAsState()
     val dialogGlassFill = rememberGlassSurfaceStyle(strong = true).fill
     val homeTutorialVisible = showHomeTutorial && !showFullScreenPlayer &&
-        !showSettingsScreen && !showNearbyScreen && !showAboutScreen
+        !showSettingsScreen && !showNearbyScreen && !showNetworkSourcesScreen && !showAboutScreen
     val hasRootDialog = !showFullScreenPlayer &&
         (GlassBackdropTracker.activeDialogCount.intValue > 0 || homeTutorialVisible || showOutputDeviceSheet || showHomeEqDialog)
     val dialogBlurRadius by animateFloatAsState(
@@ -1247,6 +1273,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                             onNextClick = { haptics.tap(); mediaController?.seekToNext() },
                             onBarClick = { haptics.tap(); showFullScreenPlayer = true },
                             onDragUpProgress = { miniDragUpFraction = it },
+                            compact = isCompactPhoneLandscape,
                             coverModifier = Modifier.sharedElement(
                                 rememberSharedContentState(key = "playerCover"),
                                 animatedVisibilityScope = this@AnimatedVisibility
@@ -1388,7 +1415,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     3 -> selectedAlbumName != null
                     4 -> selectedArtistName != null
                     5 -> selectedFolderPath != null
-                    6 -> selectedPlaylist != null
+                    6 -> selectedPlaylist != null || selectedSmartRule != null
                     else -> false
                 }
                 val showHeaderSort = activePage in listOf(0, 1, 3, 4, 5, 6) && !inSubView
@@ -1452,7 +1479,7 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     onQualityFilterChange = { activeQualityFilter = it },
                     availableQualityLevels = availableQualityLevels,
                     onSearchFieldBounds = { searchFieldBounds = it },
-                    compactSidebarLayout = isWideNav,
+                    compactSidebarLayout = isWideNav || isCompactPhoneLandscape,
                     onDeviceClick = { showOutputDeviceSheet = true },
                     onSortChange  = { type, asc ->
                         when (activePage) {
@@ -1757,40 +1784,46 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                         )
                                     }
                                 } else {
-                                    Column(modifier = Modifier.fillMaxSize()) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            FilterChip(
-                                                selected = !historySortByRecent,
-                                                onClick = { historySortByRecent = false },
-                                                label = { Text(stringResource(R.string.sort_by_count)) }
-                                            )
-                                            FilterChip(
-                                                selected = historySortByRecent,
-                                                onClick = { historySortByRecent = true },
-                                                label = { Text(stringResource(R.string.sort_by_recent)) }
-                                            )
-                                        }
-                                        LazyColumn(
-                                            modifier = Modifier.weight(1f),
-                                            contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp)
-                                        ) {
-                                            itemsIndexed(items = activeTopList, key = { _, song -> song.data }) { index, song ->
-                                                TopSongRow(
-                                                    rank = index,
-                                                    song = song,
-                                                    isCurrentSong = currentAudioPath == song.data,
-                                                    isPlaying = isPlaying,
-                                                    onClick = { onSongClickAction(song, index, activeTopList) }
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+                                    ) {
+                                        item(key = "recent_sort_bar", contentType = "recent_sort_bar") {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                FilterChip(
+                                                    selected = !historySortByRecent,
+                                                    onClick = { historySortByRecent = false },
+                                                    label = { Text(stringResource(R.string.sort_by_count)) }
+                                                )
+                                                FilterChip(
+                                                    selected = historySortByRecent,
+                                                    onClick = { historySortByRecent = true },
+                                                    label = { Text(stringResource(R.string.sort_by_recent)) }
                                                 )
                                             }
                                         }
-                                        ListeningStatsBanner(
-                                            totalPlays = activeTopList.sumOf { it.playCount },
-                                            uniqueSongs = activeTopList.size
-                                        )
+                                        itemsIndexed(
+                                            items = activeTopList,
+                                            key = { _, song -> song.data },
+                                            contentType = { _, _ -> "top_song_row" }
+                                        ) { index, song ->
+                                            TopSongRow(
+                                                rank = index,
+                                                song = song,
+                                                isCurrentSong = currentAudioPath == song.data,
+                                                isPlaying = isPlaying,
+                                                onClick = { onSongClickAction(song, index, activeTopList) }
+                                            )
+                                        }
+                                        item(key = "recent_stats_banner", contentType = "recent_stats_banner") {
+                                            ListeningStatsBanner(
+                                                totalPlays = activeTopList.sumOf { it.playCount },
+                                                uniqueSongs = activeTopList.size
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2421,6 +2454,9 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
 
                             6 -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
+                                val resolvedSmartPlaylists = remember(allSongs) {
+                                    SmartPlaylistEngine.buildAll(allSongs)
+                                }
                                 var playlistSummaries by remember { mutableStateOf<Map<Long, Pair<Int, List<Song>>>>(emptyMap()) }
                                 LaunchedEffect(allSongs, allPlaylistRefs, playlistDetailSortType, playlistDetailSortAsc) {
                                     playlistSummaries = withContext(Dispatchers.Default) {
@@ -2442,26 +2478,48 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                     }
                                     if (playlistSortAsc) sorted else sorted.reversed()
                                 }
-                                val activePlaylist = if (isDualPane) selectedPlaylist ?: filteredPlaylists.firstOrNull() else selectedPlaylist
+                                val activeSmartRule = if (selectedPlaylist != null) null
+                                else selectedSmartRule ?: if (isDualPane && filteredPlaylists.isEmpty()) {
+                                    resolvedSmartPlaylists.firstOrNull { it.songs.isNotEmpty() }?.rule
+                                } else null
+                                val activePlaylist = if (activeSmartRule != null) null
+                                else if (isDualPane) selectedPlaylist ?: filteredPlaylists.firstOrNull() else selectedPlaylist
                                 val rawPlaylistSongs by (activePlaylist?.let { dao.getSongsInPlaylist(it.id) }
                                     ?: kotlinx.coroutines.flow.flowOf(emptyList()))
                                     .collectAsState(initial = emptyList())
                                 val activePlaylistSongs = remember(rawPlaylistSongs, playlistDetailSortType, playlistDetailSortAsc) {
                                     sortSongsList(rawPlaylistSongs, playlistDetailSortType, playlistDetailSortAsc)
                                 }
-                                LaunchedEffect(selectedPlaylist, allPlaylists, activePlaylistSongs, isDualPane) {
+                                val rawSmartSongs = remember(activeSmartRule, resolvedSmartPlaylists) {
+                                    resolvedSmartPlaylists.firstOrNull { it.rule == activeSmartRule }?.songs.orEmpty()
+                                }
+                                val activeSmartSongs = remember(rawSmartSongs, playlistDetailSortType, playlistDetailSortAsc) {
+                                    sortSongsList(rawSmartSongs, playlistDetailSortType, playlistDetailSortAsc)
+                                }
+                                LaunchedEffect(selectedPlaylist, allPlaylists, activePlaylistSongs, activeSmartSongs, activeSmartRule, isDualPane) {
                                     val cur = selectedPlaylist
                                     if (cur != null) {
                                         val latest = allPlaylists.firstOrNull { it.id == cur.id }
                                         if (latest == null) selectedPlaylist = null
                                         else if (latest.name != cur.name) selectedPlaylist = latest
                                     }
-                                    if (activeCurrentPage == 6 && activePlaylistSongs.isNotEmpty()) {
-                                        currentVisibleSelectionList = activePlaylistSongs
+                                    val visible = if (activeSmartRule != null) activeSmartSongs else activePlaylistSongs
+                                    if (activeCurrentPage == 6 && visible.isNotEmpty()) {
+                                        currentVisibleSelectionList = visible
                                     }
                                 }
-                                BackHandler(enabled = !isDualPane && selectedPlaylist != null && activeCurrentPage == 6) {
+                                BackHandler(enabled = !isDualPane && (selectedPlaylist != null || selectedSmartRule != null) && activeCurrentPage == 6) {
                                     selectedPlaylist = null
+                                    selectedSmartRuleName = null
+                                }
+
+                                fun formatPlaylistDuration(songs: List<Song>): String {
+                                    val totalSec = songs.sumOf { it.duration.coerceAtLeast(0L) } / 1000L
+                                    val hrs = totalSec / 3600L
+                                    val mins = (totalSec % 3600L) / 60L
+                                    val secs = totalSec % 60L
+                                    return if (hrs > 0) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+                                    else String.format(Locale.US, "%d:%02d", mins, secs)
                                 }
 
                                 val playlistMasterPane: @Composable () -> Unit = {
@@ -2488,11 +2546,11 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                             playlistListState.scrollToItem(0)
                                         }
                                     }
-                                    Column(modifier = Modifier.fillMaxSize()) {
+                                    val playlistActionsBar: @Composable () -> Unit = {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                                                .padding(horizontal = 16.dp, vertical = 6.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -2535,7 +2593,18 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                                 softWrap = false
                                             )
                                         }
-                                        if (filteredPlaylists.isEmpty()) {
+                                    }
+                                    if (filteredPlaylists.isEmpty()) {
+                                        Column(modifier = Modifier.fillMaxSize()) {
+                                            playlistActionsBar()
+                                            SmartPlaylistsShelf(
+                                                smartPlaylists = resolvedSmartPlaylists,
+                                                selectedRule = activeSmartRule,
+                                                onSelect = { rule ->
+                                                    selectedPlaylist = null
+                                                    selectedSmartRuleName = rule.name
+                                                }
+                                            )
                                             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                                                 EmptyStateView(
                                                     icon = Icons.Filled.QueueMusic,
@@ -2543,43 +2612,151 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                                     subtitle = stringResource(R.string.empty_playlists_subtitle)
                                                 )
                                             }
-                                        } else {
-                                            val sdf = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()) }
-                                            LazyColumn(
-                                                state = playlistListState,
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
-                                            ) {
-                                                items(filteredPlaylists, key = { it.id }, contentType = { "playlist_row" }) { playlist ->
-                                                    val summary = playlistSummaries[playlist.id]
-                                                    val count = summary?.first ?: 0
-                                                    val covers = summary?.second ?: emptyList()
-                                                    val dateText = sdf.format(java.util.Date(playlist.createdAt))
-                                                    PlaylistRow(
-                                                        name = playlist.name,
-                                                        subtitle = pluralStringResource(R.plurals.playlist_row_subtitle_plural, count, count, dateText),
-                                                        coverSong = covers.firstOrNull(),
-                                                        coverSongs = covers,
-                                                        onClick = { selectedPlaylist = playlist },
-                                                        onRename = {
-                                                            playlistToRename = playlist
-                                                            renamePlaylistText = playlist.name
-                                                        },
-                                                        onDelete = { playlistToDelete = playlist }
-                                                    )
-                                                }
+                                        }
+                                    } else {
+                                        val sdf = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()) }
+                                        LazyColumn(
+                                            state = playlistListState,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+                                        ) {
+                                            item(key = "playlist_actions", contentType = "playlist_actions") {
+                                                playlistActionsBar()
+                                            }
+                                            item(key = "smart_playlists_shelf", contentType = "smart_shelf") {
+                                                SmartPlaylistsShelf(
+                                                    smartPlaylists = resolvedSmartPlaylists,
+                                                    selectedRule = activeSmartRule,
+                                                    onSelect = { rule ->
+                                                        selectedPlaylist = null
+                                                        selectedSmartRuleName = rule.name
+                                                    }
+                                                )
+                                            }
+                                            items(filteredPlaylists, key = { it.id }, contentType = { "playlist_row" }) { playlist ->
+                                                val summary = playlistSummaries[playlist.id]
+                                                val count = summary?.first ?: 0
+                                                val covers = summary?.second ?: emptyList()
+                                                val dateText = sdf.format(java.util.Date(playlist.createdAt))
+                                                PlaylistRow(
+                                                    name = playlist.name,
+                                                    subtitle = pluralStringResource(R.plurals.playlist_row_subtitle_plural, count, count, dateText),
+                                                    coverSong = covers.firstOrNull(),
+                                                    coverSongs = covers,
+                                                    onClick = {
+                                                        selectedSmartRuleName = null
+                                                        selectedPlaylist = playlist
+                                                    },
+                                                    onRename = {
+                                                        playlistToRename = playlist
+                                                        renamePlaylistText = playlist.name
+                                                    },
+                                                    onDelete = { playlistToDelete = playlist }
+                                                )
                                             }
                                         }
                                     }
                                 }
 
+                                val smartPlaylistDetailPane: @Composable (SmartPlaylistRule) -> Unit = { targetRule ->
+                                    val durationText = remember(activeSmartSongs) { formatPlaylistDuration(activeSmartSongs) }
+                                    val smartTitle = stringResource(targetRule.titleRes)
+                                    CollectionDetailView(
+                                        title = smartTitle,
+                                        subtitle = stringResource(targetRule.subtitleRes),
+                                        statsText = pluralStringResource(R.plurals.tracks_summary_stats_plural, activeSmartSongs.size, activeSmartSongs.size, durationText),
+                                        coverSong = activeSmartSongs.firstOrNull(),
+                                        songs = activeSmartSongs,
+                                        currentAudioPath = currentAudioPath,
+                                        isPlaying = isPlaying,
+                                        allowMarquee = allowMarquee,
+                                        isArtistAvatar = false,
+                                        fallbackIcon = targetRule.icon,
+                                        sortType = playlistDetailSortType,
+                                        isAscending = playlistDetailSortAsc,
+                                        sortOptions = albumDetailSortOptions,
+                                        showBackButton = !isDualPane,
+                                        selectionMode = isMultiSelectMode,
+                                        selectedPaths = selectedSongPaths,
+                                        onToggleSelect = { song ->
+                                            selectedSongPaths = if (song.data in selectedSongPaths) selectedSongPaths - song.data else selectedSongPaths + song.data
+                                        },
+                                        onStartMultiSelect = { song ->
+                                            isMultiSelectMode = true
+                                            selectedSongPaths = setOf(song.data)
+                                        },
+                                        onSortChange = { type, asc ->
+                                            playlistDetailSortType = type
+                                            playlistDetailSortAsc = asc
+                                            prefs.edit()
+                                                .putString("playlist_detail_sort_type", type)
+                                                .putBoolean("playlist_detail_sort_asc", asc)
+                                                .apply()
+                                        },
+                                        headerActions = {
+                                            IconButton(
+                                                enabled = activeSmartSongs.isNotEmpty(),
+                                                onClick = {
+                                                    val snapshot = activeSmartSongs.toList()
+                                                    scope.launch(Dispatchers.IO) {
+                                                        val newId = dao.createPlaylist(Playlist(name = smartTitle))
+                                                        dao.addSongsToPlaylist(snapshot.map { PlaylistSong(playlistId = newId, songPath = it.data) })
+                                                        val created = dao.getAllPlaylistsSync().firstOrNull { it.id == newId }
+                                                        withContext(Dispatchers.Main) {
+                                                            Toast.makeText(
+                                                                context,
+                                                                context.getString(R.string.smart_playlist_saved_toast, smartTitle, snapshot.size),
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                            if (created != null) {
+                                                                selectedSmartRuleName = null
+                                                                selectedPlaylist = created
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(Icons.Filled.PlaylistAddCheck, stringResource(R.string.action_save_as_playlist))
+                                            }
+                                            IconButton(
+                                                enabled = activeSmartSongs.isNotEmpty(),
+                                                onClick = {
+                                                    scope.launch {
+                                                        val file = MusicUtils.exportPlaylistToM3U(context, smartTitle, activeSmartSongs)
+                                                        val msg = if (file != null) context.getString(R.string.playlist_exported_to, file.name) else context.getString(R.string.export_failed)
+                                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(Icons.Default.FileDownload, stringResource(R.string.action_export_playlist))
+                                            }
+                                        },
+                                        onBack = { selectedSmartRuleName = null },
+                                        onPlayAll = { startQueuePlayback(activeSmartSongs, shuffle = false) },
+                                        onShuffleAll = { startQueuePlayback(activeSmartSongs, shuffle = true) },
+                                        onSongClick = { song, index -> onSongClickAction(song, index, activeSmartSongs) },
+                                        onPlayNext = onSongPlayNextAction,
+                                        onAddToPlaylist = { songToAddToPlaylist = it },
+                                        onDelete = onSongDeleteAction,
+                                        onShareToNearby = { song ->
+                                            scope.launch {
+                                                val liveDevices = NsdHelper.discovered.value
+                                                if (liveDevices.isEmpty()) {
+                                                    Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    songToShareToNearby = song
+                                                }
+                                            }
+                                        },
+                                        onRequestImportLrc = { target ->
+                                            lrcPickerTargetSong = target
+                                            singleLrcPickerLauncher.launch("*/*")
+                                        }
+                                    )
+                                }
+
                                 val playlistDetailPane: @Composable (Playlist) -> Unit = { targetPlaylist ->
-                                    val totalMs = remember(activePlaylistSongs) { activePlaylistSongs.sumOf { it.duration.coerceAtLeast(0L) } }
-                                    val totalSec = totalMs / 1000L
-                                    val hrs = totalSec / 3600L
-                                    val mins = (totalSec % 3600L) / 60L
-                                    val secs = totalSec % 60L
-                                    val durationText = if (hrs > 0) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs) else String.format(Locale.US, "%d:%02d", mins, secs)
+                                    val durationText = remember(activePlaylistSongs) { formatPlaylistDuration(activePlaylistSongs) }
                                     val sdf = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()) }
                                     CollectionDetailView(
                                         title = targetPlaylist.name,
@@ -2675,19 +2852,27 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                         Box(modifier = Modifier.weight(0.42f).fillMaxHeight()) { playlistMasterPane() }
                                         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                                         Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
-                                            if (activePlaylist != null) playlistDetailPane(activePlaylist)
+                                            when {
+                                                activeSmartRule != null -> smartPlaylistDetailPane(activeSmartRule)
+                                                activePlaylist != null -> playlistDetailPane(activePlaylist)
+                                            }
                                         }
                                     }
                                 } else {
+                                    val detailKey: Any? = selectedSmartRule ?: selectedPlaylist
                                     AnimatedContent(
-                                        targetState = selectedPlaylist,
+                                        targetState = detailKey,
                                         transitionSpec = {
                                             (fadeIn(tween(200)) + slideInHorizontally(tween(240)) { if (targetState != null) it / 4 else -it / 4 }) togetherWith
                                                 (fadeOut(tween(150)) + slideOutHorizontally(tween(200)) { if (targetState != null) -it / 4 else it / 4 })
                                         },
                                         label = "playlistDetailTransition"
-                                    ) { targetPlaylist ->
-                                        if (targetPlaylist == null) playlistMasterPane() else playlistDetailPane(targetPlaylist)
+                                    ) { target ->
+                                        when (target) {
+                                            is SmartPlaylistRule -> smartPlaylistDetailPane(target)
+                                            is Playlist -> playlistDetailPane(target)
+                                            else -> playlistMasterPane()
+                                        }
                                     }
                                 }
                             }
@@ -2725,6 +2910,13 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                                 renderTabPage(pageIndex)
                             }
                         } else {
+                            LaunchedEffect(Unit) {
+                                pagerReadyForSync = false
+                                if (pagerState.currentPage != wideTabIndex) {
+                                    pagerState.scrollToPage(wideTabIndex)
+                                }
+                                pagerReadyForSync = true
+                            }
                             HorizontalPager(
                                 state = pagerState,
                                 beyondViewportPageCount = 1,
@@ -2944,45 +3136,32 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
                     scope.launch { MusicUtils.syncLocalMusicToDatabase(context, dao, newSet) }
                 },
                 onRescanLibrary = {
-                    scope.launch(Dispatchers.IO) {
-                        withContext(Dispatchers.Main) { Toast.makeText(context, context.getString(R.string.deep_scan_started), Toast.LENGTH_SHORT).show() }
-                        // 深度重扫会清库重解析，先备份每首歌的收藏/播放次数/最近播放时间，扫完写回
-                        val savedUserStats = dao.getAllSongs().first()
-                            .filter { it.isFavorite || it.playCount > 0 || it.lastPlayed > 0L }
-                            .map { Triple(it.data, it.isFavorite, it.playCount to it.lastPlayed) }
-                        CoverArtCache.invalidateAll(context)
-                        db.openHelper.writableDatabase.execSQL("DELETE FROM songs")
-                        MusicUtils.syncLocalMusicToDatabase(context, dao, allowedFolders)
-                        savedUserStats.forEach { (path, fav, stats) ->
-                            dao.restoreFavoriteAndStats(path, fav, stats.first, stats.second)
+                    libraryViewModel.deepRescanLibrary(
+                        allowedFolders = allowedFolders,
+                        onStarted = {
+                            Toast.makeText(context, context.getString(R.string.deep_scan_started), Toast.LENGTH_SHORT).show()
+                        },
+                        onFinished = {
+                            Toast.makeText(context, context.getString(R.string.deep_scan_done), Toast.LENGTH_LONG).show()
                         }
-                        withContext(Dispatchers.Main) { Toast.makeText(context, context.getString(R.string.deep_scan_done), Toast.LENGTH_LONG).show() }
-                    }
+                    )
                 },
                 onBatchImportLrc = { batchLrcPicker.launch(arrayOf("*/*")) },
                 onImportAudioFile = { importAudioFilesLauncher.launch(arrayOf("*/*")) },
                 onShowSleepTimer = { showSleepTimerDialog = true },
-                // 把丢失的智能查重大脑补回来！
                 onFindDuplicates = {
-                    scope.launch(Dispatchers.Default) {
-                        // 智能查重逻辑：按 “歌名 + 歌手” 精准归类，忽略大小写和空格！
-                        val duplicates = allSongs.groupBy { "${it.title.trim().lowercase()}_${it.artist.trim().lowercase()}" }
-                            .filter { it.value.size > 1 }
-                            .values.toList()
-
-                        withContext(Dispatchers.Main) {
-                            if (duplicates.isNotEmpty()) {
-                                duplicatesList = duplicates
-                                showDuplicateDialog = true
-                                showSettingsScreen = false // 关掉设置页，优雅地弹出查重界面
-                            } else {
-                                Toast.makeText(context, context.getString(R.string.library_clean_no_duplicates), Toast.LENGTH_SHORT).show()
-                            }
-                        }
+                    val duplicates = libraryViewModel.findDuplicates(allSongs)
+                    if (duplicates.isNotEmpty()) {
+                        duplicatesList = duplicates
+                        showDuplicateDialog = true
+                        showSettingsScreen = false
+                    } else {
+                        Toast.makeText(context, context.getString(R.string.library_clean_no_duplicates), Toast.LENGTH_SHORT).show()
                     }
                 },
-                onNearbyDevices = { showNearbyScreen = true; showSettingsScreen = false },
-                onAbout         = { showAboutScreen  = true; showSettingsScreen = false }
+                onNearbyDevices  = { showNearbyScreen = true; showSettingsScreen = false },
+                onNetworkSources = { showNetworkSourcesScreen = true; showSettingsScreen = false },
+                onAbout          = { showAboutScreen  = true; showSettingsScreen = false }
             )
         }
     }
@@ -3086,154 +3265,16 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
             AuralisPushManager.consume()
         }
     }
-    if (showDuplicateDialog) {
-        AlertDialog(
-            onDismissRequest = { showDuplicateDialog = false },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = dialogGlassFill,
-            tonalElevation = 0.dp,
-            title = { Text(stringResource(R.string.action_clean_duplicates), fontWeight = FontWeight.W600, fontSize = 20.sp) },
-            text = {
-                // 记录当前点击展开了哪首歌的详细信息
-                var expandedSongId by remember { mutableStateOf<Long?>(null) }
-
-                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 500.dp)) {
-                    duplicatesList.forEachIndexed { index, group ->
-                        item {
-                            // 高级感标题：去掉了色块，采用极简的文字+留白
-                            Text(
-                                text = stringResource(R.string.duplicate_group_label, index + 1, group[0].title),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
-                            )
-                        }
-
-                        itemsIndexed(group) { _, song ->
-                            val extension = song.data.substringAfterLast('.').uppercase()
-                            val sizeMb = String.format("%.2f", song.size / 1048576.0)
-                            val durationStr = "${song.duration / 60000}:${String.format("%02d", (song.duration % 60000) / 1000)}"
-                            val isExpanded = expandedSongId == song.id
-
-                            // 去掉 Card，改用无边框的 Column，依靠 padding 呼吸感
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(
-                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                        indication = null // 去掉点击的水波纹，更显冷淡高级
-                                    ) { expandedSongId = if (isExpanded) null else song.id }
-                                    .padding(vertical = 12.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("${song.title} - ${song.artist}", maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                        Spacer(Modifier.height(4.dp))
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            // 极简的小标签
-                                            Box(modifier = Modifier.border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)).padding(horizontal = 4.dp, vertical = 1.dp)) {
-                                                Text(extension, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("$sizeMb MB • $durationStr", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-
-                                    // 高级感垃圾桶：平时是淡淡的灰色线框图标，不再是一团大红色
-                                    IconButton(
-                                        onClick = {
-                                            // 真正的物理删除逻辑 (MediaStore API)
-                                            try {
-                                                val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id)
-                                                // 1. 尝试使用官方 API 删物理文件
-                                                if (context.contentResolver.delete(uri, null, null) > 0 || File(song.data).delete()) {
-                                                    // 2. 删库
-                                                    scope.launch(Dispatchers.IO) { db.openHelper.writableDatabase.execSQL("DELETE FROM songs WHERE data = ?", arrayOf(song.data)) }
-                                                    // 3. 刷新 UI
-                                                    duplicatesList = duplicatesList.map { g -> g.filter { it.id != song.id } }.filter { it.size > 1 }
-                                                    Toast.makeText(context, context.getString(R.string.delete_permanent_success), Toast.LENGTH_SHORT).show()
-                                                } else {
-                                                    Toast.makeText(context, context.getString(R.string.delete_failed_file_locked), Toast.LENGTH_SHORT).show()
-                                                }
-                                            } catch (e: SecurityException) {
-                                                // 触发 Android 10+ 系统级删除授权弹窗
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                                    val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id)
-                                                    val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
-                                                    pendingDeleteSong = song
-                                                    deleteLauncher.launch(IntentSenderRequest.Builder(pendingIntent).build())
-                                                } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                                                    val recoverable = e as? android.app.RecoverableSecurityException
-                                                    if (recoverable != null) {
-                                                        pendingDeleteSong = song
-                                                        deleteLauncher.launch(IntentSenderRequest.Builder(recoverable.userAction.actionIntent.intentSender).build())
-                                                    }
-                                                }
-                                            } catch (e: Exception) {
-                                                Toast.makeText(context, context.getString(R.string.delete_error), Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    ) {
-                                        Icon(androidx.compose.material.icons.Icons.Outlined.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.outline)
-                                    }
-                                }
-
-                                // 点按展开的底层高级属性面板 (占位，等接入 jaudiotagger 即可点亮)
-                                AnimatedVisibility(visible = isExpanded) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 8.dp)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
-                                            .padding(12.dp)
-                                    ) {
-                                        Text(stringResource(R.string.physical_path_label, song.data.substringAfterLast("/")), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Spacer(Modifier.height(6.dp))
-
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            // 检查位深度：如果还是显示“未知”，说明数据库里这列是 0
-                                            val bitsText = if (song.bitDepth > 0) "${song.bitDepth}-bit" else stringResource(R.string.parsing_ellipsis)
-                                            Text(
-                                                text = stringResource(R.string.bit_depth_label, bitsText),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (song.bitDepth >= 24) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-
-                                            // 检查采样率
-                                            val rateText = if (song.samplingRate > 0) {
-                                                String.format("%.1f kHz", song.samplingRate / 1000f)
-                                            } else {
-                                                stringResource(R.string.parsing_ellipsis)
-                                            }
-                                            Text(
-                                                text = stringResource(R.string.sample_rate_label, rateText),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (song.samplingRate > 48000) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-
-                                        // 加一个小彩蛋：显示这首歌的音量增益，这是 jaudiotagger 是否活着的终极证据
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = stringResource(R.string.replay_gain_label, String.format("%.2f dB", song.replayGain)),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (song.replayGain != 0f) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        // 极简分隔线
-                        item { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)) }
-                    }
-                }
-            },
-            confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
- TextButton(onClick = { showDuplicateDialog = false }) { Text(stringResource(R.string.action_close)) } }
-        )
-    }
+    HomeDuplicateFinderDialog(
+        visible = showDuplicateDialog,
+        duplicatesList = duplicatesList,
+        dialogGlassFill = dialogGlassFill,
+        db = db,
+        deleteLauncher = deleteLauncher,
+        onPendingDeleteSong = { pendingDeleteSong = it },
+        onUpdateDuplicates = { duplicatesList = it },
+        onDismiss = { showDuplicateDialog = false }
+    )
     // ── Nearby Screen ─────────────────────────────────────────
     androidx.compose.animation.AnimatedVisibility(
         visible = showNearbyScreen,
@@ -3250,7 +3291,25 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         BackHandler { showNearbyScreen = false }
     }
 
-// ── About Screen ─────────────────────────────────────────
+    // ── Network Sources Screen (Subsonic / Navidrome / Jellyfin / WebDAV) ──
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showNetworkSourcesScreen,
+        enter = slideInHorizontally { it },
+        exit  = slideOutHorizontally { it },
+        modifier = Modifier.fillMaxSize().then(backdropBlurModifier)
+    ) {
+        NetworkSourcesScreen(
+            onBack = { showNetworkSourcesScreen = false },
+            onPlayRemoteQueue = { remoteSongs, startIdx ->
+                if (startIdx in remoteSongs.indices) {
+                    onSongClickAction(remoteSongs[startIdx], startIdx, remoteSongs)
+                }
+            }
+        )
+        BackHandler { showNetworkSourcesScreen = false }
+    }
+
+    // ── About Screen ─────────────────────────────────────────
     androidx.compose.animation.AnimatedVisibility(
         visible = showAboutScreen,
         enter = slideInHorizontally { it },
@@ -3260,7 +3319,6 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         AboutScreen(onBack = { showAboutScreen = false })
         BackHandler { showAboutScreen = false }
     }
-    // 分享给附近设备的歌曲选择器
     songToShareToNearby?.let { song ->
         NearbyShareQuickSheet(
             song = song,
@@ -3268,95 +3326,28 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         )
     }
 
-    if (showSelectionDialog) {
-        AlertDialog(
-            onDismissRequest = { showSelectionDialog = false },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = dialogGlassFill,
-            tonalElevation = 0.dp,
-            title = { Text(stringResource(R.string.found_new_songs_title)) },
-            text = {
-                LazyColumn(modifier = Modifier.fillMaxWidth().height(300.dp)) {
-                    item {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.End,
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
-                        ) {
-                            TextButton(onClick = {
-                                missingSongsSortByDate = !missingSongsSortByDate
-                                missingSongsList = sortMissingSongs(missingSongsList, missingSongsSortByDate, missingSongsAscending)
-                            }) {
-                                Icon(Icons.Filled.Sort, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (missingSongsSortByDate) stringResource(R.string.sort_by_date) else stringResource(R.string.sort_by_name))
-                            }
-                            IconButton(
-                                onClick = {
-                                    missingSongsAscending = !missingSongsAscending
-                                    missingSongsList = sortMissingSongs(missingSongsList, missingSongsSortByDate, missingSongsAscending)
-                                },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    if (missingSongsAscending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
-                                    contentDescription = if (missingSongsAscending) stringResource(R.string.sort_ascending) else stringResource(R.string.sort_descending),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                        val allSelected = missingSongsList.all { it.isSelected }
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { missingSongsList = missingSongsList.map { it.copy(isSelected = !allSelected) } }.padding(vertical = 8.dp)) {
-                            Checkbox(checked = allSelected, onCheckedChange = null); Text(stringResource(R.string.action_select_all), fontWeight = FontWeight.Bold)
-                        }; HorizontalDivider()
-                    }
-                    itemsIndexed(missingSongsList) { index, item ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { val newList = missingSongsList.toMutableList(); newList[index] = item.copy(isSelected = !item.isSelected); missingSongsList = newList }.padding(vertical = 4.dp)) {
-                            Checkbox(checked = item.isSelected, onCheckedChange = null)
-                            Column { Text(item.remoteSong.filename, maxLines = 1, style = MaterialTheme.typography.bodyMedium); Row { Text("${item.remoteSong.size / 1048576} MB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant); if (item.remoteSong.has_lrc) Text(stringResource(R.string.has_lyrics_suffix), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) } }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
-
-                Button(onClick = {
-                    showSelectionDialog = false
-                    val toDownload = missingSongsList.filter { it.isSelected }.map { it.remoteSong }
-                    if (toDownload.isNotEmpty() && savedFolderUriStr != null) {
-                        SyncTaskQueue.serverIp = pcServerIp; SyncTaskQueue.saveFolderUri = android.net.Uri.parse(savedFolderUriStr); SyncTaskQueue.songsToDownload = toDownload
-                        val intent = Intent(context, SyncService::class.java)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
-                        Toast.makeText(context, context.getString(R.string.switched_to_background_sync), Toast.LENGTH_LONG).show()
-                    }
-                }) { Text(stringResource(R.string.action_background_sync)) }
-            },
-            dismissButton = { TextButton(onClick = { showSelectionDialog = false }) { Text(stringResource(R.string.action_cancel)) } }
-        )
-    }
-
-    if (showDownloadingDialog) {
-        AlertDialog(
-            onDismissRequest = {},
-            shape = RoundedCornerShape(24.dp),
-            containerColor = dialogGlassFill,
-            tonalElevation = 0.dp,
-            title = { Text(stringResource(R.string.syncing_title), fontWeight = FontWeight.Bold) },
-            text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(syncLog); Spacer(Modifier.height(16.dp))
-                    if (syncProgress > 0f) {
-                        LinearProgressIndicator(progress = { syncProgress }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)))
-                        Text("${(syncProgress * 100).toInt()}%", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End)
-                    }
-                }
-            },
-            confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
-}
-        )
-    }
+    SyncSelectionAndProgressDialogs(
+        showSelectionDialog = showSelectionDialog,
+        showDownloadingDialog = showDownloadingDialog,
+        missingSongsList = missingSongsList,
+        missingSongsSortByDate = missingSongsSortByDate,
+        missingSongsAscending = missingSongsAscending,
+        pcServerIp = pcServerIp,
+        savedFolderUriStr = savedFolderUriStr,
+        syncLog = syncLog,
+        syncProgress = syncProgress,
+        dialogGlassFill = dialogGlassFill,
+        onUpdateList = { missingSongsList = it },
+        onToggleSortByDate = {
+            missingSongsSortByDate = !missingSongsSortByDate
+            missingSongsList = sortMissingSongs(missingSongsList, missingSongsSortByDate, missingSongsAscending)
+        },
+        onToggleSortAsc = {
+            missingSongsAscending = !missingSongsAscending
+            missingSongsList = sortMissingSongs(missingSongsList, missingSongsSortByDate, missingSongsAscending)
+        },
+        onDismissSelection = { showSelectionDialog = false }
+    )
 
     BackHandler(enabled = isMultiSelectMode && !showFullScreenPlayer) {
         isMultiSelectMode = false
@@ -3577,136 +3568,15 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
         )
     }
 
-    playlistToBatchAdd?.let { target ->
-        val existingPaths = remember(target.id, allPlaylistRefs) {
-            allPlaylistRefs.asSequence().filter { it.playlistId == target.id }.map { it.songPath }.toHashSet()
-        }
-        val candidateSongs = remember(allSongs, existingPaths) {
-            allSongs.filter { it.data !in existingPaths }.sortedBy { it.title.lowercase() }
-        }
-        var pickerQuery by remember(target.id) { mutableStateOf("") }
-        val filteredCandidates = remember(candidateSongs, pickerQuery) {
-            val q = pickerQuery.trim().lowercase()
-            if (q.isEmpty()) candidateSongs
-            else candidateSongs.filter {
-                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.album.lowercase().contains(q)
-            }
-        }
-        val selectedPaths = remember(target.id) { mutableStateMapOf<String, Boolean>() }
-        val checkedCount = selectedPaths.count { it.value }
-
-        AlertDialog(
-            onDismissRequest = { playlistToBatchAdd = null },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = dialogGlassFill,
-            tonalElevation = 0.dp,
-            title = {
-                Text(
-                    stringResource(R.string.add_songs_to_playlist_title, target.name),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            text = {
-                ApplyDialogBlur()
-                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                    if (candidateSongs.isEmpty()) {
-                        Text(
-                            stringResource(R.string.all_songs_already_in_playlist),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 20.dp)
-                        )
-                    } else {
-                        OutlinedTextField(
-                            value = pickerQuery,
-                            onValueChange = { pickerQuery = it },
-                            placeholder = { Text(stringResource(R.string.search_song_format_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(18.dp)) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                            listItems(filteredCandidates, key = { it.data }) { song ->
-                                val isChecked = selectedPaths[song.data] == true
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { selectedPaths[song.data] = !isChecked }
-                                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        onCheckedChange = { selectedPaths[song.data] = it }
-                                    )
-                                    SongCoverThumb(
-                                        song = song,
-                                        isCurrentSong = false,
-                                        isPlaying = false,
-                                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
-                                        iconSize = 16.dp
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            song.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            song.artist,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = checkedCount > 0,
-                    onClick = {
-                        val toAdd = selectedPaths.filterValues { it }.keys.toList()
-                        playlistToBatchAdd = null
-                        if (toAdd.isNotEmpty()) {
-                            scope.launch(Dispatchers.IO) {
-                                dao.addSongsToPlaylist(toAdd.map { PlaylistSong(playlistId = target.id, songPath = it) })
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.songs_added_to_playlist_toast, toAdd.size),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        }
-                    }
-                ) {
-                    Text(
-                        stringResource(R.string.action_add_selected_count, checkedCount),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { playlistToBatchAdd = null }) {
-                    Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
-                }
-            }
-        )
-    }
+    BatchAddToPlaylistPickerDialog(
+        target = playlistToBatchAdd,
+        allSongs = allSongs,
+        allPlaylistRefs = allPlaylistRefs,
+        prefs = prefs,
+        dialogGlassFill = dialogGlassFill,
+        libraryViewModel = libraryViewModel,
+        onDismiss = { playlistToBatchAdd = null }
+    )
 
     if (homeTutorialVisible) {
         BackHandler {
@@ -3730,77 +3600,6 @@ fun MusicAppScreen(shouldOpenPlayer: MutableState<Boolean>) {
     )
 }
 
-// ── 一起听：向房主拉取当前播放状态 ─────────────────────────────
-private val roomStateHttpClient by lazy {
-    OkHttpClient.Builder()
-        .connectTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
-        .build()
-}
-private val roomStateGson = Gson()
-
-/** 房主没开“一起听”或者请求失败，都直接返回 null——附带请求往返耗时 RTT 供访客精确校准。 */
-private fun fetchRoomState(context: Context, device: DiscoveredDevice): Pair<RoomManager.RoomState, Long>? {
-    return try {
-        val live = NsdHelper.currentDevice(device.deviceId) ?: device
-        val request = Request.Builder()
-            .url(NsdHelper.peerUrl(live.host, live.port, "auralis", "room", "state"))
-            .get()
-            .build()
-        val t0 = android.os.SystemClock.elapsedRealtime()
-        LanNet.clientFor(context, roomStateHttpClient, live.host).newCall(request).execute().use { resp ->
-            val rtt = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
-            if (!resp.isSuccessful) return null
-            val body = resp.body?.string() ?: return null
-            val state = roomStateGson.fromJson(body, RoomManager.RoomState::class.java) ?: return null
-            state to rtt
-        }
-    } catch (e: Exception) {
-        null
-    }
-}
-
-/**
- * 长距离程序化滚动：先直接跳到目标附近，只对最后几项做平滑动画。
- * 直接 animateScrollToItem 跨几百首歌时，会在动画期间逐帧组合 / 测量大量歌曲行（每行还要起封面和音质加载），
- * 在高刷新率屏幕上就是"一卡一卡"。
- */
-suspend fun androidx.compose.foundation.lazy.LazyListState.smoothJumpTo(index: Int, scrollOffset: Int = 0) {
-    val current = firstVisibleItemIndex
-    if (kotlin.math.abs(current - index) > 10) {
-        scrollToItem(if (index > current) (index - 6).coerceAtLeast(0) else index + 6)
-    }
-    animateScrollToItem(index, scrollOffset)
-}
-
-/** 统一歌曲列表排序，供主曲库、收藏及专辑/歌手详情共用。 */
-private fun sortSongsList(songs: List<Song>, sortType: String, ascending: Boolean): List<Song> {
-    if (songs.size <= 1) return songs
-    val sorted = when (sortType) {
-        "Track" -> songs.sortedWith(
-            compareBy<Song>(
-                { if (it.discNumber > 0) it.discNumber else 1 },
-                { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE },
-                { it.title.lowercase() }
-            )
-        )
-        "Artist" -> songs.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.title.lowercase() }))
-        "Album" -> songs.sortedWith(compareBy({ it.album.lowercase() }, { it.discNumber }, { it.trackNumber }, { it.title.lowercase() }))
-        "Duration" -> songs.sortedWith(compareBy({ it.duration }, { it.title.lowercase() }))
-        "Quality" -> songs.sortedWith(
-            compareBy<Song>(
-                {
-                    if (DsdParser.isDsdPath(it.data)) 100_000_000L + it.samplingRate
-                    else it.bitDepth.toLong() * 1_000_000L + it.samplingRate
-                },
-                { it.title.lowercase() }
-            )
-        )
-        "PlayCount" -> songs.sortedWith(compareBy({ it.playCount }, { it.title.lowercase() }))
-        "Recent" -> songs.sortedWith(compareBy({ it.lastPlayed }, { it.title.lowercase() }))
-        "Date" -> songs.sortedBy { it.dateModified }
-        "Size" -> songs.sortedBy { it.size }
-        else -> songs.sortedBy { it.title.lowercase() }
-    }
-    return if (ascending) sorted else sorted.reversed()
-}
+/** 统一歌曲列表排序，委托给 LibrarySorting。 */
+private fun sortSongsList(songs: List<Song>, sortType: String, ascending: Boolean): List<Song> =
+    LibrarySorting.sortSongsList(songs, sortType, ascending)

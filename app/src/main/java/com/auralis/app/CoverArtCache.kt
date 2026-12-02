@@ -51,23 +51,66 @@ object CoverArtCache {
         }
     }
 
-    fun pathToKey(path: String): String {
+    fun pathToKey(path: String): String = md5Hex(path.toByteArray(Charsets.UTF_8))
+
+    fun md5Hex(bytes: ByteArray): String {
         val md = MessageDigest.getInstance("MD5")
-        return md.digest(path.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        return md.digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
     private fun dir(context: Context): File =
         File(context.applicationContext.filesDir, DIR).also { if (!it.exists()) it.mkdirs() }
 
+    private fun blobsDir(context: Context): File =
+        File(dir(context), "blobs").also { if (!it.exists()) it.mkdirs() }
+
     private fun legacyDir(context: Context): File = File(context.applicationContext.cacheDir, LEGACY_DIR)
 
-    private fun hiFile(context: Context, path: String) = File(dir(context), "${pathToKey(path)}.webp")
-    private fun thumbFile(context: Context, path: String) = File(dir(context), "${pathToKey(path)}_t.webp")
+    private fun hiRefFile(context: Context, path: String) = File(dir(context), "${pathToKey(path)}.hi.ref")
+    private fun thumbRefFile(context: Context, path: String) = File(dir(context), "${pathToKey(path)}.th.ref")
+    private fun legacyHiFile(context: Context, path: String) = File(dir(context), "${pathToKey(path)}.webp")
+    private fun legacyThumbFile(context: Context, path: String) = File(dir(context), "${pathToKey(path)}_t.webp")
+
+    private fun resolveBlobFromRef(refFile: File, suffix: String, context: Context): File? {
+        if (!refFile.exists()) return null
+        val hash = try { refFile.readText().trim() } catch (_: Exception) { "" }
+        if (hash.length != 32) return null
+        return File(blobsDir(context), "$hash$suffix").takeIf { it.exists() }
+    }
+
+    private fun hasThumbOnDisk(context: Context, path: String): Boolean =
+        resolveBlobFromRef(thumbRefFile(context, path), "_t.webp", context) != null ||
+            legacyThumbFile(context, path).exists()
+
+    private fun writeDeduplicatedBlob(
+        context: Context,
+        refFile: File,
+        suffix: String,
+        bitmap: Bitmap,
+        quality: Int
+    ) {
+        val baos = java.io.ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.WEBP, quality, baos)
+        val encoded = baos.toByteArray()
+        if (encoded.isEmpty()) return
+        val contentMd5 = md5Hex(encoded)
+        val blobFile = File(blobsDir(context), "$contentMd5$suffix")
+        if (!blobFile.exists()) {
+            val tmp = File(blobsDir(context), "$contentMd5$suffix.tmp")
+            tmp.writeBytes(encoded)
+            if (!tmp.renameTo(blobFile)) {
+                blobFile.writeBytes(encoded)
+                tmp.delete()
+            }
+        }
+        refFile.writeText(contentMd5)
+    }
 
     // ── 解码辅助 ─────────────────────────────────────────────────────────────
 
     fun readEmbeddedPicture(path: String): ByteArray? {
         val physical = CueSheetParser.sourcePath(path)
+        if (physical.startsWith("http://", true) || physical.startsWith("https://", true)) return null
         if (DsdParser.isDsdPath(physical)) {
             DsdParser.readEmbeddedCover(physical)?.let { return it }
         }
@@ -152,7 +195,7 @@ object CoverArtCache {
 
     // ── 缩略图 ───────────────────────────────────────────────────────────────
 
-    /** 生成并保存 256px 缩略图，返回缩略图（RGB_565，省内存）。 */
+    /** 生成并保存 256px 缩略图，返回缩略图（RGB_565，省内存），按内容 MD5 去重落盘。 */
     fun saveThumb(context: Context, path: String, source: Bitmap): Bitmap {
         val side = maxOf(source.width, source.height)
         val scaled = if (side <= THUMB_SIZE) source else {
@@ -160,7 +203,7 @@ object CoverArtCache {
             Bitmap.createScaledBitmap(source, (source.width * ratio).toInt().coerceAtLeast(1), (source.height * ratio).toInt().coerceAtLeast(1), true)
         }
         try {
-            thumbFile(context, path).outputStream().use { scaled.compress(Bitmap.CompressFormat.WEBP, 82, it) }
+            writeDeduplicatedBlob(context, thumbRefFile(context, path), "_t.webp", scaled, 82)
         } catch (e: Exception) {
             Log.w(TAG, "保存缩略图失败: ${e.message}")
         }
@@ -168,8 +211,9 @@ object CoverArtCache {
     }
 
     fun loadThumb(context: Context, path: String): Bitmap? {
-        val f = thumbFile(context, path)
-        if (!f.exists()) return null
+        val f = resolveBlobFromRef(thumbRefFile(context, path), "_t.webp", context)
+            ?: legacyThumbFile(context, path).takeIf { it.exists() }
+            ?: return null
         return try {
             BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 })
         } catch (e: Throwable) { null }
@@ -178,7 +222,9 @@ object CoverArtCache {
     // ── 联网 / 手动选择的高清图 ──────────────────────────────────────────────
 
     fun loadBitmapFromDisk(context: Context, path: String): Bitmap? {
-        val f = hiFile(context, path)
+        val deduped = resolveBlobFromRef(hiRefFile(context, path), ".webp", context)
+        if (deduped != null) return try { BitmapFactory.decodeFile(deduped.absolutePath) } catch (e: Throwable) { null }
+        val f = legacyHiFile(context, path)
         if (f.exists()) return try { BitmapFactory.decodeFile(f.absolutePath) } catch (e: Throwable) { null }
         // 迁移：旧版放在 cacheDir 里。只有"够大"的才当作高清图搬过来（旧版会把列表缩略图也存在同一个文件名里）
         val legacy = File(legacyDir(context), "${pathToKey(path)}.webp")
@@ -187,8 +233,12 @@ object CoverArtCache {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(legacy.absolutePath, bounds)
             if (maxOf(bounds.outWidth, bounds.outHeight) >= 500) {
-                legacy.copyTo(f, overwrite = true)
-                BitmapFactory.decodeFile(f.absolutePath)
+                val bytes = legacy.readBytes()
+                val contentMd5 = md5Hex(bytes)
+                val blob = File(blobsDir(context), "$contentMd5.webp")
+                if (!blob.exists()) blob.writeBytes(bytes)
+                hiRefFile(context, path).writeText(contentMd5)
+                BitmapFactory.decodeFile(blob.absolutePath)
             } else null
         } catch (e: Throwable) { null }
     }
@@ -200,7 +250,7 @@ object CoverArtCache {
                 val ratio = HI_MAX.toFloat() / side
                 Bitmap.createScaledBitmap(bitmap, (bitmap.width * ratio).toInt(), (bitmap.height * ratio).toInt(), true)
             }
-            hiFile(context, path).outputStream().use { out.compress(Bitmap.CompressFormat.WEBP, 90, it) }
+            writeDeduplicatedBlob(context, hiRefFile(context, path), ".webp", out, 90)
         } catch (e: Exception) {
             Log.e(TAG, "保存封面失败: ${e.message}")
         }
@@ -216,12 +266,14 @@ object CoverArtCache {
         try { SongMetaStore.updateByPath(context, path) { it.coverState = COVER_NONE; it.coverCheckedAt = System.currentTimeMillis() } } catch (_: Exception) {}
     }
 
-    /** 删除指定歌曲的全部封面数据（缩略图、高清图、旧缓存、封面状态、主题色），下次重新获取。 */
+    /** 删除指定歌曲的全部封面引用（缩略图、高清图、旧缓存、封面状态、主题色），共享 blob 保留给同专辑其他曲目。 */
     fun invalidate(context: Context, path: String) {
         AudioCache.removeFromMemory(path)
         hiResMemCache.remove(path)
-        hiFile(context, path).delete()
-        thumbFile(context, path).delete()
+        hiRefFile(context, path).delete()
+        thumbRefFile(context, path).delete()
+        legacyHiFile(context, path).delete()
+        legacyThumbFile(context, path).delete()
         File(legacyDir(context), "${pathToKey(path)}.webp").delete()
         File(legacyDir(context), "${pathToKey(path)}.txt").delete()
         try {
@@ -310,7 +362,7 @@ object CoverArtCache {
         bitmap?.let { bmp ->
             // 只有联网拿到的高清图才落盘；内嵌封面本来就在音频文件里，不重复存
             if (fromNetwork) saveBitmap(context, path, bmp)
-            if (!thumbFile(context, path).exists() || fromNetwork) saveThumb(context, path, bmp)
+            if (!hasThumbOnDisk(context, path) || fromNetwork) saveThumb(context, path, bmp)
             try {
                 SongMetaStore.updateByPath(context, path) {
                     it.coverState = if (fromNetwork) COVER_NETWORK else COVER_LOCAL

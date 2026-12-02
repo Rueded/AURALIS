@@ -267,13 +267,13 @@ class AuralisWidget : GlanceAppWidget() {
                     if (cover != null) {
                         Image(
                             provider = ImageProvider(cover),
-                            contentDescription = null,
+                            contentDescription = context.getString(R.string.a11y_album_cover),
                             modifier = GlanceModifier.fillMaxSize().cornerRadius(14.dp)
                         )
                     } else {
                         Image(
                             provider = ImageProvider(R.drawable.ic_notification_logo),
-                            contentDescription = null,
+                            contentDescription = context.getString(R.string.app_name),
                             modifier = GlanceModifier.size(dimens.coverSize * 0.45f)
                         )
                     }

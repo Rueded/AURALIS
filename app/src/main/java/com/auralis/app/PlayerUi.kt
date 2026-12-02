@@ -3,6 +3,9 @@ package com.auralis.app
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -32,6 +35,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
@@ -118,9 +122,22 @@ fun ThinProgressBar(
                 )
             }
         }
+        val seekLabel = stringResource(R.string.a11y_seek_progress_label)
+        val totalTimeStr = formatTime(durationMs.coerceAtLeast(0L))
         androidx.compose.foundation.Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .adjustableProgressSemantics(
+                    label = seekLabel,
+                    value = display,
+                    range = 0f..1f,
+                    stateText = { v -> "${formatTime((v * durationMs).toLong())} / $totalTimeStr" },
+                    onValueChange = { v ->
+                        onDragStart()
+                        onDragChange(v)
+                        onDragEnd()
+                    }
+                )
                 .androidx_pointerInput(onDragStart, onDragChange, onDragEnd)
         ) {
             val y = size.height * 0.7f
@@ -1318,13 +1335,18 @@ fun SpeedControlChip(
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(Modifier.height(16.dp))
+                        val speedSliderLabel = stringResource(R.string.a11y_playback_speed_slider)
                         Slider(
                             value = tempSpeed,
                             onValueChange = {
                                 tempSpeed = it
                                 onSpeedSelected(it) // 实时反馈调节
                             },
-                            valueRange = 0.5f..2.0f
+                            valueRange = 0.5f..2.0f,
+                            modifier = Modifier.semantics {
+                                contentDescription = speedSliderLabel
+                                stateDescription = String.format("%.2fx", tempSpeed)
+                            }
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -1545,7 +1567,7 @@ fun CollapsibleToolsHost(
         IconButton(onClick = onToggle) {
             Icon(
                 if (expanded) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowLeft,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.a11y_toggle_quick_actions),
                 modifier = Modifier.size(28.dp),
                 tint = controlColors().content
             )
@@ -1900,6 +1922,12 @@ fun OutputDeviceSheetContent(
     val availableOutputs by PlaybackService.availableOutputsState.collectAsState()
     val preferredDeviceId by PlaybackService.preferredOutputDeviceId.collectAsState()
     val bpStatus by PlaybackService.bitPerfectStatus.collectAsState()
+    val dlnaRenderers by DlnaCastManager.renderers.collectAsState()
+    val dlnaScanning by DlnaCastManager.isScanning.collectAsState()
+    val dlnaActive by DlnaCastManager.activeRenderer.collectAsState()
+    val dlnaTitle by DlnaCastManager.activeCastTitle.collectAsState()
+    var dlnaPaused by remember { mutableStateOf(false) }
+    val sheetScope = rememberCoroutineScope()
     val boundProfiles = remember(availableOutputs, audioRoute.deviceKey) {
         DeviceEqProfileStore.getAllProfiles(context)
     }
@@ -2099,6 +2127,126 @@ fun OutputDeviceSheetContent(
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        // DLNA / UPnP 局域网网络播放器投屏区
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Cast, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = stringResource(R.string.dlna_section_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    TextButton(
+                        enabled = !dlnaScanning,
+                        onClick = { sheetScope.launch { DlnaCastManager.discoverRenderers(context) } },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (dlnaScanning) stringResource(R.string.dlna_scanning) else stringResource(R.string.dlna_scan_action),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (dlnaActive != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dlna_casting_to, dlnaActive?.friendlyName.orEmpty(), dlnaTitle.orEmpty()),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                sheetScope.launch {
+                                    if (dlnaPaused) DlnaCastManager.resumeActive() else DlnaCastManager.pauseActive()
+                                    dlnaPaused = !dlnaPaused
+                                }
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(if (dlnaPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = { sheetScope.launch { DlnaCastManager.stopCast(); dlnaPaused = false } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Filled.Stop, stringResource(R.string.action_close), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                if (dlnaRenderers.isEmpty() && !dlnaScanning) {
+                    Text(
+                        text = stringResource(R.string.dlna_none_found),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    dlnaRenderers.forEach { renderer ->
+                        val isCasting = dlnaActive?.udn == renderer.udn
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val snap = PlaybackService.instance?.currentTrackSnapshot()
+                                    if (snap == null) {
+                                        Toast.makeText(context, context.getString(R.string.dlna_no_active_song), Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        sheetScope.launch {
+                                            DlnaCastManager.castSong(context, renderer, snap)
+                                                .onSuccess {
+                                                    dlnaPaused = false
+                                                    PlaybackService.instance?.pauseForExternalCast()
+                                                    Toast.makeText(context, context.getString(R.string.dlna_cast_success, renderer.friendlyName), Toast.LENGTH_SHORT).show()
+                                                }
+                                                .onFailure { err ->
+                                                    Toast.makeText(context, context.getString(R.string.dlna_cast_failed, err.message ?: ""), Toast.LENGTH_LONG).show()
+                                                }
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Speaker, null, tint = if (isCasting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(renderer.friendlyName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (renderer.manufacturer.isNotBlank()) {
+                                    Text("${renderer.manufacturer} · ${renderer.host}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
+                            }
+                            if (isCasting) Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }

@@ -1,0 +1,45 @@
+# AURALIS v15.0 ART Baseline Profile
+# Pre-compiles cold startup, large Compose UI screens (5000+ lines), library scanning,
+# cover cache, and real-time audio/FFT DSP paths for smoother frame pacing.
+
+# Core app startup & audio service classes
+Lcom/auralis/app/AuralisApp;
+Lcom/auralis/app/MainActivity;
+Lcom/auralis/app/PlaybackService;
+Lcom/auralis/app/LibraryViewModel;
+Lcom/auralis/app/LibrarySorting;
+Lcom/auralis/app/AppDatabase;
+Lcom/auralis/app/Song;
+Lcom/auralis/app/AudioSpec;
+Lcom/auralis/app/AudioCache;
+Lcom/auralis/app/CoverArtCache;
+Lcom/auralis/app/MusicUtils;
+Lcom/auralis/app/AudioHeaderInspector;
+Lcom/auralis/app/SmartPlaylistEngine;
+Lcom/auralis/app/BitPerfectSelector;
+Lcom/auralis/app/DsdExtractor;
+Lcom/auralis/app/DsdAudioRenderer;
+Lcom/auralis/app/ApeExtractor;
+Lcom/auralis/app/VisualizerInterceptingAudioSink;
+Lcom/auralis/app/PlayerStateHolder;
+
+# Startup & scroll-critical Compose UI & audio methods
+HSPLcom/auralis/app/AuralisApp;->**(**)**
+HSPLcom/auralis/app/MainActivity;->**(**)**
+HSPLcom/auralis/app/MusicAppScreenKt;->**(**)**
+HSPLcom/auralis/app/HomeComponentsKt;->**(**)**
+HSPLcom/auralis/app/HomeDialogsKt;->**(**)**
+HSPLcom/auralis/app/UiComponentsKt;->**(**)**
+HSPLcom/auralis/app/FullScreenPlayerKt;->**(**)**
+HSPLcom/auralis/app/PlayerUiKt;->**(**)**
+HSPLcom/auralis/app/PlayerQueuePanelKt;->**(**)**
+HSPLcom/auralis/app/PlayerSupportingComponentsKt;->**(**)**
+HSPLcom/auralis/app/LyricParserKt;->**(**)**
+HSPLcom/auralis/app/SmartPlaylistsKt;->**(**)**
+HSPLcom/auralis/app/AudioCache;->**(**)**
+HSPLcom/auralis/app/CoverArtCache;->**(**)**
+HSPLcom/auralis/app/AudioHeaderInspector;->**(**)**
+HSPLcom/auralis/app/PlaybackService;->**(**)**
+HSPLcom/auralis/app/VisualizerInterceptingAudioSink;->**(**)**
+HSPLcom/auralis/app/DsdAudioRenderer;->**(**)**
+HSPLcom/auralis/app/ApeExtractor;->**(**)**

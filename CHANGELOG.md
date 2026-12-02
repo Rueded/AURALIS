@@ -1,5 +1,22 @@
 # Changelog / 更新日志
 
+## v15.0
+
+### 发烧解码、网络音源与局域网投屏
+- **APE & FFmpeg 软解扩展**：集成 `org.jellyfin.media3:media3-ffmpeg-decoder` 与纯 Java Monkey's Audio 解码器（`jmac` + `ApeExtractor`），新增 `.ape` 发现、播放、精确 Seek 与高采样 ALAC 自动 FFmpeg 软解路由，同时完整保留 DSD (DoP)、CUE、PEQ 与 USB Bit-Perfect 链路。
+- **网络音源接入**：新增 Subsonic / Navidrome / OpenSubsonic、Jellyfin / Emby 与 WebDAV 服务器配置、目录浏览、搜索及在线直串播放，自动为需要鉴权的流媒体注入请求头并支持断点 Seek。
+- **DLNA / UPnP 局域网投屏**：在「音频输出设备」切换面板集成 SSDP 组播扫描与 `AVTransport:1` SOAP 推送控制，支持将本地无损或网络音源直接投屏到电视、数播、功放及音响，并支持 HTTP Range 字节范围跳转与播放/暂停/停止控制。
+- **动态智能歌单**：歌单页新增实时规则生成的「最近添加」「无损 / Hi-Res」「最多播放」「尘封佳作」智能混音，并支持一键转存为自定义歌单或导出 M3U8。
+
+### 性能、架构与工程可靠性升级
+- **64KB 轻量头文件检查器 & 封面 MD5 去重**：新增 [AudioHeaderInspector](app/src/main/java/com/auralis/app/AudioHeaderInspector.kt) 快速解析 FLAC / WAV / APE / ALAC / MP3 音频头与 Vorbis/ID3 标签，跳过冗余 `jaudiotagger` 扫描；补全后备路径真实位深获取；升级 `CoverArtCache` 按封面内容 MD5 去重存盘，消除同专辑重复写盘。
+- **ART Baseline Profile**：内置 `baseline-prof.txt` 与 `androidx.profileinstaller`，对冷启动、5000+ 行大界面滑动与实时音频 DSP 热路径进行 AOT 预编译。
+- **全局崩溃日志收集与安全隔离页**：新增 `CrashLogger` + 独立 `:crash` 进程崩溃报告页 `CrashReportActivity`（整合 Android 11+ `ApplicationExitInfo`），支持本地完整堆栈复制、导出与分享。
+- **局域网传输鉴权与权限收敛**：`AuralisServer` 全端点接入恒定时间 Token / 6 位配对 PIN 鉴权（DLNA 会话采用独立加密随机会话路由）；`MANAGE_EXTERNAL_STORAGE` 与 `SYSTEM_ALERT_WINDOW` 彻底收敛为可选增强权限，支持持久化 SAF 授权目录补充扫描；`SyncManager` 重试逻辑全面迁移为非阻塞协程 `delay`。
+- **代码架构拆解 & Release 优化**：引入 `LibraryViewModel`、退役 `HomeScreenPatches.kt`，将巨型文件模块化拆分为 `HomeComponents`、`HomeDialogs`、`PlayerSupportingComponents` 与 `PlaybackVisualizerSink`；发布版开启 R8 混淆与资源压缩并补齐 Keep 规则；Room 开启 `exportSchema = true`；补齐自定义控件 TalkBack 无障碍调节语义与队列无障碍排序动作。
+
+---
+
 ## v14.0
 
 ### 音频输出、EQ 与发烧核心体验
@@ -34,7 +51,15 @@
 
 ---
 
-## English Summary (v13.6 → v14.0)
+## English Summary (v13.6 → v15.0)
+
+### v15.0 Highlights
+- **APE & FFmpeg Decoder Extension**: Added Monkey's Audio (`.ape`) scanning, seeking, and PCM playback via `ApeExtractor` + `jmac`, alongside `org.jellyfin.media3:media3-ffmpeg-decoder` with automatic ALAC software routing (`EXTENSION_RENDERER_MODE_ON`), preserving DSD (DoP), PEQ, and USB Bit-Perfect paths.
+- **Network Media Sources**: Connect and browse Subsonic / Navidrome, Jellyfin / Emby, and WebDAV (`PROPFIND`) servers with direct HTTP streaming and automatic auth-header injection on playback and seek ranges.
+- **DLNA / UPnP Network Cast**: SSDP `MediaRenderer` discovery and SOAP `AVTransport:1` casting directly from the Output Device Sheet, backed by nonce-scoped HTTP `Range` streaming for local tracks.
+- **Dynamic Smart Mixes**: Rule-driven playlists (Recently Added, Lossless & Hi-Res, Most Played, Forgotten Gems) with one-tap save as custom playlist.
+- **64KB Header Inspector & MD5 Cover Deduplication**: Fast 64KB binary inspection (`FLAC`, `WAV`, `APE`, `ALAC`, `MP3`) avoids unnecessary `jaudiotagger` overhead, fills fallback `bitDepth` accurately, and deduplicates shared album covers on disk by content MD5.
+- **Architecture, R8, Crash Reporter & Accessibility**: Added `LibraryViewModel`, retired `HomeScreenPatches.kt`, split large files (`HomeComponents`, `HomeDialogs`, `PlayerSupportingComponents`, `PlaybackVisualizerSink`), added curated `baseline-prof.txt` + `ProfileInstaller`, isolated `:crash` `CrashReportActivity`, LAN token/PIN authentication on `AuralisServer`, Room schema export (`v7`) & migration tests, optional storage/overlay permission convergence via persisted SAF trees, and full TalkBack progress/queue custom actions.
 
 ### v14.0 Highlights
 - **Audio Output Device Sheet & Route Switching**: Tapping the output device pill on Home or the Full-Screen Player opens a frosted-glass output switcher listing connected USB DAC, Bluetooth, Wired, and Speaker endpoints with sample-rate/bit-depth caps, direct route switching (`ExoPlayer.setPreferredAudioDevice`), Android 14+ System Media Output Switcher integration, and one-tap EQ access.

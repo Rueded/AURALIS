@@ -49,7 +49,8 @@ data class DiscoveredDevice(
      */
     val altHosts: List<String> = emptyList(),
     /** 最近一次连接失败的原因分类（connect_timeout / read_timeout / refused / unreachable / other:xxx），界面用它给出具体提示。 */
-    val lastError: String? = null
+    val lastError: String? = null,
+    val authToken: String = ""
 )
 
 object NsdHelper {
@@ -129,7 +130,8 @@ object NsdHelper {
             port        = AuralisServer.PORT
             setAttribute("deviceId",   deviceId)
             setAttribute("deviceName", deviceName)
-            setAttribute("version",    "7.6")
+            setAttribute("version",    BuildConfig.VERSION_NAME)
+            setAttribute("token",      AuralisServer.getLanToken(context))
         }
 
         nsdManager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -402,6 +404,7 @@ object NsdHelper {
         if (deviceId == myId) return
 
         val deviceName = attrs["deviceName"]?.let { String(it) } ?: info.serviceName
+        val token = attrs["token"]?.let { String(it) }.orEmpty()
         val hosts = pickHosts(info)
         if (hosts.isEmpty()) return
         val port = info.port
@@ -409,9 +412,11 @@ object NsdHelper {
 
         // 没有记录时先放一个"正在连接"的占位（reachable=false），界面能看到它
         _discovered.update { list ->
-            if (list.any { it.deviceId == deviceId }) list
-            else listOf(DiscoveredDevice(deviceId, deviceName, hosts.first(), port, reachable = false,
-                altHosts = hosts.drop(1), viaNsd = true)) + list
+            if (list.any { it.deviceId == deviceId }) {
+                if (token.isNotBlank()) list.map { if (it.deviceId == deviceId && it.authToken != token) it.copy(authToken = token) else it }
+                else list
+            } else listOf(DiscoveredDevice(deviceId, deviceName, hosts.first(), port, reachable = false,
+                altHosts = hosts.drop(1), viaNsd = true, authToken = token)) + list
         }
 
         scope.launch {
@@ -482,19 +487,40 @@ object NsdHelper {
             // 旧记录里的地址留作备用，不丢
             val alts = ((old?.let { listOf(it.host) + it.altHosts } ?: emptyList()) + dev.altHosts)
                 .distinct().filter { it != dev.host }.take(4)
-            listOf(dev.copy(altHosts = alts)) + list.filterNot { it.deviceId == dev.deviceId }
+            val mergedToken = dev.authToken.ifBlank { old?.authToken.orEmpty() }
+            listOf(dev.copy(altHosts = alts, authToken = mergedToken)) + list.filterNot { it.deviceId == dev.deviceId }
         }
     }
 
-    /** 手动输入 IP 连接。成功返回设备，失败返回 null。 */
-    suspend fun connectManually(context: Context, host: String, port: Int = AuralisServer.PORT): DiscoveredDevice? {
-        val dev = probe(context.applicationContext, host.trim(), port, LanNet.clientFor(context.applicationContext, pingClient, host.trim()))
-        if (dev != null) {
-            appContext = context.applicationContext
-            addOrUpdate(dev)
-            startHeartbeat()
-        }
-        return dev
+    /** 手动输入 IP 连接（附带 6 位配对码换取对端 LAN Token）。成功返回设备，失败返回 null。 */
+    suspend fun connectManually(
+        context: Context,
+        host: String,
+        port: Int = AuralisServer.PORT,
+        pairPin: String = ""
+    ): DiscoveredDevice? {
+        val trimmedHost = host.trim()
+        val client = LanNet.clientFor(context.applicationContext, pingClient, trimmedHost)
+        val dev = probe(context.applicationContext, trimmedHost, port, client) ?: return null
+        val exchangedToken = if (pairPin.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                try {
+                    val req = Request.Builder()
+                        .url(peerUrl(trimmedHost, port, "auralis", "pair"))
+                        .header(AuralisServer.HEADER_PIN, pairPin.trim())
+                        .post(okhttp3.RequestBody.create(null, ByteArray(0)))
+                        .build()
+                    client.newCall(req).execute().use { r ->
+                        if (r.isSuccessful) JSONObject(r.body?.string().orEmpty()).optString("token", "") else ""
+                    }
+                } catch (_: Exception) { "" }
+            }
+        } else ""
+        val authedDev = if (exchangedToken.isNotBlank()) dev.copy(authToken = exchangedToken) else dev
+        appContext = context.applicationContext
+        addOrUpdate(authedDev)
+        startHeartbeat()
+        return authedDev
     }
 
     /** 扫描本机所在网段，返回找到的设备数。 */

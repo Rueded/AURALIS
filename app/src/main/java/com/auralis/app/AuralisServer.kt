@@ -33,7 +33,9 @@ data class PushRequest(
     val hasLrc: Boolean,
     val coverBase64: String = "",
     // 新版：一次推送整批歌曲。旧版发送方没有这个字段，Gson 反序列化后会是 null，所以用可空类型
-    val items: List<PushItem>? = null
+    val items: List<PushItem>? = null,
+    // 发送方本机临时/配对令牌，供接收方回连下载音频与歌词时鉴权
+    val downloadToken: String = ""
 ) {
     /** 统一取歌曲列表：新版用 items，旧版退化成只有一首。 */
     fun allItems(): List<PushItem> =
@@ -105,9 +107,71 @@ class AuralisServer(
 
     companion object {
         const val PORT = 5001
+        const val HEADER_TOKEN = "X-Auralis-Token"
+        const val HEADER_PIN = "X-Auralis-Pin"
+        private const val PREF_FILE = "MusicSyncPrefs"
+        private const val KEY_LAN_TOKEN = "auralis_lan_token"
+        private const val KEY_LAN_PIN = "auralis_lan_pin"
         private const val TAG = "AuralisServer"
+        private val secureRandom = java.security.SecureRandom()
 
         @Volatile private var instance: AuralisServer? = null
+
+        @Synchronized
+        fun getLanToken(context: Context): String {
+            val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_LAN_TOKEN, null)
+            if (!existing.isNullOrBlank()) return existing
+            val bytes = ByteArray(16)
+            secureRandom.nextBytes(bytes)
+            val created = bytes.joinToString("") { "%02x".format(it) }
+            prefs.edit().putString(KEY_LAN_TOKEN, created).apply()
+            return created
+        }
+
+        @Synchronized
+        fun getPairingPin(context: Context): String {
+            val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_LAN_PIN, null)
+            if (!existing.isNullOrBlank() && existing.length == 6) return existing
+            val created = (100000 + secureRandom.nextInt(900000)).toString()
+            prefs.edit().putString(KEY_LAN_PIN, created).apply()
+            return created
+        }
+
+        @Synchronized
+        fun rotateCredentials(context: Context): Pair<String, String> {
+            val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            val bytes = ByteArray(16)
+            secureRandom.nextBytes(bytes)
+            val token = bytes.joinToString("") { "%02x".format(it) }
+            val pin = (100000 + secureRandom.nextInt(900000)).toString()
+            prefs.edit().putString(KEY_LAN_TOKEN, token).putString(KEY_LAN_PIN, pin).apply()
+            return token to pin
+        }
+
+        internal fun isCredentialValid(
+            expectedToken: String,
+            expectedPin: String,
+            suppliedToken: String?,
+            suppliedPin: String?
+        ): Boolean {
+            if (!suppliedToken.isNullOrBlank() && expectedToken.isNotBlank()) {
+                if (java.security.MessageDigest.isEqual(
+                        expectedToken.toByteArray(Charsets.UTF_8),
+                        suppliedToken.trim().toByteArray(Charsets.UTF_8)
+                    )
+                ) return true
+            }
+            if (!suppliedPin.isNullOrBlank() && expectedPin.isNotBlank()) {
+                if (java.security.MessageDigest.isEqual(
+                        expectedPin.toByteArray(Charsets.UTF_8),
+                        suppliedPin.trim().toByteArray(Charsets.UTF_8)
+                    )
+                ) return true
+            }
+            return false
+        }
 
         // 允许被下载的文件白名单：文件名 → 绝对路径 + 过期时间。
         // 以前 /auralis/download 可以按文件名下载整个音乐库里的任何歌，同一个 Wi-Fi 里任何设备都能拉；
@@ -139,6 +203,23 @@ class AuralisServer(
          * 都会 new 一个新服务器去绑 5001，旧的还占着端口 → BindException，
          * 而它后面的 NsdHelper.register / startDiscovery 也被异常跳过了。
          */
+        @Volatile private var dlnaCastNonce: String? = null
+        @Volatile private var dlnaCastPath: String? = null
+
+        fun registerDlnaCastFile(absolutePath: String): String {
+            val bytes = ByteArray(16)
+            secureRandom.nextBytes(bytes)
+            val nonce = bytes.joinToString("") { "%02x".format(it) }
+            dlnaCastNonce = nonce
+            dlnaCastPath = absolutePath
+            return nonce
+        }
+
+        fun clearDlnaCast() {
+            dlnaCastNonce = null
+            dlnaCastPath = null
+        }
+
         @Synchronized
         fun ensureStarted(context: Context) {
             val cur = instance
@@ -161,17 +242,23 @@ class AuralisServer(
                 uri == "/auralis/info" && method == Method.GET ->
                     handleInfo(session)
 
+                uri == "/auralis/pair" && method == Method.POST ->
+                    handlePair(session)
+
                 uri == "/auralis/list" && method == Method.GET ->
-                    handleList()
+                    if (!isAuthorized(session)) unauthorizedResponse() else handleList()
 
                 uri.startsWith("/auralis/download/") && method == Method.GET ->
-                    handleDownload(uri.removePrefix("/auralis/download/"))
+                    if (!isAuthorized(session)) unauthorizedResponse() else handleDownload(uri.removePrefix("/auralis/download/"))
 
                 uri == "/auralis/push" && method == Method.POST ->
-                    handlePush(session)
+                    if (!isAuthorized(session)) unauthorizedResponse() else handlePush(session)
 
                 uri == "/auralis/room/state" && method == Method.GET ->
-                    handleRoomState()
+                    if (!isAuthorized(session)) unauthorizedResponse() else handleRoomState()
+
+                uri.startsWith("/auralis/dlna/") && method == Method.GET ->
+                    handleDlnaStream(session, uri.removePrefix("/auralis/dlna/"))
 
                 else -> newFixedLengthResponse(
                     Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found"
@@ -185,14 +272,48 @@ class AuralisServer(
         }
     }
 
-    // GET /auralis/info → 设备信息
+    private fun isAuthorized(session: IHTTPSession): Boolean {
+        val suppliedToken = session.headers["x-auralis-token"] ?: session.parms["token"]
+        val suppliedPin = session.headers["x-auralis-pin"] ?: session.parms["pin"]
+        return isCredentialValid(
+            expectedToken = getLanToken(context),
+            expectedPin = getPairingPin(context),
+            suppliedToken = suppliedToken,
+            suppliedPin = suppliedPin
+        )
+    }
+
+    private fun unauthorizedResponse(): Response =
+        newFixedLengthResponse(
+            Response.Status.UNAUTHORIZED,
+            "application/json; charset=utf-8",
+            gson.toJson(mapOf("ok" to false, "error" to "unauthorized"))
+        )
+
+    // GET /auralis/info → 设备信息（不暴露鉴权 Token）
     private fun handleInfo(session: IHTTPSession): Response {
         val info = mapOf(
-            "deviceId"   to AuralisDeviceId.getId(context),
-            "deviceName" to AuralisDeviceId.getName(context),
-            "version"    to "7.6"
+            "deviceId"     to AuralisDeviceId.getId(context),
+            "deviceName"   to AuralisDeviceId.getName(context),
+            "version"      to BuildConfig.VERSION_NAME,
+            "authRequired" to true
         )
         return jsonResponse(info)
+    }
+
+    // POST /auralis/pair → 用 6 位配对码换取本机 LAN Token
+    private fun handlePair(session: IHTTPSession): Response {
+        val body = mutableMapOf<String, String>()
+        try { session.parseBody(body) } catch (_: Exception) {}
+        val jsonPin = body["postData"]?.let {
+            try { org.json.JSONObject(it).optString("pin", "") } catch (_: Exception) { "" }
+        }
+        val suppliedPin = session.headers["x-auralis-pin"] ?: session.parms["pin"] ?: jsonPin
+        return if (isCredentialValid("", getPairingPin(context), null, suppliedPin)) {
+            jsonResponse(mapOf("ok" to true, "token" to getLanToken(context)))
+        } else {
+            unauthorizedResponse()
+        }
     }
 
     // GET /auralis/list → 当前"已登记可下载"的歌曲（不再暴露整个音乐库）
@@ -244,6 +365,57 @@ class AuralisServer(
         val encodedName = java.net.URLEncoder.encode(targetFile.name, "UTF-8").replace("+", "%20")
         response.addHeader("Content-Disposition", "attachment; filename*=UTF-8''$encodedName")
         return response
+    }
+
+    // GET /auralis/dlna/:nonce/:filename → 仅限当前 DLNA 投屏会话授权曲目（支持 Range 字节跳转）
+    private fun handleDlnaStream(session: IHTTPSession, tail: String): Response {
+        val nonce = tail.substringBefore('/', "")
+        val expectedNonce = dlnaCastNonce
+        val targetPath = dlnaCastPath
+        if (expectedNonce.isNullOrBlank() || targetPath.isNullOrBlank() ||
+            !java.security.MessageDigest.isEqual(expectedNonce.toByteArray(), nonce.toByteArray())
+        ) {
+            return unauthorizedResponse()
+        }
+        val file = File(targetPath)
+        if (!file.exists() || !file.isFile) {
+            return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
+        }
+        val mime = when (file.extension.lowercase()) {
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "ape" -> "audio/x-ape"
+            "m4a", "alac", "aac" -> "audio/mp4"
+            "ogg", "opus" -> "audio/ogg"
+            else -> "application/octet-stream"
+        }
+        val totalLen = file.length()
+        val rangeHeader = session.headers["range"]
+        if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=")) {
+            val spec = rangeHeader.removePrefix("bytes=").substringBefore(',')
+            val start = spec.substringBefore('-').trim().toLongOrNull() ?: 0L
+            val end = spec.substringAfter('-', "").trim().toLongOrNull()?.coerceAtMost(totalLen - 1L) ?: (totalLen - 1L)
+            if (start in 0L..end && totalLen > 0L) {
+                val len = end - start + 1L
+                val fis = FileInputStream(file)
+                var skipped = 0L
+                while (skipped < start) {
+                    val s = fis.skip(start - skipped)
+                    if (s <= 0L) break
+                    skipped += s
+                }
+                val stream = java.io.BufferedInputStream(fis, 128 * 1024)
+                return newFixedLengthResponse(Response.Status.PARTIAL_CONTENT, mime, stream, len).apply {
+                    addHeader("Accept-Ranges", "bytes")
+                    addHeader("Content-Range", "bytes $start-$end/$totalLen")
+                }
+            }
+        }
+        val stream = java.io.BufferedInputStream(FileInputStream(file), 256 * 1024)
+        return newFixedLengthResponse(Response.Status.OK, mime, stream, totalLen).apply {
+            addHeader("Accept-Ranges", "bytes")
+        }
     }
 
     // POST /auralis/push → 收到对方推送

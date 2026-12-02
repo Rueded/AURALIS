@@ -282,12 +282,12 @@ object SyncManager {
     }
 
     /** 失败自动重试 2 次（间隔 0.8s、2.5s）。Wi-Fi 偶发抖动不该让整首歌直接算失败。 */
-    private fun downloadWithRetry(
+    private suspend fun downloadWithRetry(
         context: Context, url: String, filename: String,
         rootFolder: DocumentFile, existingMap: MutableMap<String, ChildInfo>, perf: PerfStats
     ): Boolean {
         for (waitMs in longArrayOf(0L, 800L, 2500L)) {
-            if (waitMs > 0) Thread.sleep(waitMs)
+            if (waitMs > 0) kotlinx.coroutines.delay(waitMs)
             if (downloadFile(context, url, filename, rootFolder, existingMap, perf)) return true
         }
         return false

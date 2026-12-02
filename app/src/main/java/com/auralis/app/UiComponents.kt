@@ -2,6 +2,9 @@ package com.auralis.app
 
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.AnimatedContent
@@ -247,6 +250,7 @@ fun PremiumMiniPlayerBar(
     onNextClick: () -> Unit,
     onBarClick: () -> Unit,
     onDragUpProgress: ((Float) -> Unit)? = null,
+    compact: Boolean = false,
     // 封面共享元素（迷你 ↔ 全屏），由 MusicAppScreen 传入
     coverModifier: Modifier = Modifier
 ) {
@@ -279,7 +283,7 @@ fun PremiumMiniPlayerBar(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 8.dp)
             .graphicsLayer {
                 translationX = dragOffsetX.value
                 translationY = dragOffsetY.value
@@ -358,13 +362,18 @@ fun PremiumMiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                    .padding(
+                        start = if (compact) 8.dp else 10.dp,
+                        end = 6.dp,
+                        top = if (compact) 6.dp else 10.dp,
+                        bottom = if (compact) 6.dp else 10.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = coverModifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(if (compact) 40.dp else 52.dp)
+                        .clip(RoundedCornerShape(if (compact) 10.dp else 14.dp))
                 ) {
                     AnimatedContent(
                         targetState = audioPath,
@@ -449,22 +458,22 @@ fun PremiumMiniPlayerBar(
 
                 IconButton(
                     onClick = { lastSkipDir = -1; onPreviousClick() },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(if (compact) 32.dp else 36.dp)
                 ) {
-                    Icon(Icons.Filled.SkipPrevious, stringResource(R.string.content_desc_previous), modifier = Modifier.size(22.dp))
+                    Icon(Icons.Filled.SkipPrevious, stringResource(R.string.content_desc_previous), modifier = Modifier.size(if (compact) 20.dp else 22.dp))
                 }
 
                 Spacer(Modifier.width(4.dp))
 
                 FilledIconButton(
                     onClick = onPlayPauseClick,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(if (compact) 36.dp else 44.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = primary)
                 ) {
                     Icon(
                         if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         stringResource(R.string.content_desc_play_pause),
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(if (compact) 20.dp else 24.dp),
                         tint = MaterialTheme.colorScheme.onPrimary
                     )
                 }
@@ -473,9 +482,9 @@ fun PremiumMiniPlayerBar(
 
                 IconButton(
                     onClick = { lastSkipDir = 1; onNextClick() },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(if (compact) 32.dp else 36.dp)
                 ) {
-                    Icon(Icons.Filled.SkipNext, stringResource(R.string.content_desc_next), modifier = Modifier.size(22.dp))
+                    Icon(Icons.Filled.SkipNext, stringResource(R.string.content_desc_next), modifier = Modifier.size(if (compact) 20.dp else 22.dp))
                 }
             }
         }
@@ -1232,197 +1241,208 @@ fun CollectionDetailView(
     onStartMultiSelect: ((Song) -> Unit)? = null
 ) {
     val coverShape = if (isArtistAvatar) CircleShape else RoundedCornerShape(20.dp)
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (showBackButton) {
-                TipIconButton(description = stringResource(R.string.action_back), onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, stringResource(R.string.action_back))
+    val detailListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var lastDetailSortKey by remember(title) { mutableStateOf("${sortType}_${isAscending}") }
+    LaunchedEffect(sortType, isAscending) {
+        val nextKey = "${sortType}_${isAscending}"
+        if (nextKey != lastDetailSortKey) {
+            lastDetailSortKey = nextKey
+            detailListState.scrollToItem(0)
+        }
+    }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isCompactHeight = maxHeight < 360.dp
+        val heroCoverSize = if (isCompactHeight) 56.dp else 82.dp
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = if (isCompactHeight) 2.dp else 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showBackButton) {
+                    TipIconButton(description = stringResource(R.string.action_back), onClick = onBack) {
+                        Icon(Icons.Filled.ArrowBack, stringResource(R.string.action_back))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                } else {
+                    Spacer(Modifier.width(8.dp))
                 }
-                Spacer(Modifier.width(4.dp))
-            } else {
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            headerActions?.invoke(this)
-            if (onSortChange != null && sortOptions.isNotEmpty()) {
-                SortDropdownButton(
-                    sortType = sortType,
-                    isAscending = isAscending,
-                    sortOptions = sortOptions,
-                    onSortChange = onSortChange
+                Text(
+                    text = title,
+                    style = if (isCompactHeight) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-            }
-        }
-
-        // Hero Header Card
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f))
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (coverSong != null) {
-                        SongCoverThumb(
-                            song = coverSong,
-                            isCurrentSong = false,
-                            isPlaying = false,
-                            modifier = Modifier
-                                .size(82.dp)
-                                .clip(coverShape),
-                            iconSize = 32.dp
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(82.dp)
-                                .clip(coverShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                if (isArtistAvatar) Icons.Filled.Person else fallbackIcon,
-                                null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (subtitle.isNotBlank()) {
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = statsText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                if (songs.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onPlayAll,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_play_all), fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
-                        FilledTonalButton(
-                            onClick = onShuffleAll,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_shuffle_all), fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(4.dp))
-
-        if (songs.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    EmptyStateView(
-                        icon = fallbackIcon,
-                        title = stringResource(R.string.empty_playlist_songs_title),
-                        subtitle = stringResource(R.string.empty_playlist_songs_subtitle)
+                headerActions?.invoke(this)
+                if (onSortChange != null && sortOptions.isNotEmpty()) {
+                    SortDropdownButton(
+                        sortType = sortType,
+                        isAscending = isAscending,
+                        sortOptions = sortOptions,
+                        onSortChange = onSortChange
                     )
-                    if (!emptyActionLabel.isNullOrBlank() && onEmptyAction != null) {
-                        Spacer(Modifier.height(16.dp))
-                        FilledTonalButton(
-                            onClick = onEmptyAction,
-                            shape = RoundedCornerShape(18.dp),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
-                        ) {
-                            Icon(Icons.Filled.PlaylistAdd, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(emptyActionLabel, maxLines = 1, softWrap = false)
-                        }
-                    }
                 }
             }
-        } else {
-            val detailListState = androidx.compose.foundation.lazy.rememberLazyListState()
-            var lastDetailSortKey by remember(title) { mutableStateOf("${sortType}_${isAscending}") }
-            LaunchedEffect(sortType, isAscending) {
-                val nextKey = "${sortType}_${isAscending}"
-                if (nextKey != lastDetailSortKey) {
-                    lastDetailSortKey = nextKey
-                    detailListState.scrollToItem(0)
-                }
-            }
+
             LazyColumn(
                 state = detailListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)
             ) {
-                itemsIndexed(
-                    items = songs,
-                    key = { _, song -> song.data },
-                    contentType = { _, _ -> "song_item" }
-                ) { index, song ->
-                    val isCurrent = currentAudioPath == song.data
-                    Box(modifier = Modifier.animateItem()) {
-                        SongItemUI(
-                            song = song,
-                            index = index,
-                            isCurrentSong = isCurrent,
-                            isPlaying = isPlaying,
-                            allowMarquee = allowMarquee,
-                            onClick = { onSongClick(song, index) },
-                            onPlayNext = { onPlayNext(song) },
-                            onAddToPlaylist = { onAddToPlaylist(song) },
-                            onRemoveFromPlaylist = onRemoveFromCollection?.let { cb -> { cb(song) } },
-                            onDelete = { onDelete(song) },
-                            onShareToNearby = onShareToNearby?.let { cb -> { cb(song) } },
-                            onRequestImportLrc = onRequestImportLrc,
-                            selectionMode = selectionMode,
-                            isSelected = song.data in selectedPaths,
-                            onToggleSelect = onToggleSelect?.let { cb -> { cb(song) } },
-                            onStartMultiSelect = onStartMultiSelect?.let { cb -> { cb(song) } }
-                        )
+                item(key = "detail_hero", contentType = "detail_hero") {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f))
+                    ) {
+                        Column(modifier = Modifier.padding(if (isCompactHeight) 12.dp else 16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (coverSong != null) {
+                                    SongCoverThumb(
+                                        song = coverSong,
+                                        isCurrentSong = false,
+                                        isPlaying = false,
+                                        modifier = Modifier
+                                            .size(heroCoverSize)
+                                            .clip(coverShape),
+                                        iconSize = if (isCompactHeight) 24.dp else 32.dp
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(heroCoverSize)
+                                            .clip(coverShape)
+                                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            if (isArtistAvatar) Icons.Filled.Person else fallbackIcon,
+                                            null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(if (isCompactHeight) 24.dp else 34.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = if (isCompactHeight) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (subtitle.isNotBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = statsText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+
+                            if (songs.isNotEmpty()) {
+                                Spacer(Modifier.height(if (isCompactHeight) 10.dp else 14.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = onPlayAll,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = if (isCompactHeight) 7.dp else 10.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.action_play_all), fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onShuffleAll,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = if (isCompactHeight) 7.dp else 10.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.action_shuffle_all), fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+
+                if (songs.isEmpty()) {
+                    item(key = "detail_empty", contentType = "detail_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                EmptyStateView(
+                                    icon = fallbackIcon,
+                                    title = stringResource(R.string.empty_playlist_songs_title),
+                                    subtitle = stringResource(R.string.empty_playlist_songs_subtitle)
+                                )
+                                if (!emptyActionLabel.isNullOrBlank() && onEmptyAction != null) {
+                                    Spacer(Modifier.height(14.dp))
+                                    FilledTonalButton(
+                                        onClick = onEmptyAction,
+                                        shape = RoundedCornerShape(18.dp),
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(Icons.Filled.PlaylistAdd, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(emptyActionLabel, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    itemsIndexed(
+                        items = songs,
+                        key = { _, song -> song.data },
+                        contentType = { _, _ -> "song_item" }
+                    ) { index, song ->
+                        val isCurrent = currentAudioPath == song.data
+                        Box(modifier = Modifier.animateItem()) {
+                            SongItemUI(
+                                song = song,
+                                index = index,
+                                isCurrentSong = isCurrent,
+                                isPlaying = isPlaying,
+                                allowMarquee = allowMarquee,
+                                onClick = { onSongClick(song, index) },
+                                onPlayNext = { onPlayNext(song) },
+                                onAddToPlaylist = { onAddToPlaylist(song) },
+                                onDelete = { onDelete(song) },
+                                onRemoveFromPlaylist = onRemoveFromCollection?.let { cb -> { cb(song) } },
+                                onShareToNearby = onShareToNearby?.let { cb -> { cb(song) } },
+                                onRequestImportLrc = onRequestImportLrc,
+                                selectionMode = selectionMode,
+                                isSelected = song.data in selectedPaths,
+                                onToggleSelect = onToggleSelect?.let { cb -> { cb(song) } },
+                                onStartMultiSelect = onStartMultiSelect?.let { cb -> { cb(song) } }
+                            )
+                        }
                     }
                 }
             }
@@ -1485,10 +1505,15 @@ fun FastIndexScroller(
             }
         }
 
+        val indexScrollerLabel = stringResource(R.string.a11y_index_scroller)
         Column(
             modifier = Modifier
                 .width(22.dp)
                 .clip(RoundedCornerShape(12.dp))
+                .semantics {
+                    contentDescription = indexScrollerLabel
+                    activeLabel?.let { stateDescription = it.toString() }
+                }
                 .background(
                     if (activeLabel != null) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
                     else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)

@@ -294,7 +294,7 @@ fun ShareCardSheetContent(
                 if (previewImg != null) {
                     androidx.compose.foundation.Image(
                         bitmap = previewImg,
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.a11y_share_card_preview),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )

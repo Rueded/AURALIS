@@ -1145,6 +1145,28 @@ class PlaybackService : MediaLibraryService() {
         return if (isUsingPlayer2) (player2 ?: player) else (player ?: player2)
     }
 
+    fun currentTrackSnapshot(): Song? {
+        val active = getActivePlayer() ?: return null
+        val item = active.currentMediaItem ?: return null
+        val id = item.mediaId.ifBlank { item.localConfiguration?.uri?.toString().orEmpty() }
+        if (id.isBlank()) return null
+        return Song(
+            data = id,
+            id = 0L,
+            title = item.mediaMetadata.title?.toString() ?: id.substringAfterLast('/'),
+            artist = item.mediaMetadata.artist?.toString() ?: "Unknown",
+            album = item.mediaMetadata.albumTitle?.toString() ?: "Auralis",
+            duration = active.duration.coerceAtLeast(0L),
+            size = 0L,
+            dateModified = 0L,
+            albumId = 0L
+        )
+    }
+
+    fun pauseForExternalCast() {
+        crossfadeHandler.post { getActivePlayer()?.pause() }
+    }
+
     private fun savePlaybackState(targetPlayer: ExoPlayer? = null) {
         try {
             val p = targetPlayer ?: getActivePlayer() ?: return
@@ -1437,17 +1459,34 @@ class PlaybackService : MediaLibraryService() {
         val base = DefaultExtractorsFactory()
         return object : ExtractorsFactory {
             override fun createExtractors(): Array<Extractor> =
-                base.createExtractors() + DsdExtractor()
+                base.createExtractors() + DsdExtractor() + ApeExtractor(this@PlaybackService)
 
             override fun createExtractors(
                 uri: Uri,
                 responseHeaders: MutableMap<String, MutableList<String>>
-            ): Array<Extractor> = base.createExtractors(uri, responseHeaders) + DsdExtractor()
+            ): Array<Extractor> =
+                base.createExtractors(uri, responseHeaders) + DsdExtractor() + ApeExtractor(this@PlaybackService, uri)
         }
     }
 
     private fun createRenderersFactory(enableFloat: Boolean, isSecondPlayer: Boolean): DefaultRenderersFactory {
         return object : DefaultRenderersFactory(this) {
+            init {
+                setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
+                // 当内置 FFmpeg 软解库可用时，将 ALAC 交给 FFmpegAudioRenderer，
+                // 规避部分高通/联发科平台 MediaCodec 对高采样 ALAC 静音或失败的问题。
+                setMediaCodecSelector { mimeType, secure, tunneling ->
+                    val preferFfmpegAlac = androidx.media3.common.MimeTypes.AUDIO_ALAC.equals(mimeType, ignoreCase = true) &&
+                        runCatching { androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable() }.getOrDefault(false)
+                    if (preferFfmpegAlac) {
+                        emptyList()
+                    } else {
+                        androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT
+                            .getDecoderInfos(mimeType, secure, tunneling)
+                    }
+                }
+            }
+
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
@@ -1626,6 +1665,27 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun createNetworkDataSourceFactory(): androidx.media3.datasource.DataSource.Factory {
+        val baseHttp = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(20_000)
+        val authHttpFactory = androidx.media3.datasource.DataSource.Factory {
+            val delegate = baseHttp.createDataSource()
+            object : androidx.media3.datasource.DataSource by delegate {
+                override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    val extraHeaders = NetworkAuthRegistry.headersForUrl(dataSpec.uri.toString())
+                    if (extraHeaders.isEmpty()) return delegate.open(dataSpec)
+                    val merged = HashMap<String, String>(dataSpec.httpRequestHeaders).apply {
+                        putAll(extraHeaders)
+                    }
+                    return delegate.open(dataSpec.buildUpon().setHttpRequestHeaders(merged).build())
+                }
+            }
+        }
+        return androidx.media3.datasource.DefaultDataSource.Factory(this, authHttpFactory)
+    }
+
     private fun createPlayer(
         renderersFactory: DefaultRenderersFactory,
         audioAttributes: AudioAttributes,
@@ -1635,7 +1695,7 @@ class PlaybackService : MediaLibraryService() {
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == id }
         }
         return ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this, createExtractorsFactory()))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(createNetworkDataSourceFactory(), createExtractorsFactory()))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -2423,81 +2483,26 @@ class PlaybackService : MediaLibraryService() {
         requestedBitDepth: Int
     ): AudioMixerAttributes? {
         if (mixers.isEmpty() || Build.VERSION.SDK_INT < 34) return null
-        val stereoOrAny = mixers.filter {
-            val mask = it.format.channelMask
-            mask == AudioFormat.CHANNEL_OUT_STEREO || mask == AudioFormat.CHANNEL_INVALID
-        }.ifEmpty { mixers }
-
-        val targetBits = if (requestedBitDepth > 0) requestedBitDepth else 24
-        fun score(m: AudioMixerAttributes): Int {
-            val sr = m.format.sampleRate
-            val bd = encodingToBitDepth(m.format.encoding)
-            var s = 0
-            if (requestedSampleRate > 0) {
-                when {
-                    sr == requestedSampleRate -> s += 10_000
-                    sr > requestedSampleRate && sr % requestedSampleRate == 0 -> s += 6_000 - (sr / requestedSampleRate)
-                    sr >= requestedSampleRate -> s += 3_000 - (sr - requestedSampleRate) / 1000
-                    else -> s += sr / 1000
-                }
-            } else {
-                s += sr / 100
-            }
-            s += when {
-                bd == targetBits -> 500
-                bd > targetBits -> 400 - (bd - targetBits)
-                else -> bd * 10
-            }
-            return s
-        }
-        return stereoOrAny.maxByOrNull { score(it) }
-    }
-
-    private fun resolveBestSampleRate(usbDac: AudioDeviceInfo, requested: Int): Int {
-        val rates = usbDac.sampleRates
-        if (rates.isEmpty()) return if (requested > 0) requested else 48000
-        if (requested > 0) {
-            if (rates.contains(requested)) return requested
-            // 优先同族整数倍升频（如 44.1k -> 88.2k -> 176.4k），其次大于等于目标的最小支持采样率
-            rates.filter { it > requested && it % requested == 0 }.minOrNull()?.let { return it }
-            rates.filter { it >= requested }.minOrNull()?.let { return it }
-        }
-        return rates.maxOrNull() ?: 48000
-    }
-
-    private fun resolveBestEncoding(usbDac: AudioDeviceInfo, requestedBitDepth: Int): Int {
-        val encodings = usbDac.encodings
-        val candidates = when {
-            // 位深不明（<= 0）或 >= 32bit：优先选 DAC 支持的最高位深，避免误降回 16bit
-            requestedBitDepth <= 0 || requestedBitDepth >= 32 -> listOf(
-                AudioFormat.ENCODING_PCM_32BIT,
-                AudioFormat.ENCODING_PCM_24BIT_PACKED,
-                AudioFormat.ENCODING_PCM_FLOAT,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            requestedBitDepth >= 24 -> listOf(
-                AudioFormat.ENCODING_PCM_24BIT_PACKED,
-                AudioFormat.ENCODING_PCM_32BIT,
-                AudioFormat.ENCODING_PCM_FLOAT,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            else -> listOf(
-                AudioFormat.ENCODING_PCM_16BIT,
-                AudioFormat.ENCODING_PCM_24BIT_PACKED,
-                AudioFormat.ENCODING_PCM_32BIT,
-                AudioFormat.ENCODING_PCM_FLOAT
+        val candidates = mixers.map { m ->
+            val mask = m.format.channelMask
+            BitPerfectSelector.MixerCandidate(
+                sampleRate = m.format.sampleRate,
+                bitDepth = encodingToBitDepth(m.format.encoding),
+                isStereoOrAny = mask == AudioFormat.CHANNEL_OUT_STEREO || mask == AudioFormat.CHANNEL_INVALID
             )
         }
-        if (encodings.isEmpty()) return candidates.first()
-        return candidates.firstOrNull { encodings.contains(it) } ?: AudioFormat.ENCODING_PCM_16BIT
+        val bestIdx = BitPerfectSelector.pickBestMixerIndex(candidates, requestedSampleRate, requestedBitDepth)
+        return mixers.getOrNull(bestIdx)
     }
 
-    private fun encodingToBitDepth(encoding: Int): Int = when (encoding) {
-        AudioFormat.ENCODING_PCM_16BIT -> 16
-        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
-        AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
-        else -> 0
-    }
+    private fun resolveBestSampleRate(usbDac: AudioDeviceInfo, requested: Int): Int =
+        BitPerfectSelector.resolveBestSampleRate(usbDac.sampleRates, requested)
+
+    private fun resolveBestEncoding(usbDac: AudioDeviceInfo, requestedBitDepth: Int): Int =
+        BitPerfectSelector.resolveBestEncoding(usbDac.encodings, requestedBitDepth)
+
+    private fun encodingToBitDepth(encoding: Int): Int =
+        BitPerfectSelector.encodingToBitDepth(encoding)
 
     private fun encodingLabel(encoding: Int): String = when (encoding) {
         AudioFormat.ENCODING_PCM_16BIT -> "16bit"
@@ -2653,266 +2658,5 @@ class PlaybackService : MediaLibraryService() {
             }
             return bmp
         }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 音频分析数据类
-// ─────────────────────────────────────────────────────────────────────────────
-
-data class AudioQualityAnalysis(
-    val detectedCutoffHz: Int,
-    val estimatedSource: String,
-    val highFreqEnergyRatio: Float,
-    val isSuspect: Boolean
-)
-
-object VisualizerData {
-    @Volatile var amplitude: Float = 0f
-    val fftBands = FloatArray(128)
-    /** 0..1，已做 dB 映射 + 高频倾斜补偿，专门给律动条 / 极细 EQ 用（高频也能明显跳动）。 */
-    val fftBandsDb = FloatArray(128)
-    @Volatile var qualityAnalysis: AudioQualityAnalysis? = null
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// VisualizerInterceptingAudioSink
-// ─────────────────────────────────────────────────────────────────────────────
-
-@UnstableApi
-class VisualizerInterceptingAudioSink(
-    private val delegate: androidx.media3.exoplayer.audio.AudioSink,
-    private val context: Context,
-    private val onFormatConfigured: ((sampleRate: Int, pcmEncoding: Int) -> Unit)? = null
-) : androidx.media3.exoplayer.audio.AudioSink by delegate {
-
-    private var currentEncoding  = C.ENCODING_INVALID
-    private var currentChannels  = 2
-    private var currentSampleRate = 44100
-    @Volatile private var isRawPcm = true
-
-    private var filterStateL = 0f
-    private var filterStateR = 0f
-    private val alphaLpf = 0.15f
-
-    private val FFT_SIZE = 4096
-    private val fftAccum = FloatArray(FFT_SIZE)
-    private var fftAccumPos = 0
-
-    private val fftExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "Auralis-FFT").also { it.isDaemon = true }
-    }
-
-    override fun configure(
-        inputFormat: androidx.media3.common.Format,
-        specifiedBufferSize: Int,
-        outputChannels: IntArray?
-    ) {
-        val mime = inputFormat.sampleMimeType
-        isRawPcm = mime == null || mime == MimeTypes.AUDIO_RAW
-        currentEncoding   = if (isRawPcm) inputFormat.pcmEncoding else C.ENCODING_INVALID
-        currentChannels   = inputFormat.channelCount
-        currentSampleRate = if (inputFormat.sampleRate > 0) inputFormat.sampleRate else 44100
-        if (!isRawPcm) {
-            VisualizerData.amplitude = 0f
-            VisualizerData.fftBands.fill(0f)
-            VisualizerData.fftBandsDb.fill(0f)
-            VisualizerData.qualityAnalysis = null
-        }
-        onFormatConfigured?.invoke(currentSampleRate, currentEncoding)
-        delegate.configure(inputFormat, specifiedBufferSize, outputChannels)
-    }
-
-    override fun handleBuffer(
-        buffer: java.nio.ByteBuffer,
-        presentationTimeUs: Long,
-        encodedAccessUnitCount: Int
-    ): Boolean {
-        val remaining = buffer.remaining()
-        if (PlaybackService.dsdRenderInfo.value.isDop) {
-            VisualizerData.amplitude = 0f
-            VisualizerData.fftBandsDb.fill(0f)
-            return delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
-        }
-        if (isRawPcm && remaining > 0 && currentChannels > 0) {
-            val readBuffer = buffer.asReadOnlyBuffer().order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            var sumSq = 0f; var count = 0
-            try {
-                when (currentEncoding) {
-                    C.ENCODING_PCM_FLOAT -> {
-                        val fb = readBuffer.asFloatBuffer()
-                        val frames = fb.remaining() / currentChannels
-                        for (i in 0 until frames) {
-                            var l = fb.get(); var r = if (currentChannels > 1) fb.get() else l
-                            if (currentChannels > 2) fb.position(fb.position() + currentChannels - 2)
-                            if (l.isNaN() || l.isInfinite()) l = 0f
-                            if (r.isNaN() || r.isInfinite()) r = 0f
-                            filterStateL += alphaLpf * (l - filterStateL)
-                            filterStateR += alphaLpf * (r - filterStateR)
-                            val mono = (filterStateL + filterStateR) * 0.5f
-                            sumSq += mono * mono; count++
-                            // FFT 必须吃未滤波的原始信号：之前把 1.1kHz 低通后的信号送进 FFT，高频段永远是平的
-                            accumulateMono((l + r) * 0.5f)
-                        }
-                    }
-                    C.ENCODING_PCM_16BIT -> {
-                        val sb = readBuffer.asShortBuffer()
-                        val frames = sb.remaining() / currentChannels
-                        for (i in 0 until frames) {
-                            val l = sb.get() / 32768f; val r = if (currentChannels > 1) sb.get() / 32768f else l
-                            if (currentChannels > 2) sb.position(sb.position() + currentChannels - 2)
-                            filterStateL += alphaLpf * (l - filterStateL)
-                            filterStateR += alphaLpf * (r - filterStateR)
-                            val mono = (filterStateL + filterStateR) * 0.5f
-                            sumSq += mono * mono; count++
-                            // FFT 必须吃未滤波的原始信号：之前把 1.1kHz 低通后的信号送进 FFT，高频段永远是平的
-                            accumulateMono((l + r) * 0.5f)
-                        }
-                    }
-                    C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT -> {
-                        val is24 = currentEncoding == C.ENCODING_PCM_24BIT
-                        val bps = if (is24) 3 else 4; val maxVal = if (is24) 8388608f else 2147483648f
-                        val frames = readBuffer.remaining() / (bps * currentChannels)
-                        for (i in 0 until frames) {
-                            var intL = 0; var intR = 0
-                            if (is24) {
-                                val b1 = readBuffer.get().toInt() and 0xFF
-                                val b2 = readBuffer.get().toInt() and 0xFF
-                                val b3 = readBuffer.get().toInt()
-                                intL = b1 or (b2 shl 8) or (b3 shl 16)
-                                if (currentChannels > 1) {
-                                    val b1R = readBuffer.get().toInt() and 0xFF
-                                    val b2R = readBuffer.get().toInt() and 0xFF
-                                    val b3R = readBuffer.get().toInt()
-                                    intR = b1R or (b2R shl 8) or (b3R shl 16)
-                                } else intR = intL
-                            } else {
-                                intL = readBuffer.getInt()
-                                intR = if (currentChannels > 1) readBuffer.getInt() else intL
-                            }
-                            if (currentChannels > 2)
-                                readBuffer.position(readBuffer.position() + (currentChannels - 2) * bps)
-                            val sL = intL / maxVal; val sR = intR / maxVal
-                            filterStateL += alphaLpf * (sL - filterStateL)
-                            filterStateR += alphaLpf * (sR - filterStateR)
-                            val mono = (filterStateL + filterStateR) * 0.5f
-                            sumSq += mono * mono; count++
-                            // FFT 必须吃未滤波的原始信号：之前把 1.1kHz 低通后的信号送进 FFT，高频段永远是平的
-                            accumulateMono((sL + sR) * 0.5f)
-                        }
-                    }
-                }
-                if (count > 0) {
-                    val rms = kotlin.math.sqrt(sumSq / count)
-                    if (!rms.isNaN() && !rms.isInfinite()) VisualizerData.amplitude = rms
-                }
-            } catch (_: Exception) {}
-        }
-        return delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
-    }
-
-    private fun accumulateMono(sample: Float) {
-        fftAccum[fftAccumPos++] = sample
-        if (fftAccumPos >= FFT_SIZE) {
-            fftAccumPos = 0
-            val snapshot = fftAccum.copyOf(); val sr = currentSampleRate
-            fftExecutor.submit {
-                try {
-                    val spectrum = computeFFT(snapshot)
-                    updateFftBands(spectrum, sr)
-                    if (shouldRunQualityAnalysis()) VisualizerData.qualityAnalysis = analyzeQuality(spectrum, sr)
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
-    private var qualityAnalysisCounter = 0
-    private fun shouldRunQualityAnalysis() = (++qualityAnalysisCounter % 20 == 0)
-
-    private fun computeFFT(pcm: FloatArray): FloatArray {
-        val n = pcm.size
-        val re = FloatArray(n) { i -> pcm[i] * (0.5f - 0.5f * kotlin.math.cos(2.0 * Math.PI * i / (n - 1)).toFloat()) }
-        val im = FloatArray(n)
-        var j = 0
-        for (i in 1 until n) {
-            var bit = n shr 1
-            while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
-            j = j xor bit
-            if (i < j) { val t = re[i]; re[i] = re[j]; re[j] = t }
-        }
-        var len = 2
-        while (len <= n) {
-            val hl = len / 2; val ang = -2.0 * Math.PI / len
-            val wRe = kotlin.math.cos(ang).toFloat(); val wIm = kotlin.math.sin(ang).toFloat()
-            var k = 0
-            while (k < n) {
-                var cRe = 1f; var cIm = 0f
-                for (l in 0 until hl) {
-                    val uRe = re[k+l]; val uIm = im[k+l]
-                    val vRe = re[k+l+hl] * cRe - im[k+l+hl] * cIm
-                    val vIm = re[k+l+hl] * cIm + im[k+l+hl] * cRe
-                    re[k+l] = uRe+vRe; im[k+l] = uIm+vIm
-                    re[k+l+hl] = uRe-vRe; im[k+l+hl] = uIm-vIm
-                    val nCRe = cRe*wRe - cIm*wIm; cIm = cRe*wIm + cIm*wRe; cRe = nCRe
-                }
-                k += len
-            }
-            len *= 2
-        }
-        return FloatArray(n / 2) { i -> kotlin.math.sqrt((re[i]*re[i] + im[i]*im[i]).toDouble()).toFloat() / (n / 2) }
-    }
-
-    private fun updateFftBands(spectrum: FloatArray, sampleRate: Int) {
-        val maxBin = spectrum.size; val nyquist = sampleRate / 2.0
-        val minFreq = 20.0; val maxFreq = nyquist
-        for (band in 0 until 128) {
-            val fLow  = minFreq * (maxFreq / minFreq).pow(band.toDouble() / 128)
-            val fHigh = minFreq * (maxFreq / minFreq).pow((band + 1.0) / 128)
-            val bLow  = ((fLow  / nyquist) * maxBin).toInt().coerceIn(0, maxBin - 1)
-            val bHigh = ((fHigh / nyquist) * maxBin).toInt().coerceIn(bLow + 1, maxBin)
-            val avg = spectrum.slice(bLow until bHigh).average().toFloat()
-            VisualizerData.fftBands[band] = VisualizerData.fftBands[band] * 0.6f + avg * 0.4f
-
-            // —— dB 版本：取频段最大值（宽的高频段用平均值会把峰值稀释掉），再做倾斜补偿 ——
-            var peak = 0f
-            for (b in bLow until bHigh) if (spectrum[b] > peak) peak = spectrum[b]
-            val db = 20f * kotlin.math.log10(peak + 1e-9f)
-            val fCenter = kotlin.math.sqrt(fLow * fHigh)
-            // 音乐频谱天然约 -3dB/oct 下降，100Hz 以上每倍频程补 3dB
-            val tiltDb = if (fCenter > 100.0) 3f * (kotlin.math.ln(fCenter / 100.0) / kotlin.math.ln(2.0)).toFloat() else 0f
-            val norm = ((db + tiltDb - DB_FLOOR) / (DB_CEIL - DB_FLOOR)).coerceIn(0f, 1f)
-            val prev = VisualizerData.fftBandsDb[band]
-            VisualizerData.fftBandsDb[band] = if (norm > prev) prev * 0.3f + norm * 0.7f else prev * 0.6f + norm * 0.4f
-        }
-    }
-
-    private val DB_FLOOR = -85f
-    private val DB_CEIL = -14f
-
-    private fun Double.pow(exp: Double) = Math.pow(this, exp)
-
-    private fun analyzeQuality(spectrum: FloatArray, sampleRate: Int): AudioQualityAnalysis {
-        val nyquist = sampleRate / 2
-        val binHz = nyquist.toFloat() / spectrum.size
-        val totalEnergy = spectrum.sumOf { (it * it).toDouble() }.toFloat().coerceAtLeast(1e-10f)
-        val bin16k = (16000 / binHz).toInt().coerceIn(0, spectrum.size - 1)
-        val bin20k = (20000 / binHz).toInt().coerceIn(0, spectrum.size - 1)
-        val highFreqEnergy = spectrum.slice(bin16k..bin20k).sumOf { (it * it).toDouble() }.toFloat()
-        val ratio = highFreqEnergy / totalEnergy
-        var cutoffHz = nyquist
-        val noiseFloor = totalEnergy * 0.00001f
-        for (i in bin20k downTo 0) {
-            if (spectrum[i] * spectrum[i] > noiseFloor) { cutoffHz = (i * binHz).toInt(); break }
-        }
-        val isSuspect = cutoffHz < 19000 && ratio < 0.0005f
-        val estimatedSource = when {
-            cutoffHz >= 20000 -> context.getString(R.string.audio_quality_hires_verified)
-            cutoffHz >= 19500 -> context.getString(R.string.audio_quality_maybe_mp3_320)
-            cutoffHz >= 18000 -> context.getString(R.string.audio_quality_suspect_mp3_256)
-            cutoffHz >= 16000 -> context.getString(R.string.audio_quality_suspect_mp3_128_192)
-            cutoffHz >= 14000 -> context.getString(R.string.audio_quality_suspect_aac_low_bitrate)
-            else              -> context.getString(R.string.audio_quality_suspect_very_low_bitrate)
-        }
-        return AudioQualityAnalysis(cutoffHz, estimatedSource, ratio, isSuspect)
     }
 }

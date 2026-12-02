@@ -13,3 +13,7 @@
 .externalNativeBuild
 .cxx
 local.properties
+/MusicPlayerByOthers
+/app/debug
+/app/release
+/.kotlin

@@ -20,7 +20,7 @@ Bit-perfect · DSD (DoP) · Audio chain self-check · Multi-source lyrics · LAN
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
-[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [v14.0 Changelog](#changelog) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
+[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [v15.0 Changelog](#changelog) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
 
 <img src="docs/screenshots/land.jpg" width="860" alt="AURALIS">
 
@@ -177,7 +177,9 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 
 ## Changelog
 
-See **[CHANGELOG.md](CHANGELOG.md)** for full release notes across `v13.6` and `v14.0`.
+See **[CHANGELOG.md](CHANGELOG.md)** for full release notes across `v13.6`, `v14.0`, and `v15.0`.
+
+> **`v15.0` Highlights**: Monkey's Audio (`.ape`) & Jellyfin FFmpeg decoding extension, **Subsonic / Navidrome / Jellyfin / WebDAV** network sources, **DLNA / UPnP** LAN casting, **Dynamic Smart Mixes**, **64KB Binary Header Inspector & MD5 Cover Deduplication**, **ART Baseline Profile**, isolated **`:crash` Crash Report UI**, **LAN Token/PIN Auth**, **LibraryViewModel & modular splits**, **R8 minification**, and **TalkBack Accessibility actions**.
 
 ### Spectrogram and lossless check (experimental)
 

@@ -20,7 +20,7 @@ Bit-perfect · DSD (DoP) · 音频链路自检 · 多源歌词 · 局域网互�
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
-[Bit-perfect](#bit-perfect-无损输出) · [截图](#截图) · [特性](#特性) · [v14.0 更新](#更新日志) · [快速开始](#快速开始) · [工作原理](#工作原理) · [构建](#从源码构建) · [常见问题](#常见问题) · [贡献](#参与贡献)
+[Bit-perfect](#bit-perfect-无损输出) · [截图](#截图) · [特性](#特性) · [v15.0 更新](#更新日志) · [快速开始](#快速开始) · [工作原理](#工作原理) · [构建](#从源码构建) · [常见问题](#常见问题) · [贡献](#参与贡献)
 
 <img src="docs/screenshots/land.jpg" width="860" alt="AURALIS">
 
@@ -177,7 +177,9 @@ flowchart LR
 
 ## 更新日志
 
-完整的 `v13.6` 与 `v14.0` 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**。
+完整的 `v13.6`、`v14.0` 与 `v15.0` 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**。
+
+> **`v15.0` 核心亮点**：新增 **APE / FFmpeg 软解扩展**、**Subsonic / Navidrome / Jellyfin / WebDAV 网络音源**、**DLNA / UPnP 局域网投屏**、**动态智能歌单**、**64KB 轻量音频头解析与封面 MD5 去重**、**ART Baseline Profile**、**独立 `:crash` 崩溃报告页**、**局域网 Token/PIN 鉴权**、**ViewModel 与大文件模块化拆分**、**Release R8 混淆压缩** 以及 **TalkBack 无障碍增强**。
 
 ### 频谱与无损鉴定（实验性）
 

@@ -170,6 +170,15 @@ object AudioCache {
 
     private fun computeSpec(context: Context, song: Song, meta: SongMeta): AudioSpec {
         val physical = CueSheetParser.sourcePath(song.data)
+        if (physical.startsWith("http://", true) || physical.startsWith("https://", true)) {
+            return AudioSpec(
+                format = song.data.substringBefore('?'),
+                bitRate = if (song.duration > 0 && song.size > 0) song.size * 8_000L / song.duration else 0L,
+                sampleRate = if (song.samplingRate > 0) song.samplingRate else 44100,
+                bitDepth = song.bitDepth,
+                channels = 2
+            )
+        }
         if (DsdParser.isDsdPath(physical)) {
             val dsd = DsdParser.parseHeader(physical)
             if (dsd != null) {

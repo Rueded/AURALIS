@@ -33,6 +33,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -204,6 +208,19 @@ fun PlayerQueuePanel(
                         }
                     }
 
+                    val moveQueueItem = { fromIdx: Int, toIdx: Int ->
+                        if (fromIdx in currentList.indices && toIdx in currentList.indices && fromIdx != toIdx) {
+                            val movedItem = currentList.removeAt(fromIdx)
+                            currentList.add(toIdx, movedItem)
+                            mediaController?.moveMediaItem(fromIdx, toIdx)
+                            true
+                        } else false
+                    }
+                    val moveUpLabel = stringResource(R.string.a11y_queue_move_up)
+                    val moveDownLabel = stringResource(R.string.a11y_queue_move_down)
+                    val removeLabel = stringResource(R.string.action_remove_from_queue)
+                    val playingNowLabel = stringResource(R.string.a11y_queue_playing_now)
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -212,6 +229,20 @@ fun PlayerQueuePanel(
                             }
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                             .zIndex(if (isBeingDragged) 2f else 0f)
+                            .semantics(mergeDescendants = true) {
+                                if (isCurrentPlaying) stateDescription = playingNowLabel
+                                customActions = buildList {
+                                    if (index > 0) {
+                                        add(CustomAccessibilityAction(moveUpLabel) { moveQueueItem(index, index - 1) })
+                                    }
+                                    if (index < currentList.lastIndex) {
+                                        add(CustomAccessibilityAction(moveDownLabel) { moveQueueItem(index, index + 1) })
+                                    }
+                                    if (canRemove) {
+                                        add(CustomAccessibilityAction(removeLabel) { removeItemAction(); true })
+                                    }
+                                }
+                            }
                     ) {
                         if (animatedSwipeX < -12f) {
                             Box(

@@ -23,6 +23,8 @@ class AuralisApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogger.install(this)
+        if (android.app.Application.getProcessName().endsWith(":crash")) return
         appContext = applicationContext
         // 启动时恢复已保存的主题预设
         ThemeManager.loadSaved(this)

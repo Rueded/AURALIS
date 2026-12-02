@@ -65,7 +65,7 @@
             android:launchMode="singleTop"
             android:label="@string/app_name"
             android:theme="@style/Theme.MyMusic"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout">
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
@@ -114,6 +114,12 @@
                 <data android:pathPattern=".*\\.alac" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".CrashReportActivity"
+            android:exported="false"
+            android:process=":crash"
+            android:theme="@style/Theme.MyMusic" />
 
         <service
             android:name=".PlaybackService"

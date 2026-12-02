@@ -67,7 +67,7 @@ fun SettingsScreen(
     allowedFolders: Set<String>, onFolderAdded: (String) -> Unit, onFolderRemoved: (String) -> Unit,
     onRescanLibrary: () -> Unit, onBatchImportLrc: () -> Unit, onImportAudioFile: () -> Unit,
     onShowSleepTimer: () -> Unit, onFindDuplicates: () -> Unit,
-    onNearbyDevices: () -> Unit, onAbout: () -> Unit
+    onNearbyDevices: () -> Unit, onNetworkSources: () -> Unit = {}, onAbout: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = LocalActivity.current
@@ -1263,6 +1263,14 @@ fun SettingsScreen(
                                 title = stringResource(R.string.nearby_auralis_title),
                                 subtitle = stringResource(R.string.nearby_auralis_subtitle),
                                 onClick = onNearbyDevices
+                            )
+                            SettingsDivider()
+                            SettingsClickRow(
+                                icon = Icons.Outlined.CloudQueue,
+                                iconTint = accent,
+                                title = stringResource(R.string.network_sources_title),
+                                subtitle = stringResource(R.string.network_sources_subtitle),
+                                onClick = onNetworkSources
                             )
                         }
 

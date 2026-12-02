@@ -205,6 +205,48 @@ fun NearbyScreen(
                 )
             }
 
+            // ── 局域网安全配对码 ──────────────────────────────
+            item {
+                var lanPin by remember { mutableStateOf(AuralisServer.getPairingPin(context)) }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Lock, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                stringResource(R.string.lan_pair_pin_label, lanPin),
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                stringResource(R.string.lan_pair_pin_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = {
+                            val (_, newPin) = AuralisServer.rotateCredentials(context)
+                            lanPin = newPin
+                            try {
+                                NsdHelper.unregister()
+                                NsdHelper.register(context)
+                            } catch (_: Exception) {}
+                        }) {
+                            Icon(Icons.Filled.Refresh, stringResource(R.string.lan_pair_pin_refresh))
+                        }
+                    }
+                }
+            }
+
             // ── 一起听：房主开关 ─────────────────────────────
             item {
                 val isHosting by RoomManager.isHosting.collectAsState()
@@ -589,6 +631,7 @@ private fun ManualConnectDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var host by remember { mutableStateOf("") }
+    var pairPin by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val myIps = remember { LanNet.localIpv4().map { it.ip } }
@@ -628,6 +671,17 @@ private fun ManualConnectDialog(onDismiss: () -> Unit) {
                     isError = error != null,
                     supportingText = { error?.let { Text(it) } }
                 )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = pairPin,
+                    onValueChange = { pairPin = it.filter(Char::isDigit).take(6); error = null },
+                    label = { Text(stringResource(R.string.lan_pair_pin_input_label)) },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
@@ -642,7 +696,7 @@ private fun ManualConnectDialog(onDismiss: () -> Unit) {
                         val parts = host.trim().split(':')
                         val h = parts[0]
                         val p = parts.getOrNull(1)?.toIntOrNull() ?: AuralisServer.PORT
-                        val dev = NsdHelper.connectManually(context, h, p)
+                        val dev = NsdHelper.connectManually(context, h, p, pairPin)
                         busy = false
                         if (dev != null) onDismiss()
                         else error = context.getString(R.string.nearby_manual_failed, host.trim())
@@ -1234,12 +1288,16 @@ suspend fun pushSongs(
                 filename       = items[0].filename,
                 hasLrc         = items[0].hasLrc,
                 coverBase64    = coverB64,
-                items          = items
+                items          = items,
+                downloadToken  = AuralisServer.getLanToken(context)
             )
         )
 
         val req = Request.Builder()
             .url(NsdHelper.peerUrl(device.host, device.port, "auralis", "push"))
+            .apply {
+                if (device.authToken.isNotBlank()) header(AuralisServer.HEADER_TOKEN, device.authToken)
+            }
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
 
@@ -1322,6 +1380,7 @@ suspend fun downloadBatch(
                             if (!isActive) break
                             ok = downloadOne(
                                 context, client, push.senderIp, item, saveFolder, counted,
+                                downloadToken = push.downloadToken,
                                 onBytes = { delta -> bytes.addAndGet(delta); emit() },
                                 onTotal = { add -> totalBytes.addAndGet(add) },
                                 readNs = readNs, writeNs = writeNs
@@ -1359,6 +1418,7 @@ private fun downloadOne(
     item: PushItem,
     saveFolder: String,
     totalCounted: java.util.concurrent.atomic.AtomicBoolean,
+    downloadToken: String = "",
     onBytes: (Long) -> Unit,
     onTotal: (Long) -> Unit,
     readNs: java.util.concurrent.atomic.AtomicLong,
@@ -1408,7 +1468,10 @@ private fun downloadOne(
                 ?: throw java.io.IOException("MediaStore 拒绝创建 $filename")
             pendingUri = uri
 
-            client.newCall(Request.Builder().url(urlFor(filename)).build()).execute().use { resp ->
+            val dlReq = Request.Builder().url(urlFor(filename)).apply {
+                if (downloadToken.isNotBlank()) header(AuralisServer.HEADER_TOKEN, downloadToken)
+            }.build()
+            client.newCall(dlReq).execute().use { resp ->
                 if (!resp.isSuccessful) throw java.io.IOException("对方返回 HTTP ${resp.code}")
                 val body = resp.body ?: throw java.io.IOException("对方返回空内容")
                 val len = body.contentLength()
@@ -1448,7 +1511,10 @@ private fun downloadOne(
         if (item.hasLrc) {
             val lrcName = "${java.io.File(filename).nameWithoutExtension}.lrc"
             try {
-                client.newCall(Request.Builder().url(urlFor(lrcName)).build()).execute().use { lrcResp ->
+                val lrcReq = Request.Builder().url(urlFor(lrcName)).apply {
+                    if (downloadToken.isNotBlank()) header(AuralisServer.HEADER_TOKEN, downloadToken)
+                }.build()
+                client.newCall(lrcReq).execute().use { lrcResp ->
                     if (lrcResp.isSuccessful) {
                         val destDir = java.io.File(saveFolder).apply { mkdirs() }
                         lrcResp.body?.byteStream()?.use { i ->
