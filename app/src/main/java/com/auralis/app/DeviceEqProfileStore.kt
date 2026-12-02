@@ -143,6 +143,61 @@ object DeviceEqProfileStore {
         return dedup.values.toList()
     }
 
+    private fun getSystemActiveMediaDevices(audioManager: AudioManager): List<AudioDeviceInfo> {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                val attrs = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                val active = audioManager.getAudioDevicesForAttributes(attrs)
+                if (active.isNotEmpty()) return active
+            } catch (_: Throwable) {}
+        }
+        return emptyList()
+    }
+
+    /**
+     * Resolves the best matching live [AudioDeviceInfo] for a user-selected [targetId].
+     * When multiple endpoints share the same physical device (e.g. BLE Headset + Bluetooth A2DP,
+     * or USB Headset + USB Device), prefers the OS-active media route or A2DP/USB media sink.
+     */
+    fun resolvePreferredAudioDevice(audioManager: AudioManager, targetId: Int): AudioDeviceInfo? {
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val direct = outputs.firstOrNull { it.id == targetId } ?: return null
+        val targetRoute = routeTypeForDevice(direct) ?: return direct
+        val activeIds = getSystemActiveMediaDevices(audioManager).map { it.id }.toSet()
+        if (direct.id in activeIds) return direct
+
+        val targetKey = "${targetRoute.name.lowercase()}:${normalizedProductName(direct)}"
+        val samePhysicalDevices = outputs.filter { dev ->
+            val rt = routeTypeForDevice(dev) ?: return@filter false
+            "${rt.name.lowercase()}:${normalizedProductName(dev)}" == targetKey
+        }
+        if (samePhysicalDevices.size <= 1) return direct
+
+        samePhysicalDevices.firstOrNull { it.id in activeIds }?.let { return it }
+        return samePhysicalDevices.minByOrNull { devicePriorityScore(it) } ?: direct
+    }
+
+    private fun devicePriorityScore(device: AudioDeviceInfo): Int = when (device.type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 0
+        AudioDeviceInfo.TYPE_USB_HEADSET -> 1
+        AudioDeviceInfo.TYPE_USB_DEVICE -> 2
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> 3
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> 4
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> 5
+        AudioDeviceInfo.TYPE_BLE_SPEAKER -> 6
+        AudioDeviceInfo.TYPE_BLE_BROADCAST -> 7
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 8
+        else -> 9
+    }
+
+    private fun normalizedProductName(device: AudioDeviceInfo): String {
+        val raw = device.productName?.toString()?.trim().orEmpty()
+        return raw.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { "default" }
+    }
+
     fun resolveCurrentRoute(
         context: Context,
         audioManager: AudioManager,
@@ -153,6 +208,30 @@ object DeviceEqProfileStore {
             outputs.firstOrNull { it.id == preferredDeviceId && routeTypeForDevice(it) != null }?.let {
                 return routeInfoForDevice(context, it)
             }
+        }
+        // Query Android AudioPolicy's actual active output for media playback on API 33+
+        getSystemActiveMediaDevices(audioManager).firstOrNull { routeTypeForDevice(it) != null }?.let {
+            return routeInfoForDevice(context, it)
+        }
+        @Suppress("DEPRECATION")
+        if (audioManager.isBluetoothA2dpOn) {
+            val bt = outputs.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+            }
+            if (bt != null) return routeInfoForDevice(context, bt)
+        }
+        @Suppress("DEPRECATION")
+        if (audioManager.isWiredHeadsetOn) {
+            val wiredOrUsb = outputs.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it.type == AudioDeviceInfo.TYPE_LINE_ANALOG
+            }
+            if (wiredOrUsb != null) return routeInfoForDevice(context, wiredOrUsb)
         }
         val usb = outputs.firstOrNull {
             it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET

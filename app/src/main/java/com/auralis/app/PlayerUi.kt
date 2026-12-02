@@ -1508,18 +1508,20 @@ fun TipIconButton(
 
 
 /**
- * 顶栏右侧的工具图标簇：默认收成一个 "<"，点开向左展开成玻璃胶囊，交互 / 长按查看说明时自动暂停倒计时，
- * 并在所有操作结束约 6.5 秒后自动优雅收回；展开时 "<" 变成 ">"，点它也可以手动收起。
+ * 顶栏右侧的图标工具胶囊：默认收成一个 `<`，点击后平滑向左展开成磨砂玻璃一排胶囊（支持边缘动态渐隐
+ * 与按住暂停倒计时，约 6.5 秒无操作后自动平滑收起）。
  */
 @Composable
 fun CollapsibleToolsHost(
     expanded: Boolean,
     onToggle: () -> Unit,
+    onDismiss: () -> Unit = onToggle,
     onInteraction: () -> Unit = {},
     onHoldingChange: (Boolean) -> Unit = {},
     content: @Composable RowScope.() -> Unit
 ) {
     val glass = rememberGlassSurfaceStyle()
+    val scrollState = rememberScrollState()
     val interactionModifier = Modifier.pointerInput(expanded) {
         if (!expanded) return@pointerInput
         awaitPointerEventScope {
@@ -1546,8 +1548,7 @@ fun CollapsibleToolsHost(
                 shrinkTowards = Alignment.End
             )
         ) {
-            // 展开区限制最大宽度并允许横向滑动，统一采用磨砂玻璃胶囊底托
-            val maxW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 110).dp
+            val maxW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 140).coerceAtLeast(150).dp
             Surface(
                 shape = CircleShape,
                 color = glass.fill,
@@ -1557,7 +1558,27 @@ fun CollapsibleToolsHost(
                 Row(
                     modifier = Modifier
                         .widthIn(max = maxW)
-                        .horizontalScroll(rememberScrollState())
+                        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val fadeLeft = scrollState.canScrollBackward
+                            val fadeRight = scrollState.canScrollForward
+                            if (fadeLeft || fadeRight) {
+                                val fadeFrac = (18.dp.toPx() / size.width.coerceAtLeast(1f)).coerceIn(0.02f, 0.16f)
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colorStops = arrayOf(
+                                            0f to (if (fadeLeft) Color.Transparent else Color.Black),
+                                            fadeFrac to Color.Black,
+                                            (1f - fadeFrac) to Color.Black,
+                                            1f to (if (fadeRight) Color.Transparent else Color.Black)
+                                        )
+                                    ),
+                                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                )
+                            }
+                        }
+                        .horizontalScroll(scrollState)
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     content = content
@@ -1824,7 +1845,8 @@ fun Modifier.horizontalFadeEdges(fraction: Float = 0.08f): Modifier = this
 @Composable
 fun CollapsibleOutputDevicePill(
     onOpenDeviceSheet: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    forceCompact: Boolean = false
 ) {
     val context = LocalContext.current
     val audioRoute by PlaybackService.audioRouteState.collectAsState()
@@ -1835,13 +1857,18 @@ fun CollapsibleOutputDevicePill(
         availableOutputs.any { it.routeType != AudioRouteType.SPEAKER }
     if (!showRoute) return
 
+    val autoKey = "${audioRoute.deviceKey}_${bpStatus.active}"
+    var lastAutoExpandedKey by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     var reExpandTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(audioRoute.deviceKey, bpStatus.active, reExpandTick) {
+    LaunchedEffect(autoKey, reExpandTick) {
+        if (lastAutoExpandedKey == autoKey && reExpandTick == 0) return@LaunchedEffect
+        lastAutoExpandedKey = autoKey
         expanded = true
         kotlinx.coroutines.delay(3500)
         expanded = false
     }
+    val showLabel = expanded && !forceCompact
 
     val cc = controlColors()
     val dotColor = if (bpStatus.active) Color(0xFF00E676) else Color(0xFF81C784)
@@ -1871,7 +1898,7 @@ fun CollapsibleOutputDevicePill(
             Row(
                 modifier = Modifier
                     .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 420f))
-                    .padding(horizontal = if (expanded) 10.dp else 8.dp),
+                    .padding(horizontal = if (showLabel) 10.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -1888,7 +1915,7 @@ fun CollapsibleOutputDevicePill(
                     modifier = Modifier.size(16.dp)
                 )
                 AnimatedVisibility(
-                    visible = expanded,
+                    visible = showLabel,
                     enter = fadeIn(tween(200)) + expandHorizontally(expandFrom = Alignment.Start),
                     exit = fadeOut(tween(150)) + shrinkHorizontally(shrinkTowards = Alignment.Start)
                 ) {
@@ -1901,7 +1928,7 @@ fun CollapsibleOutputDevicePill(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .padding(start = 6.dp)
-                            .widthIn(max = 180.dp)
+                            .widthIn(max = 160.dp)
                     )
                 }
             }
@@ -2057,8 +2084,7 @@ fun OutputDeviceSheetContent(
             }
 
             availableOutputs.forEach { endpoint ->
-                val isSelected = preferredDeviceId == endpoint.id ||
-                    (preferredDeviceId == null && audioRoute.deviceKey == endpoint.deviceKey)
+                val isSelected = preferredDeviceId == endpoint.id
                 val icon = when (endpoint.routeType) {
                     AudioRouteType.USB_DAC -> Icons.Filled.Usb
                     AudioRouteType.BLUETOOTH -> Icons.Filled.BluetoothAudio

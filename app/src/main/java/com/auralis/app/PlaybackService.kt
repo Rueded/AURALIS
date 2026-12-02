@@ -253,6 +253,14 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private val audioPlaybackCallback = if (Build.VERSION.SDK_INT >= 26) {
+        object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>?) {
+                refreshAudioRouteAndDeviceEq(showToast = false)
+            }
+        }
+    } else null
+
     internal var player: ExoPlayer? = null
     internal var player2: ExoPlayer? = null
     internal var isUsingPlayer2 = false
@@ -320,29 +328,42 @@ class PlaybackService : MediaLibraryService() {
     private var bassBoost: android.media.audiofx.BassBoost? = null
     private var loudnessEnhancer: android.media.audiofx.LoudnessEnhancer? = null
 
+    fun currentActivePlayerForDream(): Player? = getActivePlayer()
+
     private fun updateBtLyricsLine() {
         val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
-        val enabled = prefs.getBoolean("bluetooth_lyrics_enabled", false)
-        if (!enabled) {
+        val btEnabled = prefs.getBoolean("bluetooth_lyrics_enabled", false)
+        val statusBarEnabled = prefs.getBoolean(StatusBarLyricsHelper.KEY_ENABLED, false)
+        if (!btEnabled && !statusBarEnabled) {
             if (btLyricsEnabledCached || currentBtLyricLine.isNotEmpty()) {
                 btLyricsEnabledCached = false
                 currentBtLyricLine = ""
                 (mediaSession?.player as? BtLyricsForwardingPlayer)?.emitMetadataChanged()
             }
+            StatusBarLyricsHelper.clear(this)
             return
         }
-        btLyricsEnabledCached = true
+        btLyricsEnabledCached = btEnabled
         val p = getActivePlayer() ?: return
-        if (!p.isPlaying) return
+        if (!p.isPlaying) {
+            if (statusBarEnabled) StatusBarLyricsHelper.clear(this)
+            return
+        }
         val path = p.currentMediaItem?.mediaId ?: return
         val lines = PlayerStateHolder.lrcLines.value
         val nextLyric = if (PlayerStateHolder.lrcLoadedForPath.value == path && lines.isNotEmpty()) {
             val pos = p.currentPosition
             lines.lastOrNull { it.timeMs <= pos }?.text?.trim().orEmpty()
         } else ""
-        if (nextLyric != currentBtLyricLine) {
+        if (btEnabled && nextLyric != currentBtLyricLine) {
             currentBtLyricLine = nextLyric
             (mediaSession?.player as? BtLyricsForwardingPlayer)?.emitMetadataChanged()
+        } else if (!btEnabled && currentBtLyricLine.isNotEmpty()) {
+            currentBtLyricLine = ""
+            (mediaSession?.player as? BtLyricsForwardingPlayer)?.emitMetadataChanged()
+        }
+        if (statusBarEnabled) {
+            StatusBarLyricsHelper.update(this, nextLyric, p.isPlaying)
         }
     }
 
@@ -374,8 +395,10 @@ class PlaybackService : MediaLibraryService() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
         val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+        CrossfeedEngine.loadFromPrefs(this)
         val wantBitPerfect = prefs.getBoolean("enable_bit_perfect", false)
         desiredBitPerfect = wantBitPerfect
+        CrossfeedEngine.setDirectBypass(wantBitPerfect)
         activeFloatOutput = resolveShouldUseFloatOutput()
 
         sharedAudioAttributes = AudioAttributes.Builder()
@@ -421,6 +444,9 @@ class PlaybackService : MediaLibraryService() {
         applyOffloadSetting(wantOffload)
         applyUsbBitPerfectSetting(wantBitPerfect)
         audioManager.registerAudioDeviceCallback(usbDeviceCallback, crossfadeHandler)
+        if (Build.VERSION.SDK_INT >= 26 && audioPlaybackCallback != null) {
+            audioManager.registerAudioPlaybackCallback(audioPlaybackCallback, crossfadeHandler)
+        }
         refreshAudioRouteAndDeviceEq(showToast = false)
 
         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
@@ -494,7 +520,11 @@ class PlaybackService : MediaLibraryService() {
         instance = null
         crossfadeHandler.removeCallbacksAndMessages(null)
         try { audioManager.unregisterAudioDeviceCallback(usbDeviceCallback) } catch (_: Exception) {}
+        if (Build.VERSION.SDK_INT >= 26 && audioPlaybackCallback != null) {
+            try { audioManager.unregisterAudioPlaybackCallback(audioPlaybackCallback) } catch (_: Exception) {}
+        }
         systemLyricsOverlay?.stop(); systemLyricsOverlay = null
+        StatusBarLyricsHelper.clear(this)
         tryDisableUsbBitPerfect(showToast = false)
         equalizer?.release(); equalizer = null
         bassBoost?.release(); bassBoost = null
@@ -617,22 +647,28 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun selectOutputDevice(deviceId: Int?) {
-        val targetDevice = if (deviceId != null) {
+        val rawDevice = if (deviceId != null) {
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == deviceId }
         } else null
-        _preferredOutputDeviceId.value = targetDevice?.id
-        crossfadeHandler.post {
-            try {
-                player?.setPreferredAudioDevice(targetDevice)
-                player2?.setPreferredAudioDevice(targetDevice)
-            } catch (_: Exception) {}
-        }
-        refreshAudioRouteAndDeviceEq(showToast = true)
+        val targetDevice = if (rawDevice != null) {
+            DeviceEqProfileStore.resolvePreferredAudioDevice(audioManager, rawDevice.id) ?: rawDevice
+        } else null
+        _preferredOutputDeviceId.value = rawDevice?.id
+
+        val isTargetingUsb = targetDevice != null && (
+            targetDevice.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                targetDevice.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            )
+        val autoTargetsUsb = if (targetDevice == null) {
+            DeviceEqProfileStore.resolveCurrentRoute(this, audioManager, null).routeType == AudioRouteType.USB_DAC
+        } else false
+
         if (desiredBitPerfect) {
             val usb = findUsbDac()
-            if (usb != null && (targetDevice == null || targetDevice.id == usb.id)) {
+            if (usb != null && (isTargetingUsb || (targetDevice == null && autoTargetsUsb))) {
                 negotiateBitPerfectForPath(currentTrackPath, showToast = true)
             } else {
+                tryDisableUsbBitPerfect(showToast = false)
                 isCurrentlyBitPerfect = false
                 _bitPerfectState.value = false
                 activeMixerDeviceId = -1
@@ -641,6 +677,30 @@ class PlaybackService : MediaLibraryService() {
                 _bitPerfectStatus.value = BitPerfectStatus()
             }
         }
+
+        crossfadeHandler.post {
+            try {
+                player?.setPreferredAudioDevice(targetDevice)
+                player2?.setPreferredAudioDevice(targetDevice)
+                // Re-prepare active ExoPlayer so DefaultAudioSink rebuilds AudioTrack on the chosen HAL route
+                if (!isCrossfading) {
+                    val active = getActivePlayer()
+                    if (active != null && active.mediaItemCount > 0) {
+                        val pos = active.currentPosition.coerceAtLeast(0L)
+                        val idx = active.currentMediaItemIndex.coerceAtLeast(0)
+                        val wasPlaying = active.playWhenReady || active.isPlaying
+                        active.stop()
+                        active.seekTo(idx, pos)
+                        active.prepare()
+                        active.playWhenReady = wasPlaying
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("Auralis-Route", "selectOutputDevice failed: ${e.message}")
+            }
+            crossfadeHandler.postDelayed({ refreshAudioRouteAndDeviceEq(showToast = false) }, 350L)
+        }
+        refreshAudioRouteAndDeviceEq(showToast = true)
     }
 
     // ─────────────────────────────────────────────────────────
@@ -1425,6 +1485,7 @@ class PlaybackService : MediaLibraryService() {
                 targetVolume = 1.0f
                 player?.volume = 1.0f
                 player2?.volume = 1.0f
+                CrossfeedEngine.setDirectBypass(true)
                 ParametricEqEngine.setBypassed(true)
                 if (equalizer?.enabled == true) equalizer?.enabled = false
                 if (bassBoost?.enabled == true) bassBoost?.enabled = false
@@ -1447,6 +1508,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
                 savedDopTrackPath = ""
+                CrossfeedEngine.setDirectBypass(desiredBitPerfect)
                 ParametricEqEngine.setBypassed(false, this@PlaybackService)
                 if (savedEqEnabled) equalizer?.enabled = true
                 if (savedBassEnabled) bassBoost?.enabled = true
@@ -1497,6 +1559,7 @@ class PlaybackService : MediaLibraryService() {
                 val originalSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloat)
                     .setEnableAudioTrackPlaybackParams(false)
+                    .setAudioProcessors(arrayOf(CrossfeedAudioProcessor()))
                     .setExperimentalAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
                         override fun onOffloadedPlayback(isOffloadedPlayback: Boolean) {
                             if (isSecondPlayer) {
@@ -1655,7 +1718,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun loadFallbackLyricsForBt(path: String) {
         val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("bluetooth_lyrics_enabled", false)) return
+        if (!prefs.getBoolean("bluetooth_lyrics_enabled", false) && !prefs.getBoolean(StatusBarLyricsHelper.KEY_ENABLED, false)) return
         if (PlayerStateHolder.lrcLoadedForPath.value == path) return
         serviceScope.launch {
             val local = try { LrcParser.parse(path) } catch (_: Exception) { emptyList() }
@@ -2271,6 +2334,7 @@ class PlaybackService : MediaLibraryService() {
 
     fun applyUsbBitPerfectSetting(enable: Boolean, sampleRate: Int = 0, bitDepth: Int = 0) {
         desiredBitPerfect = enable
+        CrossfeedEngine.setDirectBypass(enable || dopOverrideActive)
         if (enable) {
             // 与 Offload 互斥：开启 Bit-perfect 时自动关闭硬件卸载
             if (isCurrentlyOffload) {
@@ -2303,6 +2367,26 @@ class PlaybackService : MediaLibraryService() {
         val wantFloat = resolveShouldUseFloatOutput()
         if (wantFloat != activeFloatOutput && !isCrossfading) {
             crossfadeHandler.post { rebuildPlayersForPrecision(wantFloat) }
+        }
+    }
+
+    fun applyCrossfeedConfig(enabled: Boolean, preset: CrossfeedPreset, angleDeg: Float) {
+        val wasEnabled = CrossfeedEngine.enabled
+        CrossfeedEngine.saveSettings(this, enabled, preset, angleDeg)
+        CrossfeedEngine.setDirectBypass(desiredBitPerfect || dopOverrideActive)
+        // Re-prepare AudioSink only when toggling active<->inactive so offload/direct path stays untouched when off.
+        if (wasEnabled != enabled && !desiredBitPerfect && !dopOverrideActive && !isCrossfading) {
+            crossfadeHandler.post {
+                val active = getActivePlayer() ?: return@post
+                if (active.mediaItemCount > 0) {
+                    val pos = active.currentPosition
+                    val wasPlaying = active.isPlaying
+                    active.stop()
+                    active.seekTo(pos)
+                    active.prepare()
+                    active.playWhenReady = wasPlaying
+                }
+            }
         }
     }
 

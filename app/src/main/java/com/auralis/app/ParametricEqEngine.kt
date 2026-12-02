@@ -1,20 +1,28 @@
 package com.auralis.app
 
 import android.content.Context
-import android.media.audiofx.DynamicsProcessing
 import android.util.Log
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 10-band Parametric / Graphic Equalizer backed by Android's DynamicsProcessing (API 29+),
- * supporting Preamp headroom, live per-band gain updates, and AutoEQ preset import.
+ * 10-band Parametric / Graphic Equalizer backed by a double-precision RBJ Biquad DSP
+ * AudioProcessor inside ExoPlayer's DefaultAudioSink (zero HAL AudioEffect buffer underruns
+ * on high-rate USB DACs, sample-accurate Shelf/Peaking filter matching UI curve, and bit-transparent bypass).
  */
 object ParametricEqEngine {
     private const val TAG = "ParametricEq"
@@ -22,10 +30,10 @@ object ParametricEqEngine {
     const val KEY_PEQ_BANDS = "peq_bands_10"
     const val KEY_PEQ_PREAMP = "peq_preamp_db"
     const val KEY_EQ_ENABLED = "eq_enabled"
+    const val KEY_SHELF_ENDS = "peq_shelf_ends"
 
     val BAND_FREQS_HZ = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
     val BAND_LABELS = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
-    private val BAND_CUTOFFS_HZ = floatArrayOf(44f, 88f, 177f, 355f, 707f, 1414f, 2828f, 5657f, 11314f, 22050f)
 
     data class AutoEqPreset(
         val name: String,
@@ -33,17 +41,62 @@ object ParametricEqEngine {
         val preampDb: Float
     )
 
-    private var dp: DynamicsProcessing? = null
+    internal data class BiquadCoeffs(
+        val b0: Double,
+        val b1: Double,
+        val b2: Double,
+        val a1: Double,
+        val a2: Double
+    )
+
     private var attachedSessionId: Int = 0
+    @Volatile var enabledState: Boolean = false
+        private set
+    @Volatile var preampDbState: Float = 0f
+        private set
+    @Volatile var bandGainsState: FloatArray = FloatArray(BAND_FREQS_HZ.size)
+        private set
+    @Volatile var shelfEndsState: Boolean = true
+        private set
     @Volatile var replayGainOffsetDb: Float = 0f
         private set
+    @Volatile var bypassedForDirect: Boolean = false
+        private set
+    @Volatile var version: Int = 0
+        private set
+    @Volatile internal var sinkPipelineActiveCount: Int = 0
 
-    fun setReplayGainOffsetDb(context: Context, gainDb: Float) {
-        replayGainOffsetDb = gainDb.coerceIn(-15f, 6f)
-        applyFromPrefs(context)
+    var onPipelineActivationChanged: (() -> Unit)? = null
+
+    fun isDspProcessingActive(): Boolean =
+        !bypassedForDirect && (enabledState || abs(replayGainOffsetDb) > 0.05f)
+
+    fun loadFromPrefs(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        enabledState = prefs.getBoolean(KEY_EQ_ENABLED, false)
+        preampDbState = prefs.getFloat(KEY_PEQ_PREAMP, 0f).coerceIn(-12f, 6f)
+        shelfEndsState = prefs.getBoolean(KEY_SHELF_ENDS, true)
+        bandGainsState = readBandGains(context).toFloatArray()
+        version++
     }
 
-    fun isAttached(): Boolean = dp != null
+    fun setShelfEndsEnabled(context: Context, enabled: Boolean) {
+        shelfEndsState = enabled
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_SHELF_ENDS, enabled)
+            .apply()
+        version++
+    }
+
+    fun setReplayGainOffsetDb(context: Context, gainDb: Float) {
+        val clamped = gainDb.coerceIn(-15f, 6f)
+        if (abs(clamped - replayGainOffsetDb) < 0.001f) return
+        replayGainOffsetDb = clamped
+        version++
+        maybeNotifyPipelineChange()
+    }
+
+    fun isAttached(): Boolean = attachedSessionId > 0 && !bypassedForDirect
 
     fun readBandGains(context: Context): MutableList<Float> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -68,86 +121,67 @@ object ParametricEqEngine {
 
     fun saveSettings(context: Context, enabled: Boolean, gainsDb: List<Float>, preampDb: Float) {
         val normalized = BAND_FREQS_HZ.indices.map { i -> (gainsDb.getOrNull(i) ?: 0f).coerceIn(-15f, 15f) }
+        val clampedPreamp = preampDb.coerceIn(-12f, 6f)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_EQ_ENABLED, enabled)
             .putString(KEY_PEQ_BANDS, normalized.joinToString(",") { String.format(java.util.Locale.US, "%.2f", it) })
-            .putFloat(KEY_PEQ_PREAMP, preampDb.coerceIn(-12f, 6f))
+            .putFloat(KEY_PEQ_PREAMP, clampedPreamp)
             .apply()
-        applyLiveIfAttached(enabled, normalized, preampDb)
+        applyLiveIfAttached(enabled, normalized, clampedPreamp)
     }
 
     fun attach(context: Context, sessionId: Int, bypassForDspDirect: Boolean): Boolean {
+        bypassedForDirect = bypassForDspDirect
         if (bypassForDspDirect || sessionId <= 0) {
-            release()
+            attachedSessionId = 0
+            version++
             return false
         }
-        return try {
-            release()
-            val config = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2,
-                true,
-                BAND_FREQS_HZ.size,
-                false,
-                0,
-                false,
-                0,
-                false
-            ).build()
-            val instance = DynamicsProcessing(0, sessionId, config)
-            dp = instance
-            attachedSessionId = sessionId
-            applyFromPrefs(context)
-            true
-        } catch (e: Throwable) {
-            Log.w(TAG, "DynamicsProcessing attach unavailable, falling back: ${e.message}")
-            release()
-            false
-        }
+        attachedSessionId = sessionId
+        loadFromPrefs(context)
+        maybeNotifyPipelineChange()
+        return true
     }
 
     fun applyFromPrefs(context: Context) {
-        val enabled = isEnabled(context)
-        val gains = readBandGains(context)
-        val preamp = readPreampDb(context)
-        applyLiveIfAttached(enabled, gains, preamp)
+        loadFromPrefs(context)
+        maybeNotifyPipelineChange()
     }
 
     fun applyLiveIfAttached(enabled: Boolean, gainsDb: List<Float>, preampDb: Float) {
-        val instance = dp ?: return
-        try {
-            val needActive = enabled || kotlin.math.abs(replayGainOffsetDb) > 0.05f
-            instance.enabled = needActive
-            if (!needActive) return
-            val totalGainDb = (preampDb + replayGainOffsetDb).coerceIn(-15f, 6f)
-            instance.setInputGainAllChannelsTo(totalGainDb)
-            val eq = DynamicsProcessing.Eq(enabled, enabled, BAND_FREQS_HZ.size)
-            for (i in BAND_FREQS_HZ.indices) {
-                val gain = if (enabled) (gainsDb.getOrNull(i) ?: 0f).coerceIn(-15f, 15f) else 0f
-                val band = DynamicsProcessing.EqBand(enabled, BAND_CUTOFFS_HZ[i], gain)
-                eq.setBand(i, band)
-            }
-            instance.setPreEqAllChannelsTo(eq)
-        } catch (e: Throwable) {
-            Log.w(TAG, "applyLiveIfAttached failed: ${e.message}")
-        }
+        enabledState = enabled
+        preampDbState = preampDb.coerceIn(-12f, 6f)
+        val arr = FloatArray(BAND_FREQS_HZ.size) { i -> (gainsDb.getOrNull(i) ?: 0f).coerceIn(-15f, 15f) }
+        bandGainsState = arr
+        version++
+        maybeNotifyPipelineChange()
     }
 
     fun setBypassed(bypassed: Boolean, context: Context? = null) {
-        val instance = dp ?: return
-        try {
-            if (bypassed) {
-                instance.enabled = false
-            } else if (context != null) {
-                applyFromPrefs(context)
-            }
-        } catch (_: Throwable) {}
+        bypassedForDirect = bypassed
+        if (!bypassed && context != null) {
+            loadFromPrefs(context)
+        } else {
+            version++
+        }
+        maybeNotifyPipelineChange()
     }
 
     fun release() {
-        try { dp?.release() } catch (_: Throwable) {}
-        dp = null
         attachedSessionId = 0
+        version++
+    }
+
+    private fun maybeNotifyPipelineChange() {
+        val wantActive = isDspProcessingActive()
+        val configuredActive = sinkPipelineActiveCount > 0
+        if (wantActive != configuredActive) {
+            try {
+                onPipelineActivationChanged?.invoke()
+            } catch (e: Throwable) {
+                Log.w(TAG, "Pipeline reconfigure callback skipped: ${e.message}")
+            }
+        }
     }
 
     /**
@@ -285,5 +319,29 @@ object ParametricEqEngine {
         val denIm = -a1 * sinW - a2 * sin2W
         val magSq = (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm).coerceAtLeast(1e-18)
         return 10.0 * log10(magSq.coerceAtLeast(1e-18))
+    }
+
+    /**
+     * Evaluates the summed biquad response of the 10 PEQ bands at [evalFreqHz].
+     * When [shelfEnds] is true, bands 0 (31 Hz) and 9 (16 kHz) act as Low/High Shelf filters.
+     */
+    fun evaluateCombinedResponseDb(
+        gainsDb: List<Float>,
+        evalFreqHz: Float,
+        shelfEnds: Boolean = true
+    ): Float {
+        var total = 0.0
+        for (i in BAND_FREQS_HZ.indices) {
+            val g = gainsDb.getOrElse(i) { 0f }.toDouble()
+            if (abs(g) < 0.01) continue
+            val type = when {
+                shelfEnds && i == 0 -> "LS"
+                shelfEnds && i == BAND_FREQS_HZ.lastIndex -> "HS"
+                else -> "PK"
+            }
+            val q = if (type == "PK") 1.41 else 0.707
+            total += biquadMagnitudeDb(type, BAND_FREQS_HZ[i].toDouble(), g, q, evalFreqHz.toDouble())
+        }
+        return total.toFloat().coerceIn(-18f, 18f)
     }
 }

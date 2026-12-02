@@ -68,4 +68,50 @@ class SmartPlaylistEngineTest {
         assertEquals(listOf("NeverHeardOld", "NeverHeardNew"), forgotten.map { it.title })
         assertTrue(forgotten.all { it.playCount == 0 })
     }
+
+    @Test
+    fun expandedMixesFilterFavoritesMastersUnplayedLosslessAndDurations() {
+        val lib = listOf(
+            Song(
+                data = "/music/short_fav.mp3", id = 1L, title = "ShortFav", artist = "A", album = "X",
+                duration = 90_000L, size = 1000L, dateModified = 100L, albumId = 1L,
+                isFavorite = true, playCount = 5, lastPlayed = 2000L, bitDepth = 16, samplingRate = 44100
+            ),
+            Song(
+                data = "/music/master.flac", id = 2L, title = "Master", artist = "B", album = "Y",
+                duration = 420_000L, size = 50000L, dateModified = 200L, albumId = 2L,
+                isFavorite = false, playCount = 0, lastPlayed = 0L, bitDepth = 24, samplingRate = 192000
+            ),
+            Song(
+                data = "/music/cd.flac", id = 3L, title = "CdFlac", artist = "C", album = "Z",
+                duration = 240_000L, size = 20000L, dateModified = 300L, albumId = 3L,
+                isFavorite = false, playCount = 2, lastPlayed = 1500L, bitDepth = 16, samplingRate = 44100
+            )
+        )
+
+        assertEquals(listOf("ShortFav"), SmartPlaylistEngine.resolve(SmartPlaylistRule.FAVORITES_MIX, lib).map { it.title })
+        assertEquals(listOf("ShortFav", "CdFlac"), SmartPlaylistEngine.resolve(SmartPlaylistRule.RECENT_ROTATION, lib).map { it.title })
+        assertEquals(listOf("Master"), SmartPlaylistEngine.resolve(SmartPlaylistRule.STUDIO_MASTERS, lib).map { it.title })
+        assertEquals(listOf("Master"), SmartPlaylistEngine.resolve(SmartPlaylistRule.UNPLAYED_LOSSLESS, lib).map { it.title })
+        assertEquals(listOf("Master"), SmartPlaylistEngine.resolve(SmartPlaylistRule.LONG_SESSIONS, lib).map { it.title })
+        assertEquals(listOf("ShortFav"), SmartPlaylistEngine.resolve(SmartPlaylistRule.QUICK_HITS, lib).map { it.title })
+    }
+
+    @Test
+    fun exclusionFiltersDislikedTracksAndSeedsRotateDiscoveryMix() {
+        val lib = (1..20).map { i -> song("Track$i", dateModified = i.toLong()) }
+        val filtered = SmartPlaylistEngine.resolve(
+            SmartPlaylistRule.RECENTLY_ADDED,
+            lib,
+            excludedPaths = setOf("/music/Track20.mp3", "/music/Track19.mp3")
+        )
+        assertFalse(filtered.any { it.title == "Track20" || it.title == "Track19" })
+        assertEquals("Track18", filtered.first().title)
+
+        val mixA = SmartPlaylistEngine.resolve(SmartPlaylistRule.DISCOVERY_MIX, lib, limit = 10, seed = 101L)
+        val mixB = SmartPlaylistEngine.resolve(SmartPlaylistRule.DISCOVERY_MIX, lib, limit = 10, seed = 202L)
+        assertEquals(10, mixA.size)
+        assertEquals(10, mixB.size)
+        assertFalse(mixA.map { it.title } == mixB.map { it.title })
+    }
 }

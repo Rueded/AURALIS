@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +40,10 @@ fun TagEditorDialog(
 ) {
     val scope = rememberCoroutineScope()
     val realPath = remember(audioPath) { CueSheetParser.sourcePath(audioPath) }
+    val mustUseLibraryOnly = remember(audioPath, realPath) {
+        DsdParser.isDsdPath(realPath) || realPath != audioPath || !runCatching { File(realPath).canWrite() }.getOrDefault(false)
+    }
+    var libraryOnly by remember(audioPath) { mutableStateOf(mustUseLibraryOnly) }
     var title by remember(audioPath) { mutableStateOf(initialTitle) }
     var artist by remember(audioPath) { mutableStateOf(initialArtist) }
     var album by remember(audioPath) { mutableStateOf(initialAlbum) }
@@ -138,6 +143,37 @@ fun TagEditorDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                Spacer(Modifier.height(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                stringResource(R.string.tag_library_only_label),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                stringResource(R.string.tag_library_only_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = libraryOnly,
+                            enabled = !mustUseLibraryOnly,
+                            onCheckedChange = { libraryOnly = it }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -148,20 +184,23 @@ fun TagEditorDialog(
                     scope.launch {
                         val err = withContext(Dispatchers.IO) {
                             try {
-                                java.util.logging.Logger.getLogger("org.jaudiotagger").level = java.util.logging.Level.OFF
-                                val file = File(realPath)
-                                val af = AudioFileIO.read(file)
-                                val tag = af.tagOrCreateAndSetDefault
-                                tag.setField(FieldKey.TITLE, title.trim())
-                                tag.setField(FieldKey.ARTIST, artist.trim())
-                                tag.setField(FieldKey.ALBUM, album.trim())
-                                if (genre.isNotBlank()) tag.setField(FieldKey.GENRE, genre.trim())
-                                if (year.isNotBlank()) tag.setField(FieldKey.YEAR, year.trim())
                                 val tNum = trackStr.toIntOrNull() ?: 0
                                 val dNum = discStr.toIntOrNull() ?: 1
-                                if (tNum > 0) tag.setField(FieldKey.TRACK, tNum.toString())
-                                if (discStr.isNotBlank() && dNum > 0) tag.setField(FieldKey.DISC_NO, dNum.toString())
-                                af.commit()
+                                if (!libraryOnly) {
+                                    java.util.logging.Logger.getLogger("org.jaudiotagger").level = java.util.logging.Level.OFF
+                                    val file = File(realPath)
+                                    val af = AudioFileIO.read(file)
+                                    val tag = af.tagOrCreateAndSetDefault
+                                    tag.setField(FieldKey.TITLE, title.trim())
+                                    tag.setField(FieldKey.ARTIST, artist.trim())
+                                    tag.setField(FieldKey.ALBUM, album.trim())
+                                    if (genre.isNotBlank()) tag.setField(FieldKey.GENRE, genre.trim())
+                                    if (year.isNotBlank()) tag.setField(FieldKey.YEAR, year.trim())
+                                    if (tNum > 0) tag.setField(FieldKey.TRACK, tNum.toString())
+                                    if (discStr.isNotBlank() && dNum > 0) tag.setField(FieldKey.DISC_NO, dNum.toString())
+                                    af.commit()
+                                    MediaScannerConnection.scanFile(context, arrayOf(realPath), null, null)
+                                }
 
                                 val dao = AppDatabase.getDatabase(context).songDao()
                                 dao.updateSongTags(
@@ -172,7 +211,6 @@ fun TagEditorDialog(
                                     trackNumber = tNum,
                                     discNumber = dNum.coerceAtLeast(1)
                                 )
-                                MediaScannerConnection.scanFile(context, arrayOf(realPath), null, null)
                                 AudioCache.removeFromMemory(audioPath)
                                 CoverArtCache.invalidate(context, audioPath)
                                 null

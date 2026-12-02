@@ -8,6 +8,8 @@
 -keep class com.auralis.app.CrashReportActivity { *; }
 -keep class com.auralis.app.PlaybackService { *; }
 -keep class com.auralis.app.SyncService { *; }
+-keep class com.auralis.app.AuralisAodDreamService { *; }
+-keep class com.auralis.app.CrossfeedAudioProcessor { *; }
 -keep class com.auralis.app.AuralisWidgetReceiver { *; }
 
 # Gson models & Room entities / JSON backup DTOs
@@ -21,12 +23,16 @@
 -keep class com.auralis.app.EqPreset { *; }
 -keep class com.auralis.app.PushItem { *; }
 -keep class com.auralis.app.PushRequest { *; }
+-keep class com.auralis.app.BoundDevice { *; }
+-keep class com.auralis.app.DiscoveredDevice { *; }
+-keep class com.auralis.app.RemoteSong { *; }
 -keep class com.auralis.app.SyncItem { *; }
 -keep class com.auralis.app.SyncManifest { *; }
 -keep class com.auralis.app.RoomManager$RoomState { *; }
 -keep class com.auralis.app.DriveSyncManager$** { *; }
 -keep class com.auralis.app.UpdateManager$** { *; }
 -keep class com.auralis.app.AudioRouteInfo { *; }
+-keep class com.auralis.app.DeviceEqProfileStore { *; }
 -keep class com.auralis.app.BoundDeviceEqProfile { *; }
 -keep class com.auralis.app.LrcLine { *; }
 -keep class com.auralis.app.LrcWord { *; }

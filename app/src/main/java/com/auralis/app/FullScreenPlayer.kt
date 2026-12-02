@@ -37,6 +37,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -218,6 +219,7 @@ fun FullScreenPlayer(
         var isDraggingSlider by remember { mutableStateOf(false) }
         var sliderProgress by remember { mutableFloatStateOf(0f) }
         var dragStartProgress by remember { mutableFloatStateOf(0f) }
+        var seekHoldUntilMs by remember { mutableLongStateOf(0L) }
         val scrubState = remember { CoverScrubState() }
 
         var spec by remember { mutableStateOf<AudioSpec?>(null) }
@@ -286,6 +288,7 @@ fun FullScreenPlayer(
 
         var coverRefreshNonce by remember { mutableIntStateOf(0) }
         var coverForceNetwork by remember { mutableStateOf(false) }
+        var showAodOverlay by remember { mutableStateOf(false) }
         var showShareToNearbySheet by remember { mutableStateOf(false) }
         var showListenTogetherPicker by remember { mutableStateOf(false) }
         var showShareCardSheet by remember { mutableStateOf(false) }
@@ -525,7 +528,8 @@ fun FullScreenPlayer(
 
         LaunchedEffect(mediaController) {
             while (true) {
-                if (!isDraggingSlider) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!isDraggingSlider && !scrubState.isDragging && now >= seekHoldUntilMs) {
                     val pos = mediaController?.currentPosition ?: 0L
                     positionState.longValue = pos
                     duration = mediaController?.duration?.coerceAtLeast(1L) ?: 1L
@@ -917,15 +921,90 @@ fun FullScreenPlayer(
                         }
                     }
 
-                    // 整张封面卡片一起跟手飞出；松手瞬间锁定进出双方路径并与 ExoPlayer 切歌并行推进
-                    val swipeGestureModifier = Modifier
-                        .graphicsLayer {
-                            translationX = swipeOffsetX.value
-                            val s = 1f - kotlin.math.abs(dragFraction) * 0.05f
-                            scaleX = s
-                            scaleY = s
+                    val vinylScrubEnabled = rememberPrefBoolean(prefs, "vinyl_touch_scrub", false) &&
+                        LocalCoverStyle.current == CoverStyle.VINYL && duration > 0L
+
+                    // 整张封面卡片一起跟手飞出；开启黑胶旋转搓盘时可直接顺/逆时针旋转盘面调进度
+                    val swipeGestureModifier = if (vinylScrubEnabled) {
+                        Modifier.pointerInput(audioPath, duration) {
+                            var lastAngle = 0f
+                            var basePosMs = 0L
+                            var deltaMs = 0f
+                            var validAngle = false
+                            detectDragGestures(
+                                onDragStart = { start ->
+                                    val cx = size.width / 2f
+                                    val cy = size.height / 2f
+                                    val dx = start.x - cx
+                                    val dy = start.y - cy
+                                    validAngle = kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > 20.0
+                                    lastAngle = kotlin.math.atan2(dy.toDouble(), dx.toDouble()).toFloat()
+                                    basePosMs = positionState.longValue.coerceIn(0L, duration)
+                                    deltaMs = 0f
+                                    val startProgress = (basePosMs.toFloat() / duration.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    dragStartProgress = startProgress
+                                    sliderProgress = startProgress
+                                    isDraggingSlider = true
+                                    scrubState.isDragging = true
+                                    scrubState.dragDeltaProgress = 0f
+                                },
+                                onDragEnd = {
+                                    val target = (basePosMs + deltaMs.toLong()).coerceIn(0L, duration)
+                                    seekHoldUntilMs = android.os.SystemClock.elapsedRealtime() + 500L
+                                    isDraggingSlider = false
+                                    scrubState.isDragging = false
+                                    scrubState.dragDeltaProgress = 0f
+                                    sliderProgress = (target.toFloat() / duration.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    positionState.longValue = target
+                                    mediaController?.seekTo(target)
+                                    haptics.tap()
+                                },
+                                onDragCancel = {
+                                    isDraggingSlider = false
+                                    scrubState.isDragging = false
+                                    scrubState.dragDeltaProgress = 0f
+                                    positionState.longValue = (mediaController?.currentPosition ?: basePosMs).coerceIn(0L, duration)
+                                }
+                            ) { change, _ ->
+                                change.consume()
+                                val cx = size.width / 2f
+                                val cy = size.height / 2f
+                                val dx = change.position.x - cx
+                                val dy = change.position.y - cy
+                                val radius = kotlin.math.hypot(dx.toDouble(), dy.toDouble())
+                                if (radius < 20.0) {
+                                    validAngle = false
+                                    return@detectDragGestures
+                                }
+                                val angle = kotlin.math.atan2(dy.toDouble(), dx.toDouble()).toFloat()
+                                if (!validAngle) {
+                                    lastAngle = angle
+                                    validAngle = true
+                                    return@detectDragGestures
+                                }
+                                var dTheta = angle - lastAngle
+                                val piF = kotlin.math.PI.toFloat()
+                                if (dTheta > piF) dTheta -= 2f * piF
+                                else if (dTheta < -piF) dTheta += 2f * piF
+                                lastAngle = angle
+                                // One full 360-degree turntable revolution = 24 seconds seek
+                                deltaMs += (dTheta / (2f * piF)) * 24_000f
+                                val clampedTarget = (basePosMs + deltaMs.toLong()).coerceIn(0L, duration)
+                                val frac = (clampedTarget.toFloat() / duration.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                sliderProgress = frac
+                                scrubState.dragDeltaProgress = frac - dragStartProgress
+                                positionState.longValue = clampedTarget
+                            }
                         }
-                        .pointerInput(audioPath, prevPath, nextPath, hasNext, hasPrev, containerWidthPx) {
+                    } else {
+                        Modifier
+                            .graphicsLayer {
+                                translationX = swipeOffsetX.value
+                                val s = 1f - kotlin.math.abs(dragFraction) * 0.05f
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .pointerInput(audioPath, prevPath, nextPath, hasNext, hasPrev, containerWidthPx) {
                             val tracker = VelocityTracker()
                             detectHorizontalDragGestures(
                                 onDragStart = {
@@ -1008,6 +1087,7 @@ fun FullScreenPlayer(
                                 }
                             )
                         }
+                    }
 
                     Box(modifier = swipeGestureModifier) {
                         if (isSwipeAnimating && frozenOutgoingPath != null) {
@@ -1444,6 +1524,7 @@ fun FullScreenPlayer(
                 scrubState.dragDeltaProgress = v - dragStartProgress
             }
             val endDrag = {
+                seekHoldUntilMs = android.os.SystemClock.elapsedRealtime() + 500L
                 isDraggingSlider = false
                 scrubState.isDragging = false
                 val targetPos = (sliderProgress * duration).toLong()
@@ -1622,30 +1703,42 @@ fun FullScreenPlayer(
         @Composable
         fun TopBarToolsItems() {
             val iconTint = controlColors().content
+            val btnMod = Modifier.size(40.dp)
             if (lrcLines.isEmpty()) {
-                TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }) {
-                    Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = iconTint)
+                TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }, modifier = btnMod) {
+                    Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = iconTint, modifier = Modifier.size(20.dp))
                 }
-                LyricImportButton()
+                TipIconButton(description = stringResource(R.string.action_import_lrc), onClick = { lrcPickerInPlayer.launch("*/*") }, modifier = btnMod) {
+                    Icon(Icons.Filled.FileOpen, contentDescription = stringResource(R.string.action_import_lrc), tint = iconTint, modifier = Modifier.size(20.dp))
+                }
             } else {
-                LyricSettingsButton()
+                TipIconButton(description = stringResource(R.string.lyric_settings_title), onClick = { showLyricSettings = true }, modifier = btnMod) {
+                    Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.lyric_settings_title), tint = if (showLyricSettings) MaterialTheme.colorScheme.primary else iconTint, modifier = Modifier.size(20.dp))
+                }
             }
-            Spacer(Modifier.width(8.dp))
 
-            KeepScreenOnToggle(isKeepScreenOn) { isKeepScreenOn = !isKeepScreenOn }
+            TipIconButton(description = stringResource(R.string.keep_screen_on), onClick = { isKeepScreenOn = !isKeepScreenOn }, modifier = btnMod) {
+                Icon(Icons.Filled.LightMode, contentDescription = stringResource(R.string.keep_screen_on), tint = if (isKeepScreenOn) iconTint else iconTint.copy(alpha = 0.42f), modifier = Modifier.size(20.dp))
+            }
 
-            TipIconButton(description = stringResource(R.string.action_select_cover), onClick = { showCoverSelectorDialog = true }) {
-                Icon(Icons.Filled.Image, stringResource(R.string.action_select_cover), tint = iconTint)
+            TipIconButton(description = stringResource(R.string.action_aod_mode), onClick = { showAodOverlay = true }, modifier = btnMod) {
+                Icon(Icons.Filled.NightsStay, contentDescription = stringResource(R.string.action_aod_mode), tint = iconTint, modifier = Modifier.size(20.dp))
+            }
+
+            TipIconButton(description = stringResource(R.string.action_select_cover), onClick = { showCoverSelectorDialog = true }, modifier = btnMod) {
+                Icon(Icons.Filled.Image, contentDescription = stringResource(R.string.action_select_cover), tint = iconTint, modifier = Modifier.size(20.dp))
             }
             TipIconButton(description = stringResource(R.string.action_share_song), onClick = {
                 shareCardInitialLyricIndex = null
                 showShareCardSheet = true
-            }) {
-                Icon(Icons.Filled.Share, stringResource(R.string.action_share_song), tint = iconTint)
+            }, modifier = btnMod) {
+                Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share_song), tint = iconTint, modifier = Modifier.size(20.dp))
             }
             TipIconButton(description = stringResource(R.string.song_details_title), onClick = {
                 showInfoDialog = true
-            }) { Icon(Icons.Filled.MoreVert, "Info", tint = iconTint) }
+            }, modifier = btnMod) {
+                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.song_details_title), tint = iconTint, modifier = Modifier.size(20.dp))
+            }
         }
 
         // 歌词时间偏移：每次 ±0.5s，按歌曲单独保存；点中间的数字清零
@@ -1812,8 +1905,8 @@ fun FullScreenPlayer(
             label = "overlayBlur"
         )
         val overlayBackdropScale by animateFloatAsState(
-            targetValue = if (anyInlineOverlayOpen) 0.975f else 1f,
-            animationSpec = com.auralis.app.ui.theme.AuralisMotion.gentle,
+            targetValue = if (hasInlineCard) 0.985f else 1f,
+            animationSpec = tween(220, easing = FastOutSlowInEasing),
             label = "overlayScale"
         )
         val dismissOffsetY = remember { Animatable(0f) }
@@ -2073,7 +2166,10 @@ fun FullScreenPlayer(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f, fill = false).padding(end = 4.dp)
+                        ) {
                             IconButton(onClick = {
                                 if (isFullscreenLyrics) isFullscreenLyrics = false else onBackClick()
                             }) {
@@ -2086,12 +2182,14 @@ fun FullScreenPlayer(
                             }
                             CollapsibleOutputDevicePill(
                                 onOpenDeviceSheet = { showOutputDeviceSheet = true },
-                                modifier = Modifier.padding(start = 6.dp)
+                                modifier = Modifier.padding(start = 6.dp),
+                                forceCompact = toolsExpanded
                             )
                         }
                         CollapsibleToolsHost(
                             expanded = toolsExpanded,
                             onToggle = { toolsExpanded = !toolsExpanded },
+                            onDismiss = { toolsExpanded = false },
                             onInteraction = { toolsInteractionTick++ },
                             onHoldingChange = { toolsHolding = it }
                         ) {
@@ -2474,7 +2572,10 @@ fun FullScreenPlayer(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f, fill = false).padding(end = 4.dp)
+                        ) {
                             IconButton(onClick = {
                                 if (isFullscreenLyrics) isFullscreenLyrics = false else onBackClick()
                             }) {
@@ -2487,12 +2588,14 @@ fun FullScreenPlayer(
                             }
                             CollapsibleOutputDevicePill(
                                 onOpenDeviceSheet = { showOutputDeviceSheet = true },
-                                modifier = Modifier.padding(start = 6.dp)
+                                modifier = Modifier.padding(start = 6.dp),
+                                forceCompact = toolsExpanded
                             )
                         }
                         CollapsibleToolsHost(
                             expanded = toolsExpanded,
                             onToggle = { toolsExpanded = !toolsExpanded },
+                            onDismiss = { toolsExpanded = false },
                             onInteraction = { toolsInteractionTick++ },
                             onHoldingChange = { toolsHolding = it }
                         ) {
@@ -3074,13 +3177,12 @@ fun FullScreenPlayer(
         if (showInfoDialog) AlertDialog(
             onDismissRequest = { showInfoDialog = false },
             modifier = Modifier
-                .systemBarsPadding()
-                .padding(vertical = 16.dp)
-                .fillMaxWidth(0.88f)
-                .widthIn(max = 480.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .fillMaxWidth()
+                .widthIn(max = 480.dp)
+                .heightIn(max = 600.dp),
             properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
+                usePlatformDefaultWidth = false
             ),
             shape = RoundedCornerShape(24.dp),
             containerColor = rememberGlassSurfaceStyle(strong = true).fill,
@@ -3106,7 +3208,7 @@ fun FullScreenPlayer(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             // 0. Audio Signal Path Topology Card
-                            val peqActive = ParametricEqEngine.isAttached() && prefs.getBoolean("peq_enabled", false)
+                            val peqActive = ParametricEqEngine.isAttached() && ParametricEqEngine.isEnabled(context)
                             val rgActive = prefs.getBoolean("enable_replay_gain", false)
                             val dspLabel = when {
                                 bpStatus.active && dsdInfo.isDop -> "DSD DoP ${dsdInfo.dsdLabel} (Direct)"
@@ -3581,7 +3683,7 @@ fun FullScreenPlayer(
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (audioPath.isNotBlank() && !DsdParser.isDsdPath(CueSheetParser.sourcePath(audioPath))) {
+                    if (audioPath.isNotBlank()) {
                         OutlinedButton(onClick = { showTagEditor = true }) {
                             Text(stringResource(R.string.action_edit_tags), maxLines = 1, softWrap = false)
                         }
@@ -3619,6 +3721,25 @@ fun FullScreenPlayer(
                 result = spectrogramResult!!,
                 title = title,
                 onDismiss = { showSpectrogramViewer = false }
+            )
+        }
+        AnimatedVisibility(
+            visible = showAodOverlay,
+            enter = fadeIn(tween(320)),
+            exit = fadeOut(tween(240))
+        ) {
+            androidx.activity.compose.BackHandler(enabled = showAodOverlay) {
+                showAodOverlay = false
+            }
+            AuralisAodOverlay(
+                title = title,
+                artist = artist,
+                isPlaying = isPlaying,
+                currentPosMs = positionState.longValue,
+                onPlayPause = { mediaController?.let { if (it.isPlaying) it.pause() else it.play() } },
+                onPrevious = { mediaController?.seekToPreviousMediaItem() },
+                onNext = { mediaController?.seekToNextMediaItem() },
+                onExit = { showAodOverlay = false }
             )
         }
         if (showEqDialog) EqDialog(onDismiss = { showEqDialog = false })

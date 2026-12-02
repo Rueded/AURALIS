@@ -17,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,16 +40,21 @@ import androidx.compose.runtime.*
 import com.auralis.app.ui.theme.AuralisTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +66,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.launch
+import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -254,6 +264,12 @@ fun EqDialog(onDismiss: () -> Unit) {
     val bandLevels = remember { mutableStateListOf<Float>().apply { addAll(ParametricEqEngine.readBandGains(context)) } }
     var preampDb by remember { mutableFloatStateOf(ParametricEqEngine.readPreampDb(context)) }
     var eqEnabled by remember { mutableStateOf(ParametricEqEngine.isEnabled(context)) }
+    var shelfEndsEnabled by remember {
+        mutableStateOf(context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE).getBoolean("peq_shelf_ends", true))
+    }
+    var crossfeedEnabled by remember { mutableStateOf(CrossfeedEngine.enabled) }
+    var crossfeedPreset by remember { mutableStateOf(CrossfeedEngine.preset) }
+    var crossfeedAngleDeg by remember { mutableFloatStateOf(CrossfeedEngine.speakerAngleDeg) }
 
     val curatedPresets = remember {
         listOf(
@@ -309,6 +325,7 @@ fun EqDialog(onDismiss: () -> Unit) {
 
     var showSaveNameDialog by remember { mutableStateOf(false) }
     var saveNameText by remember { mutableStateOf("") }
+    var activeEqTab by remember { mutableIntStateOf(0) }
     val presetRowState = rememberLazyListState()
 
     AlertDialog(
@@ -317,25 +334,320 @@ fun EqDialog(onDismiss: () -> Unit) {
         containerColor = glassFill,
         tonalElevation = 0.dp,
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    stringResource(R.string.audiophile_equalizer_title),
+                    stringResource(R.string.dsp_console_title),
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 1
                 )
-                Switch(
-                    checked = eqEnabled,
-                    onCheckedChange = { syncEngine(it) }
-                )
-                IconButton(onClick = { showSaveNameDialog = true }) {
-                    Icon(Icons.Default.Save, stringResource(R.string.action_save_preset), tint = MaterialTheme.colorScheme.primary)
+                // Segmented capsule switcher instead of boxy FilterChips
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(
+                            0 to stringResource(R.string.eq_tab_peq),
+                            1 to stringResource(R.string.eq_tab_crossfeed)
+                        ).forEach { (idx, label) ->
+                            val selected = activeEqTab == idx
+                            Surface(
+                                onClick = { activeEqTab = idx },
+                                shape = CircleShape,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 8.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         },
         text = {
             ApplyDialogBlur()
-            Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            if (activeEqTab == 1) {
+                val stageAccent = MaterialTheme.colorScheme.primary
+                val stageOutline = MaterialTheme.colorScheme.onSurfaceVariant
+                val stageSpeakerBody = MaterialTheme.colorScheme.onSurface
+                val stageHeadFill = MaterialTheme.colorScheme.surfaceContainerHighest
+                val visualAngle = when (crossfeedPreset) {
+                    CrossfeedPreset.SPEAKER -> crossfeedAngleDeg
+                    CrossfeedPreset.BS2B -> 60f
+                    CrossfeedPreset.CHU_MOY -> 68f
+                    CrossfeedPreset.JAN_MEIER -> 48f
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Dedicated Crossfeed Master Header Card (independent from EQ!)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.crossfeed_section_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    stringResource(R.string.crossfeed_section_desc),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Switch(
+                                checked = crossfeedEnabled,
+                                onCheckedChange = { checked ->
+                                    crossfeedEnabled = checked
+                                    PlaybackService.instance?.applyCrossfeedConfig(checked, crossfeedPreset, crossfeedAngleDeg)
+                                        ?: CrossfeedEngine.saveSettings(context, checked, crossfeedPreset, crossfeedAngleDeg)
+                                }
+                            )
+                        }
+                    }
+
+                    // Live Top-Down Soundstage Visualizer (inspired by Tryptify CrossfeedScreen)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(132.dp)
+                                    .alpha(if (crossfeedEnabled) 1f else 0.45f)
+                            ) {
+                                val cx = size.width / 2f
+                                val cy = size.height * 0.66f
+                                val radius = minOf(size.width * 0.34f, size.height * 0.54f)
+                                val halfRad = Math.toRadians(visualAngle / 2.0)
+
+                                // Front semicircular soundstage track
+                                drawArc(
+                                    color = stageOutline.copy(alpha = 0.28f),
+                                    startAngle = 180f,
+                                    sweepAngle = 180f,
+                                    useCenter = false,
+                                    topLeft = Offset(cx - radius, cy - radius),
+                                    size = Size(radius * 2f, radius * 2f),
+                                    style = Stroke(width = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f)))
+                                )
+
+                                val azimuths = floatArrayOf(-halfRad.toFloat(), halfRad.toFloat())
+                                val speakerPositions = azimuths.map { az ->
+                                    Offset(cx + radius * sin(az), cy - radius * cos(az))
+                                }
+                                // Acoustic paths to sweet spot
+                                speakerPositions.forEach { p ->
+                                    drawLine(
+                                        color = stageAccent.copy(alpha = if (crossfeedEnabled) 0.50f else 0.24f),
+                                        start = p,
+                                        end = Offset(cx, cy),
+                                        strokeWidth = 1.4.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f))
+                                    )
+                                }
+
+                                // Spread arc wedge
+                                val wedgeR = radius * 0.40f
+                                drawArc(
+                                    color = stageAccent.copy(alpha = 0.88f),
+                                    startAngle = -90f - visualAngle / 2f,
+                                    sweepAngle = visualAngle,
+                                    useCenter = false,
+                                    topLeft = Offset(cx - wedgeR, cy - wedgeR),
+                                    size = Size(wedgeR * 2f, wedgeR * 2f),
+                                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                                )
+
+                                // Listener head (circle + L/R ears + front nose)
+                                val headR = radius * 0.17f
+                                drawCircle(color = stageHeadFill, radius = headR, center = Offset(cx, cy))
+                                drawCircle(color = stageOutline, radius = headR, center = Offset(cx, cy), style = Stroke(width = 1.4.dp.toPx()))
+                                intArrayOf(-1, 1).forEach { side ->
+                                    drawCircle(
+                                        color = stageOutline,
+                                        radius = headR * 0.28f,
+                                        center = Offset(cx + side * headR, cy),
+                                        style = Stroke(width = 1.4.dp.toPx())
+                                    )
+                                }
+                                val nose = Path().apply {
+                                    moveTo(cx - headR * 0.26f, cy - headR * 0.90f)
+                                    lineTo(cx + headR * 0.26f, cy - headR * 0.90f)
+                                    lineTo(cx, cy - headR * 1.38f)
+                                    close()
+                                }
+                                drawPath(nose, color = stageOutline)
+
+                                // Left & Right virtual speaker cabinets aimed toward listener
+                                speakerPositions.forEachIndexed { idx, p ->
+                                    val facingDeg = Math.toDegrees(azimuths[idx].toDouble()).toFloat()
+                                    val w = radius * 0.22f
+                                    val h = radius * 0.30f
+                                    withTransform({ rotate(degrees = facingDeg, pivot = p) }) {
+                                        drawRoundRect(
+                                            color = stageSpeakerBody,
+                                            topLeft = Offset(p.x - w / 2f, p.y - h),
+                                            size = Size(w, h),
+                                            cornerRadius = CornerRadius(w * 0.22f, w * 0.22f)
+                                        )
+                                        drawCircle(
+                                            color = if (crossfeedEnabled) stageAccent else stageOutline,
+                                            radius = w * 0.26f,
+                                            center = Offset(p.x, p.y - h * 0.30f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Network preset selector
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CrossfeedPreset.entries.forEach { presetItem ->
+                                    val sel = crossfeedPreset == presetItem
+                                    Surface(
+                                        onClick = {
+                                            crossfeedPreset = presetItem
+                                            if (!crossfeedEnabled) crossfeedEnabled = true
+                                            PlaybackService.instance?.applyCrossfeedConfig(true, presetItem, crossfeedAngleDeg)
+                                                ?: CrossfeedEngine.saveSettings(context, true, presetItem, crossfeedAngleDeg)
+                                        },
+                                        shape = CircleShape,
+                                        color = if (sel) stageAccent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = if (sel) stageAccent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
+                                        )
+                                    ) {
+                                        Text(
+                                            stringResource(presetItem.labelRes),
+                                            fontSize = 11.sp,
+                                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (sel) stageAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (crossfeedPreset == CrossfeedPreset.SPEAKER) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        stringResource(R.string.crossfeed_speaker_angle_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        "${crossfeedAngleDeg.roundToInt()}°",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = stageAccent,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.width(52.dp)
+                                    )
+                                }
+                                Slider(
+                                    value = crossfeedAngleDeg,
+                                    onValueChange = { deg ->
+                                        crossfeedAngleDeg = deg
+                                        CrossfeedEngine.saveSettings(context, crossfeedEnabled, crossfeedPreset, deg)
+                                    },
+                                    enabled = crossfeedEnabled,
+                                    valueRange = 30f..180f,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        stringResource(R.string.crossfeed_narrow_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = stageOutline.copy(alpha = 0.72f),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        stringResource(R.string.crossfeed_wide_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = stageOutline.copy(alpha = 0.72f)
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = String.format(
+                                        java.util.Locale.US,
+                                        "%.0f Hz LPF · %.1f dB feed · %.0f µs ITD",
+                                        crossfeedPreset.cutoffHz,
+                                        crossfeedPreset.feedDb,
+                                        crossfeedPreset.delayUs
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = stageAccent,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+            Column(modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                // Dedicated 10-Band PEQ Master Control Card (separate from Crossfeed!)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            stringResource(R.string.eq_master_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { showSaveNameDialog = true }) {
+                            Icon(Icons.Default.Save, stringResource(R.string.action_save_preset), tint = MaterialTheme.colorScheme.primary)
+                        }
+                        Switch(
+                            checked = eqEnabled,
+                            onCheckedChange = { syncEngine(it) }
+                        )
+                    }
+                }
                 // 当前输出路由徽章 + 按设备绑定 EQ 开关
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -560,6 +872,24 @@ fun EqDialog(onDismiss: () -> Unit) {
                             val y = size.height * (1f - norm)
                             Offset(x, y)
                         }
+                        // Combined true biquad response curve overlay across log-spaced 31 Hz .. 16 kHz
+                        val currentLevels = bandLevels.toList()
+                        val biquadPath = Path()
+                        val samples = 64
+                        for (s in 0..samples) {
+                            val t = s.toFloat() / samples
+                            val freqHz = (31.0 * (16000.0 / 31.0).pow(t.toDouble())).toFloat()
+                            val respDb = ParametricEqEngine.evaluateCombinedResponseDb(currentLevels, freqHz, shelfEnds = shelfEndsEnabled)
+                            val x = t * size.width
+                            val norm = ((respDb - minDb) / (maxDb - minDb)).coerceIn(0f, 1f)
+                            val y = size.height * (1f - norm)
+                            if (s == 0) biquadPath.moveTo(x, y) else biquadPath.lineTo(x, y)
+                        }
+                        drawPath(
+                            path = biquadPath,
+                            color = curvePrimary.copy(alpha = if (eqEnabled) 0.42f else 0.18f),
+                            style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                        )
                         if (points.size >= 2) {
                             val linePath = Path().apply {
                                 moveTo(points.first().x, points.first().y)
@@ -604,11 +934,26 @@ fun EqDialog(onDismiss: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(R.string.eq_drag_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        stringResource(R.string.eq_drag_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = shelfEndsEnabled,
+                        onClick = {
+                            shelfEndsEnabled = !shelfEndsEnabled
+                            ParametricEqEngine.setShelfEndsEnabled(context, shelfEndsEnabled)
+                        },
+                        label = { Text(stringResource(R.string.eq_shelf_ends_label), fontSize = 10.sp, maxLines = 1, softWrap = false) }
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
 
                 // Preamp 滑块
@@ -664,13 +1009,22 @@ fun EqDialog(onDismiss: () -> Unit) {
                     }
                 }
             }
+            }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_done), maxLines = 1, softWrap = false) } },
         dismissButton = {
             TextButton(onClick = {
-                for (i in 0 until bandCount) bandLevels[i] = 0f
-                preampDb = 0f
-                syncEngine(false)
+                if (activeEqTab == 1) {
+                    crossfeedEnabled = false
+                    crossfeedPreset = CrossfeedPreset.BS2B
+                    crossfeedAngleDeg = 60f
+                    PlaybackService.instance?.applyCrossfeedConfig(false, CrossfeedPreset.BS2B, 60f)
+                        ?: CrossfeedEngine.saveSettings(context, false, CrossfeedPreset.BS2B, 60f)
+                } else {
+                    for (i in 0 until bandCount) bandLevels[i] = 0f
+                    preampDb = 0f
+                    syncEngine(false)
+                }
             }) { Text(stringResource(R.string.action_reset), maxLines = 1, softWrap = false) }
         }
     )

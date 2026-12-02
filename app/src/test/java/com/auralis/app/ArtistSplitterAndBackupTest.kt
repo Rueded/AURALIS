@@ -267,6 +267,11 @@ class ArtistSplitterAndBackupTest {
         val pp = ParametricEqEngine.parseAutoEqText(param, "Aria")!!
         assertEquals(-4.5f, pp.preampDb, 0.05f)
         assertEquals(4.5f, pp.bandGainsDb[5], 0.25f)
+
+        val bassBoost = listOf(6.0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        val shelfLow = ParametricEqEngine.evaluateCombinedResponseDb(bassBoost, 20f, shelfEnds = true)
+        val peakLow = ParametricEqEngine.evaluateCombinedResponseDb(bassBoost, 20f, shelfEnds = false)
+        assertTrue("Expected low-shelf to sustain boost at 20Hz more than peaking ($shelfLow vs $peakLow)", shelfLow > peakLow + 1.0f)
     }
 
     @Test

@@ -1103,8 +1103,8 @@ fun MusicAppScreen(
         label = "rootDialogBlur"
     )
     val dialogBackdropScale by animateFloatAsState(
-        targetValue = if (hasRootDialog) 0.975f else 1f,
-        animationSpec = com.auralis.app.ui.theme.AuralisMotion.gentle,
+        targetValue = if (hasRootDialog) 0.985f else 1f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
         label = "rootDialogScale"
     )
     val backdropBlurModifier = Modifier.graphicsLayer {
@@ -2454,8 +2454,16 @@ fun MusicAppScreen(
 
                             6 -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
-                                val resolvedSmartPlaylists = remember(allSongs) {
-                                    SmartPlaylistEngine.buildAll(allSongs)
+                                var smartDetailSortType by rememberSaveable { mutableStateOf("Mix") }
+                                var smartDetailSortAsc by rememberSaveable { mutableStateOf(true) }
+                                var smartMixRefreshNonce by remember { mutableIntStateOf(0) }
+                                val smartLibrarySignature = remember(allSongs) {
+                                    allSongs.map { "${it.data}|${it.isFavorite}|${it.dateModified}|${it.samplingRate}|${it.bitDepth}|${it.duration}" }
+                                }
+                                // Keep the current Smart Mix song list stable while playing tracks in it
+                                // so incrementPlayCount / lastPlayed updates don't evict or reshuffle tracks mid-tap.
+                                val resolvedSmartPlaylists = remember(smartLibrarySignature, smartMixRefreshNonce) {
+                                    SmartMixPrefs.buildAll(context, allSongs)
                                 }
                                 var playlistSummaries by remember { mutableStateOf<Map<Long, Pair<Int, List<Song>>>>(emptyMap()) }
                                 LaunchedEffect(allSongs, allPlaylistRefs, playlistDetailSortType, playlistDetailSortAsc) {
@@ -2493,8 +2501,12 @@ fun MusicAppScreen(
                                 val rawSmartSongs = remember(activeSmartRule, resolvedSmartPlaylists) {
                                     resolvedSmartPlaylists.firstOrNull { it.rule == activeSmartRule }?.songs.orEmpty()
                                 }
-                                val activeSmartSongs = remember(rawSmartSongs, playlistDetailSortType, playlistDetailSortAsc) {
-                                    sortSongsList(rawSmartSongs, playlistDetailSortType, playlistDetailSortAsc)
+                                val activeSmartSongs = remember(rawSmartSongs, smartDetailSortType, smartDetailSortAsc) {
+                                    if (smartDetailSortType == "Mix") {
+                                        if (smartDetailSortAsc) rawSmartSongs else rawSmartSongs.reversed()
+                                    } else {
+                                        sortSongsList(rawSmartSongs, smartDetailSortType, smartDetailSortAsc)
+                                    }
                                 }
                                 LaunchedEffect(selectedPlaylist, allPlaylists, activePlaylistSongs, activeSmartSongs, activeSmartRule, isDualPane) {
                                     val cur = selectedPlaylist
@@ -2658,23 +2670,37 @@ fun MusicAppScreen(
                                     }
                                 }
 
+                                val smartDetailSortOptions = listOf("Mix" to stringResource(R.string.sort_by_mix_order)) + albumDetailSortOptions
                                 val smartPlaylistDetailPane: @Composable (SmartPlaylistRule) -> Unit = { targetRule ->
-                                    val durationText = remember(activeSmartSongs) { formatPlaylistDuration(activeSmartSongs) }
+                                    val targetRawSongs = remember(targetRule, resolvedSmartPlaylists) {
+                                        resolvedSmartPlaylists.firstOrNull { it.rule == targetRule }?.songs.orEmpty()
+                                    }
+                                    val targetSmartSongs = remember(targetRawSongs, smartDetailSortType, smartDetailSortAsc) {
+                                        if (smartDetailSortType == "Mix") {
+                                            if (smartDetailSortAsc) targetRawSongs else targetRawSongs.reversed()
+                                        } else {
+                                            sortSongsList(targetRawSongs, smartDetailSortType, smartDetailSortAsc)
+                                        }
+                                    }
+                                    val durationText = remember(targetSmartSongs) { formatPlaylistDuration(targetSmartSongs) }
                                     val smartTitle = stringResource(targetRule.titleRes)
+                                    val excludedCount = remember(targetRule, smartMixRefreshNonce) {
+                                        SmartMixPrefs.getExcluded(context, targetRule).size
+                                    }
                                     CollectionDetailView(
                                         title = smartTitle,
                                         subtitle = stringResource(targetRule.subtitleRes),
-                                        statsText = pluralStringResource(R.plurals.tracks_summary_stats_plural, activeSmartSongs.size, activeSmartSongs.size, durationText),
-                                        coverSong = activeSmartSongs.firstOrNull(),
-                                        songs = activeSmartSongs,
+                                        statsText = pluralStringResource(R.plurals.tracks_summary_stats_plural, targetSmartSongs.size, targetSmartSongs.size, durationText),
+                                        coverSong = targetSmartSongs.firstOrNull(),
+                                        songs = targetSmartSongs,
                                         currentAudioPath = currentAudioPath,
                                         isPlaying = isPlaying,
                                         allowMarquee = allowMarquee,
                                         isArtistAvatar = false,
                                         fallbackIcon = targetRule.icon,
-                                        sortType = playlistDetailSortType,
-                                        isAscending = playlistDetailSortAsc,
-                                        sortOptions = albumDetailSortOptions,
+                                        sortType = smartDetailSortType,
+                                        isAscending = smartDetailSortAsc,
+                                        sortOptions = smartDetailSortOptions,
                                         showBackButton = !isDualPane,
                                         selectionMode = isMultiSelectMode,
                                         selectedPaths = selectedSongPaths,
@@ -2686,18 +2712,45 @@ fun MusicAppScreen(
                                             selectedSongPaths = setOf(song.data)
                                         },
                                         onSortChange = { type, asc ->
-                                            playlistDetailSortType = type
-                                            playlistDetailSortAsc = asc
-                                            prefs.edit()
-                                                .putString("playlist_detail_sort_type", type)
-                                                .putBoolean("playlist_detail_sort_asc", asc)
-                                                .apply()
+                                            smartDetailSortType = type
+                                            smartDetailSortAsc = asc
                                         },
                                         headerActions = {
-                                            IconButton(
-                                                enabled = activeSmartSongs.isNotEmpty(),
+                                            TipIconButton(
+                                                description = stringResource(R.string.action_refresh_mix),
                                                 onClick = {
-                                                    val snapshot = activeSmartSongs.toList()
+                                                    SmartMixPrefs.rerollSeed(context, targetRule)
+                                                    smartMixRefreshNonce++
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.smart_mix_rerolled_toast, smartTitle),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            ) {
+                                                Icon(Icons.Filled.Casino, stringResource(R.string.action_refresh_mix))
+                                            }
+                                            if (excludedCount > 0) {
+                                                TipIconButton(
+                                                    description = stringResource(R.string.smart_mix_restore_excluded, excludedCount),
+                                                    onClick = {
+                                                        SmartMixPrefs.clearExcluded(context, targetRule)
+                                                        smartMixRefreshNonce++
+                                                        Toast.makeText(
+                                                            context,
+                                                            context.getString(R.string.smart_mix_restored_toast),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                ) {
+                                                    Icon(Icons.Filled.RestoreFromTrash, stringResource(R.string.smart_mix_restore_excluded, excludedCount))
+                                                }
+                                            }
+                                            TipIconButton(
+                                                description = stringResource(R.string.action_save_as_playlist),
+                                                onClick = {
+                                                    if (targetSmartSongs.isEmpty()) return@TipIconButton
+                                                    val snapshot = targetSmartSongs.toList()
                                                     scope.launch(Dispatchers.IO) {
                                                         val newId = dao.createPlaylist(Playlist(name = smartTitle))
                                                         dao.addSongsToPlaylist(snapshot.map { PlaylistSong(playlistId = newId, songPath = it.data) })
@@ -2716,28 +2769,56 @@ fun MusicAppScreen(
                                                     }
                                                 }
                                             ) {
-                                                Icon(Icons.Filled.PlaylistAddCheck, stringResource(R.string.action_save_as_playlist))
+                                                Icon(
+                                                    Icons.Filled.PlaylistAddCheck,
+                                                    stringResource(R.string.action_save_as_playlist),
+                                                    tint = if (targetSmartSongs.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                                )
                                             }
-                                            IconButton(
-                                                enabled = activeSmartSongs.isNotEmpty(),
+                                            TipIconButton(
+                                                description = stringResource(R.string.action_export_playlist),
                                                 onClick = {
+                                                    if (targetSmartSongs.isEmpty()) return@TipIconButton
                                                     scope.launch {
-                                                        val file = MusicUtils.exportPlaylistToM3U(context, smartTitle, activeSmartSongs)
+                                                        val file = MusicUtils.exportPlaylistToM3U(context, smartTitle, targetSmartSongs)
                                                         val msg = if (file != null) context.getString(R.string.playlist_exported_to, file.name) else context.getString(R.string.export_failed)
                                                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                                     }
                                                 }
                                             ) {
-                                                Icon(Icons.Default.FileDownload, stringResource(R.string.action_export_playlist))
+                                                Icon(
+                                                    Icons.Default.FileDownload,
+                                                    stringResource(R.string.action_export_playlist),
+                                                    tint = if (targetSmartSongs.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                                )
                                             }
                                         },
+                                        emptyActionLabel = if (excludedCount > 0) stringResource(R.string.smart_mix_restore_excluded, excludedCount) else null,
+                                        onEmptyAction = if (excludedCount > 0) {
+                                            {
+                                                SmartMixPrefs.clearExcluded(context, targetRule)
+                                                smartMixRefreshNonce++
+                                            }
+                                        } else null,
                                         onBack = { selectedSmartRuleName = null },
-                                        onPlayAll = { startQueuePlayback(activeSmartSongs, shuffle = false) },
-                                        onShuffleAll = { startQueuePlayback(activeSmartSongs, shuffle = true) },
-                                        onSongClick = { song, index -> onSongClickAction(song, index, activeSmartSongs) },
+                                        onPlayAll = { startQueuePlayback(targetSmartSongs, shuffle = false) },
+                                        onShuffleAll = { startQueuePlayback(targetSmartSongs, shuffle = true) },
+                                        onSongClick = { song, index ->
+                                            val safeIdx = targetSmartSongs.indexOfFirst { it.data == song.data }.takeIf { it >= 0 } ?: index
+                                            onSongClickAction(song, safeIdx, targetSmartSongs)
+                                        },
                                         onPlayNext = onSongPlayNextAction,
                                         onAddToPlaylist = { songToAddToPlaylist = it },
                                         onDelete = onSongDeleteAction,
+                                        onRemoveFromCollection = { song ->
+                                            SmartMixPrefs.excludeTrack(context, targetRule, song.data)
+                                            smartMixRefreshNonce++
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.smart_mix_track_excluded, song.title),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
                                         onShareToNearby = { song ->
                                             scope.launch {
                                                 val liveDevices = NsdHelper.discovered.value
@@ -2791,25 +2872,34 @@ fun MusicAppScreen(
                                                 .apply()
                                         },
                                         headerActions = {
-                                            IconButton(onClick = { playlistToBatchAdd = targetPlaylist }) {
+                                            TipIconButton(
+                                                description = stringResource(R.string.action_add_songs),
+                                                onClick = { playlistToBatchAdd = targetPlaylist }
+                                            ) {
                                                 Icon(Icons.Filled.PlaylistAdd, stringResource(R.string.action_add_songs))
                                             }
-                                            IconButton(onClick = {
-                                                playlistToRename = targetPlaylist
-                                                renamePlaylistText = targetPlaylist.name
-                                            }) {
+                                            TipIconButton(
+                                                description = stringResource(R.string.action_rename_playlist),
+                                                onClick = {
+                                                    playlistToRename = targetPlaylist
+                                                    renamePlaylistText = targetPlaylist.name
+                                                }
+                                            ) {
                                                 Icon(Icons.Outlined.Edit, stringResource(R.string.action_rename_playlist))
                                             }
-                                            IconButton(onClick = {
-                                                scope.launch {
-                                                    val file = MusicUtils.exportPlaylistToM3U(context, targetPlaylist.name, activePlaylistSongs)
-                                                    if (file != null) {
-                                                        Toast.makeText(context, context.getString(R.string.playlist_exported_to, file.name), Toast.LENGTH_LONG).show()
-                                                    } else {
-                                                        Toast.makeText(context, context.getString(R.string.export_failed), Toast.LENGTH_SHORT).show()
+                                            TipIconButton(
+                                                description = stringResource(R.string.action_export_playlist),
+                                                onClick = {
+                                                    scope.launch {
+                                                        val file = MusicUtils.exportPlaylistToM3U(context, targetPlaylist.name, activePlaylistSongs)
+                                                        if (file != null) {
+                                                            Toast.makeText(context, context.getString(R.string.playlist_exported_to, file.name), Toast.LENGTH_LONG).show()
+                                                        } else {
+                                                            Toast.makeText(context, context.getString(R.string.export_failed), Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 }
-                                            }) {
+                                            ) {
                                                 Icon(Icons.Default.FileDownload, stringResource(R.string.action_export_playlist))
                                             }
                                         },
@@ -3159,9 +3249,9 @@ fun MusicAppScreen(
                         Toast.makeText(context, context.getString(R.string.library_clean_no_duplicates), Toast.LENGTH_SHORT).show()
                     }
                 },
-                onNearbyDevices  = { showNearbyScreen = true; showSettingsScreen = false },
-                onNetworkSources = { showNetworkSourcesScreen = true; showSettingsScreen = false },
-                onAbout          = { showAboutScreen  = true; showSettingsScreen = false }
+                onNearbyDevices  = { showNearbyScreen = true },
+                onNetworkSources = { showNetworkSourcesScreen = true },
+                onAbout          = { showAboutScreen  = true }
             )
         }
     }

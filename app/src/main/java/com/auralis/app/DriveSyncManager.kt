@@ -459,7 +459,7 @@ object DriveSyncManager {
             folderDetailSortAsc = if (prefs.contains("folder_detail_sort_asc")) prefs.getBoolean("folder_detail_sort_asc", true) else null,
             playlistDetailSortType = prefs.getString("playlist_detail_sort_type", null),
             playlistDetailSortAsc = if (prefs.contains("playlist_detail_sort_asc")) prefs.getBoolean("playlist_detail_sort_asc", true) else null,
-            playbackSpeed = if (prefs.contains("playback_speed")) prefs.getFloat("playback_speed", 1.0f) else null,
+            playbackSpeed = null,
             shareQrEnabled = if (prefs.contains("share_qr_enabled")) prefs.getBoolean("share_qr_enabled", true) else null,
             shareQrPlatform = prefs.getString("share_qr_platform", null),
             showHomePcSyncButton = if (prefs.contains("show_home_pc_sync_button")) prefs.getBoolean("show_home_pc_sync_button", false) else null,
@@ -779,7 +779,6 @@ object DriveSyncManager {
             ap.folderDetailSortAsc?.let { putBoolean("folder_detail_sort_asc", it) }
             ap.playlistDetailSortType?.let { putString("playlist_detail_sort_type", it) }
             ap.playlistDetailSortAsc?.let { putBoolean("playlist_detail_sort_asc", it) }
-            ap.playbackSpeed?.let { putFloat("playback_speed", it) }
             ap.shareQrEnabled?.let { putBoolean("share_qr_enabled", it) }
             ap.shareQrPlatform?.let { putString("share_qr_platform", it) }
             ap.showHomePcSyncButton?.let { putBoolean("show_home_pc_sync_button", it) }
@@ -903,7 +902,7 @@ object DriveSyncManager {
         "artist_detail_sort_type", "artist_detail_sort_asc",
         "folder_detail_sort_type", "folder_detail_sort_asc",
         "playlist_detail_sort_type", "playlist_detail_sort_asc",
-        "playback_speed", "share_qr_enabled", "share_qr_platform",
+        "share_qr_enabled", "share_qr_platform",
         "show_home_pc_sync_button", "auralis_receive_enabled", "skip_delete_lyrics_confirm",
         "lyrics_blur_mode", "replay_gain_mode",
         ParametricEqEngine.KEY_PEQ_BANDS, ParametricEqEngine.KEY_PEQ_PREAMP,

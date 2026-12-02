@@ -18,9 +18,25 @@ object BoundDeviceStore {
     fun getAll(context: Context): List<BoundDevice> {
         val json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY, null) ?: return emptyList()
-        return try {
-            gson.fromJson(json, object : TypeToken<List<BoundDevice>>() {}.type)
-        } catch (_: Exception) { emptyList() }
+        return parseSanitized(json)
+    }
+
+    internal fun parseSanitized(json: String): List<BoundDevice> {
+        val raw: List<BoundDevice> = try {
+            gson.fromJson(json, object : TypeToken<List<BoundDevice>>() {}.type) ?: emptyList()
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        // Defend against Gson bypassing Kotlin non-null checks when legacy or obfuscated JSON lacks fields.
+        return raw.mapNotNull { entry ->
+            val id = (entry.deviceId as String?)?.trim().orEmpty()
+            if (id.isEmpty()) null
+            else BoundDevice(
+                deviceId = id,
+                displayName = (entry.displayName as String?)?.trim().orEmpty().ifEmpty { id },
+                lastSeenMs = entry.lastSeenMs
+            )
+        }
     }
 
     fun bind(context: Context, device: BoundDevice) {

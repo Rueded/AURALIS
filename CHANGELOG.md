@@ -1,5 +1,14 @@
 # Changelog / 更新日志
 
+## v15.1
+
+- **音频 DSP 增强**：新增耳机 **Crossfeed 交叉馈电声场**（扬声器角度 30°–180° / BS2B / Chu Moy / Jan Meier，Bit-Perfect/DoP 自动直通）；PEQ 升级支持 **高低频搁架端 (Shelf Ends)** 与真实 Biquad 叠加频响曲线。
+- **播放器与系统生态**：新增 **OLED AOD 息屏时钟模式**（全屏一键入口 + 系统 `DreamService`）；新增 **Flyme / SuperLyric 状态栏歌词广播**；支持 **黑胶盘面旋转搓盘调进度**。
+- **Smart Mixes & 标签安全**：扩展至 **12 套智能歌单**（含每日灵感混音、随心漫游电台），支持 **「换一批」重抽**与单曲 **「移出/不喜欢」**（可一键恢复）；标签编辑器支持 **「仅改曲库显示（不改原文件）」** 并开放 DSD/CUE 曲库编辑。
+- **稳定性与体验修复**：补全 R8 Gson Keep 规则与容错修复 Nearby 闪退；消除 Song Info 弹窗背景回弹；修复手机全屏顶栏设备胶囊与 `<` 展开栏碰撞；Network Sources 返回正确回到连接与同步页；Drive 备份不再同步倍速。
+
+---
+
 ## v15.0
 
 ### 发烧解码、网络音源与局域网投屏
@@ -51,7 +60,13 @@
 
 ---
 
-## English Summary (v13.6 → v15.0)
+## English Summary (v13.6 → v15.1)
+
+### v15.1 Highlights
+- **Audio DSP**: Added **Headphone Crossfeed** (`Speaker Angle 30°–180°` / `BS2B` / `Chu Moy` / `Jan Meier`, auto-bypassed in Bit-Perfect/DoP) and PEQ **Shelf-Ends** mode with live combined biquad response curve.
+- **Player & System Integration**: Added **OLED AOD / Nightstand Mode** (`DreamService` + in-player toggle), **Status Bar Lyrics** (`Flyme` / `SuperLyric` / `LyricGetter`), and **Vinyl Turntable Spin Seek**.
+- **Smart Mixes & Safe Tagging**: Expanded to **12 Smart Mixes** with **Re-roll Mix**, per-mix track hide/dislike & restore; added **Library-only Tag Editing** (preserves source audio files, unlocked for DSD/CUE).
+- **Fixes**: Fixed R8 Gson crash in Nearby, removed Song Info backdrop bounce, resolved phone portrait output-pill vs `<` toolbar overlap, fixed Network Sources back navigation to Connectivity & Sync, and excluded `playback_speed` from Drive Backup.
 
 ### v15.0 Highlights
 - **APE & FFmpeg Decoder Extension**: Added Monkey's Audio (`.ape`) scanning, seeking, and PCM playback via `ApeExtractor` + `jmac`, alongside `org.jellyfin.media3:media3-ffmpeg-decoder` with automatic ALAC software routing (`EXTENSION_RENDERER_MODE_ON`), preserving DSD (DoP), PEQ, and USB Bit-Perfect paths.

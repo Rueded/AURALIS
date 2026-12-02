@@ -813,6 +813,38 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
+                                if (coverStyleSel == "vinyl") {
+                                    Spacer(Modifier.height(8.dp))
+                                    var vinylTouchScrub by remember(syncRestoreEpoch) {
+                                        mutableStateOf(prefs.getBoolean("vinyl_touch_scrub", false))
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                stringResource(R.string.vinyl_touch_scrub_label),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                stringResource(R.string.vinyl_touch_scrub_hint),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = vinylTouchScrub,
+                                            onCheckedChange = { checked ->
+                                                vinylTouchScrub = checked
+                                                prefs.edit().putBoolean("vinyl_touch_scrub", checked).apply()
+                                            }
+                                        )
+                                    }
+                                }
 
                                 Spacer(Modifier.height(10.dp))
                                 var tabletPanelSel by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("tablet_side_panel", "minimal") ?: "minimal") }
@@ -919,6 +951,56 @@ fun SettingsScreen(
                                     }
                                 )
                             )
+                            SettingsDivider()
+                            var statusBarLyricsOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean(StatusBarLyricsHelper.KEY_ENABLED, false)) }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.Lyrics,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.status_bar_lyrics_title),
+                                    subtitle = stringResource(R.string.status_bar_lyrics_subtitle),
+                                    checked = statusBarLyricsOn,
+                                    onToggle = {
+                                        statusBarLyricsOn = it
+                                        prefs.edit().putBoolean(StatusBarLyricsHelper.KEY_ENABLED, it).apply()
+                                        if (!it) StatusBarLyricsHelper.clear(context)
+                                    }
+                                )
+                            )
+                            if (statusBarLyricsOn) {
+                                val sbStatus by StatusBarLyricsHelper.statusFlow.collectAsState()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 52.dp, end = 16.dp, bottom = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (sbStatus.activeLine.isNotEmpty()) {
+                                            stringResource(R.string.status_bar_lyrics_status_active, sbStatus.broadcastCount, sbStatus.activeLine)
+                                        } else {
+                                            stringResource(R.string.status_bar_lyrics_status_idle, sbStatus.broadcastCount)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            StatusBarLyricsHelper.sendTestBroadcast(context)
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                context.getString(R.string.status_bar_lyrics_test_sent),
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(stringResource(R.string.status_bar_lyrics_test_btn), maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
                         }
 
                         SettingsSection(stringResource(R.string.settings_section_lyrics), Icons.Outlined.Lyrics, accent) {
