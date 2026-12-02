@@ -16,6 +16,7 @@ Bit-perfect · DSD (DoP) · 音频链路自检 · 多源歌词 · 局域网互�
 [![Compose](https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=flat-square)](https://developer.android.com/jetpack/compose)
 [![Media3](https://img.shields.io/badge/Media3-1.10-FF0000?style=flat-square)](https://developer.android.com/media/media3)
 [![Stars](https://img.shields.io/github/stars/Rueded/AURALIS?style=flat-square)](https://github.com/Rueded/AURALIS/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/Rueded/AURALIS/total?style=flat-square&color=brightgreen)](https://github.com/Rueded/AURALIS/releases)
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
