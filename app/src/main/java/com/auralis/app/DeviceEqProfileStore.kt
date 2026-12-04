@@ -198,10 +198,26 @@ object DeviceEqProfileStore {
         return raw.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { "default" }
     }
 
+    fun activeMediaPlaybackRoutes(context: Context, audioManager: AudioManager): List<AudioRouteInfo> {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                val routes = audioManager.activePlaybackConfigurations.mapNotNull { cfg ->
+                    if (cfg.audioAttributes?.usage == android.media.AudioAttributes.USAGE_MEDIA) {
+                        cfg.audioDeviceInfo?.takeIf { routeTypeForDevice(it) != null }
+                            ?.let { routeInfoForDevice(context, it) }
+                    } else null
+                }
+                if (routes.isNotEmpty()) return routes
+            } catch (_: Throwable) {}
+        }
+        return emptyList()
+    }
+
     fun resolveCurrentRoute(
         context: Context,
         audioManager: AudioManager,
-        preferredDeviceId: Int? = null
+        preferredDeviceId: Int? = null,
+        activeTrackRoutedDevice: AudioDeviceInfo? = null
     ): AudioRouteInfo {
         val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         if (preferredDeviceId != null) {
@@ -209,10 +225,14 @@ object DeviceEqProfileStore {
                 return routeInfoForDevice(context, it)
             }
         }
+        if (activeTrackRoutedDevice != null && routeTypeForDevice(activeTrackRoutedDevice) != null) {
+            return routeInfoForDevice(context, activeTrackRoutedDevice)
+        }
         // Query Android AudioPolicy's actual active output for media playback on API 33+
         getSystemActiveMediaDevices(audioManager).firstOrNull { routeTypeForDevice(it) != null }?.let {
             return routeInfoForDevice(context, it)
         }
+        activeMediaPlaybackRoutes(context, audioManager).firstOrNull()?.let { return it }
         @Suppress("DEPRECATION")
         if (audioManager.isBluetoothA2dpOn) {
             val bt = outputs.firstOrNull {

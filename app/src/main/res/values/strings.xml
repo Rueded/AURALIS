@@ -1102,6 +1102,7 @@
     <string name="output_route_open_settings">音频设置</string>
     <string name="output_route_switched_toast">音频输出已切换至 %1$s</string>
     <string name="output_route_auto_toast">音频输出已恢复自动跟随系统</string>
+    <string name="output_route_os_fallback_toast">系统音频策略禁止应用内跨设备强切至 %1$s，已呼出系统「媒体输出」切换</string>
     <string name="history_sort_count">按次数</string>
     <string name="history_sort_recent">按最近</string>
     <string name="crash_report_title">AURALIS 异常退出报告</string>

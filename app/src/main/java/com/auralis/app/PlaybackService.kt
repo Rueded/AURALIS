@@ -10,6 +10,8 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRouting
+import android.media.AudioTrack
 import android.media.AudioMixerAttributes
 import android.net.Uri
 import android.os.Build
@@ -32,7 +34,11 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutput
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -52,8 +58,11 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.future
@@ -140,7 +149,12 @@ class PlaybackService : MediaLibraryService() {
         private val _preferredOutputDeviceId = MutableStateFlow<Int?>(null)
         val preferredOutputDeviceId: StateFlow<Int?> = _preferredOutputDeviceId.asStateFlow()
 
+        private val _outputSwitchFallbackEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+        val outputSwitchFallbackEvents: SharedFlow<String> = _outputSwitchFallbackEvents.asSharedFlow()
+
         fun openSystemOutputSwitcher(context: Context): Boolean {
+            // Release any per-app device pin so AURALIS follows the user's System Media Output choice cleanly
+            instance?.clearPreferredOutputPinForSystemSwitcher()
             if (Build.VERSION.SDK_INT >= 34) {
                 try {
                     val router = context.getSystemService(android.media.MediaRouter2::class.java)
@@ -209,6 +223,10 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var activeMixerEncoding: Int = AudioFormat.ENCODING_INVALID
     @Volatile private var currentSinkSampleRate: Int = 0
     @Volatile private var currentSinkEncoding: Int = C.ENCODING_INVALID
+    @Volatile private var p1RoutedDevice: AudioDeviceInfo? = null
+    @Volatile private var p2RoutedDevice: AudioDeviceInfo? = null
+    private fun currentTrackRoutedDevice(): AudioDeviceInfo? =
+        if (isUsingPlayer2) p2RoutedDevice else p1RoutedDevice
     @Volatile private var currentTrackPath: String = ""
     @Volatile private var activeFloatOutput: Boolean = false
     @Volatile private var p1OffloadActive: Boolean = false
@@ -396,9 +414,12 @@ class PlaybackService : MediaLibraryService() {
 
         val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
         CrossfeedEngine.loadFromPrefs(this)
+        ParametricEqEngine.loadFromPrefs(this)
         val wantBitPerfect = prefs.getBoolean("enable_bit_perfect", false)
+        val wantInitialOffload = if (wantBitPerfect) false else prefs.getBoolean("enable_offload", false)
         desiredBitPerfect = wantBitPerfect
-        CrossfeedEngine.setDirectBypass(wantBitPerfect)
+        CrossfeedEngine.setDirectBypass(wantBitPerfect || wantInitialOffload)
+        ParametricEqEngine.setBypassed(wantBitPerfect || wantInitialOffload)
         activeFloatOutput = resolveShouldUseFloatOutput()
 
         sharedAudioAttributes = AudioAttributes.Builder()
@@ -619,7 +640,13 @@ class PlaybackService : MediaLibraryService() {
 
     private fun refreshAudioRouteAndDeviceEq(showToast: Boolean) {
         _availableOutputsState.value = DeviceEqProfileStore.listSelectableOutputs(this, audioManager)
-        val route = DeviceEqProfileStore.resolveCurrentRoute(this, audioManager, _preferredOutputDeviceId.value)
+        val liveRouted = if (getActivePlayer()?.isPlaying == true) currentTrackRoutedDevice() else null
+        val route = DeviceEqProfileStore.resolveCurrentRoute(
+            this,
+            audioManager,
+            _preferredOutputDeviceId.value,
+            liveRouted
+        )
         val changed = _audioRouteState.value.deviceKey != route.deviceKey || _audioRouteState.value.displayName != route.displayName
         _audioRouteState.value = route
         if (!changed && lastAppliedEqDeviceKey == route.deviceKey) return
@@ -646,6 +673,22 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun clearPreferredOutputPinForSystemSwitcher() {
+        if (_preferredOutputDeviceId.value != null) {
+            _preferredOutputDeviceId.value = null
+            crossfadeHandler.post {
+                try {
+                    player?.setPreferredAudioDevice(null)
+                    player2?.setPreferredAudioDevice(null)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    fun syncAudioRouteFromSystem() {
+        refreshAudioRouteAndDeviceEq(showToast = false)
+    }
+
     fun selectOutputDevice(deviceId: Int?) {
         val rawDevice = if (deviceId != null) {
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == deviceId }
@@ -653,6 +696,7 @@ class PlaybackService : MediaLibraryService() {
         val targetDevice = if (rawDevice != null) {
             DeviceEqProfileStore.resolvePreferredAudioDevice(audioManager, rawDevice.id) ?: rawDevice
         } else null
+        val targetRoute = targetDevice?.let { DeviceEqProfileStore.routeInfoForDevice(this, it) }
         _preferredOutputDeviceId.value = rawDevice?.id
 
         val isTargetingUsb = targetDevice != null && (
@@ -698,7 +742,42 @@ class PlaybackService : MediaLibraryService() {
             } catch (e: Exception) {
                 Log.w("Auralis-Route", "selectOutputDevice failed: ${e.message}")
             }
-            crossfadeHandler.postDelayed({ refreshAudioRouteAndDeviceEq(showToast = false) }, 350L)
+            crossfadeHandler.postDelayed({
+                val activePlaying = getActivePlayer()?.isPlaying == true
+                if (targetRoute != null && activePlaying) {
+                    val routed = currentTrackRoutedDevice()
+                    val routedInfo = routed?.let { DeviceEqProfileStore.routeInfoForDevice(this, it) }
+                    val matched = if (routedInfo != null) {
+                        routedInfo.routeType == targetRoute.routeType
+                    } else {
+                        val sysRoute = DeviceEqProfileStore.resolveCurrentRoute(this, audioManager, null)
+                        sysRoute.routeType == targetRoute.routeType
+                    }
+                    if (!matched) {
+                        // Samsung/Android AudioPolicy overrode AudioTrack.setPreferredDevice (e.g. USB <-> BT A2DP)
+                        _preferredOutputDeviceId.value = null
+                        try {
+                            player?.setPreferredAudioDevice(null)
+                            player2?.setPreferredAudioDevice(null)
+                        } catch (_: Exception) {}
+                        refreshAudioRouteAndDeviceEq(showToast = false)
+                        _outputSwitchFallbackEvents.tryEmit(targetRoute.displayName)
+                        return@postDelayed
+                    }
+                    android.widget.Toast.makeText(
+                        this,
+                        getString(R.string.output_route_switched_toast, targetRoute.displayName),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                } else if (targetRoute != null) {
+                    android.widget.Toast.makeText(
+                        this,
+                        getString(R.string.output_route_switched_toast, targetRoute.displayName),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+                refreshAudioRouteAndDeviceEq(showToast = false)
+            }, 650L)
         }
         refreshAudioRouteAndDeviceEq(showToast = true)
     }
@@ -1381,8 +1460,9 @@ class PlaybackService : MediaLibraryService() {
             releaseEqualizerEffects()
             val peqAttached = ParametricEqEngine.attach(this, sessionId, bypassForDspDirect = false)
             equalizer = if (!peqAttached) android.media.audiofx.Equalizer(0, sessionId).apply { enabled = eqEnabled } else null
-            bassBoost = android.media.audiofx.BassBoost(0, sessionId).apply { enabled = bbEnabled }
-            loudnessEnhancer = android.media.audiofx.LoudnessEnhancer(sessionId).apply { enabled = ldEnabled }
+            // Only attach legacy AudioEffect modules if their own settings are explicitly enabled to keep USB HAL clean.
+            bassBoost = if (bbEnabled) android.media.audiofx.BassBoost(0, sessionId).apply { enabled = true } else null
+            loudnessEnhancer = if (ldEnabled) android.media.audiofx.LoudnessEnhancer(sessionId).apply { enabled = true } else null
             restoreEqSettings()
             Log.d("PlaybackService", "EQ 初始化成功 sessionId=$sessionId peq=$peqAttached")
         } catch (e: Exception) {
@@ -1554,12 +1634,36 @@ class PlaybackService : MediaLibraryService() {
                 enableFloatOutput: Boolean,
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
+                val baseOutputProvider = AudioTrackAudioOutputProvider.Builder(context).build()
+                val routingMonitorProvider = object : AudioOutputProvider by baseOutputProvider {
+                    override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
+                        val out = baseOutputProvider.getAudioOutput(config)
+                        if (Build.VERSION.SDK_INT >= 24) {
+                            try {
+                                val track = out.audioTrack
+                                val listener = AudioRouting.OnRoutingChangedListener { routing ->
+                                    val dev = routing?.routedDevice ?: return@OnRoutingChangedListener
+                                    if (isSecondPlayer) p2RoutedDevice = dev else p1RoutedDevice = dev
+                                    if (isSecondPlayer == isUsingPlayer2) {
+                                        refreshAudioRouteAndDeviceEq(showToast = false)
+                                    }
+                                }
+                                track.addOnRoutingChangedListener(listener, crossfadeHandler)
+                                track.routedDevice?.let { dev ->
+                                    if (isSecondPlayer) p2RoutedDevice = dev else p1RoutedDevice = dev
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        return out
+                    }
+                }
                 // ExoPlayer.addAudioOffloadListener 只会收到 onSleepingForOffloadChanged；
                 // 真实 DSP 硬件接管回调 onOffloadedPlayback 必须挂到 DefaultAudioSink.Builder 上。
                 val originalSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloat)
                     .setEnableAudioTrackPlaybackParams(false)
-                    .setAudioProcessors(arrayOf(CrossfeedAudioProcessor()))
+                    .setAudioOutputProvider(routingMonitorProvider)
+                    .setAudioProcessors(arrayOf(ParametricEqAudioProcessor(), CrossfeedAudioProcessor()))
                     .setExperimentalAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
                         override fun onOffloadedPlayback(isOffloadedPlayback: Boolean) {
                             if (isSecondPlayer) {
@@ -1755,7 +1859,7 @@ class PlaybackService : MediaLibraryService() {
         loadControl: DefaultLoadControl
     ): ExoPlayer {
         val preferredDev = _preferredOutputDeviceId.value?.let { id ->
-            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == id }
+            DeviceEqProfileStore.resolvePreferredAudioDevice(audioManager, id)
         }
         return ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(createNetworkDataSourceFactory(), createExtractorsFactory()))
@@ -2325,7 +2429,10 @@ class PlaybackService : MediaLibraryService() {
             p1OffloadActive = false
             p2OffloadActive = false
             _offloadHardwareActive.value = false
+            ParametricEqEngine.setBypassed(desiredBitPerfect || dopOverrideActive, this)
             if (!desiredBitPerfect) initEqualizer(audioSessionId)
+        } else {
+            ParametricEqEngine.setBypassed(true)
         }
         player?.let { applyOffloadPreference(it, enableOffload = enable) }
         player2?.let { applyOffloadPreference(it, enableOffload = enable) }
@@ -2335,6 +2442,7 @@ class PlaybackService : MediaLibraryService() {
     fun applyUsbBitPerfectSetting(enable: Boolean, sampleRate: Int = 0, bitDepth: Int = 0) {
         desiredBitPerfect = enable
         CrossfeedEngine.setDirectBypass(enable || dopOverrideActive)
+        ParametricEqEngine.setBypassed(enable || dopOverrideActive || isCurrentlyOffload, this)
         if (enable) {
             // 与 Offload 互斥：开启 Bit-perfect 时自动关闭硬件卸载
             if (isCurrentlyOffload) {
@@ -2371,23 +2479,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun applyCrossfeedConfig(enabled: Boolean, preset: CrossfeedPreset, angleDeg: Float) {
-        val wasEnabled = CrossfeedEngine.enabled
         CrossfeedEngine.saveSettings(this, enabled, preset, angleDeg)
-        CrossfeedEngine.setDirectBypass(desiredBitPerfect || dopOverrideActive)
-        // Re-prepare AudioSink only when toggling active<->inactive so offload/direct path stays untouched when off.
-        if (wasEnabled != enabled && !desiredBitPerfect && !dopOverrideActive && !isCrossfading) {
-            crossfadeHandler.post {
-                val active = getActivePlayer() ?: return@post
-                if (active.mediaItemCount > 0) {
-                    val pos = active.currentPosition
-                    val wasPlaying = active.isPlaying
-                    active.stop()
-                    active.seekTo(pos)
-                    active.prepare()
-                    active.playWhenReady = wasPlaying
-                }
-            }
-        }
+        CrossfeedEngine.setDirectBypass(desiredBitPerfect || dopOverrideActive || isCurrentlyOffload)
     }
 
     private fun negotiateBitPerfectForPath(path: String, showToast: Boolean) {

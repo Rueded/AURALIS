@@ -1111,6 +1111,7 @@
     <string name="output_route_open_settings">Audio Settings</string>
     <string name="output_route_switched_toast">Switched audio output to %1$s</string>
     <string name="output_route_auto_toast">Audio output set to Auto</string>
+    <string name="output_route_os_fallback_toast">OS policy blocked in-app switch to %1$s; opening System Media Output</string>
     <string name="history_sort_count">By plays</string>
     <string name="history_sort_recent">Recent</string>
     <string name="crash_report_title">AURALIS Crash Report</string>

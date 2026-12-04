@@ -7,6 +7,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -50,6 +51,7 @@ object ParametricEqEngine {
     )
 
     private var attachedSessionId: Int = 0
+    @Volatile private var hasLoadedInitialPrefs: Boolean = false
     @Volatile var enabledState: Boolean = false
         private set
     @Volatile var preampDbState: Float = 0f
@@ -64,9 +66,6 @@ object ParametricEqEngine {
         private set
     @Volatile var version: Int = 0
         private set
-    @Volatile internal var sinkPipelineActiveCount: Int = 0
-
-    var onPipelineActivationChanged: (() -> Unit)? = null
 
     fun isDspProcessingActive(): Boolean =
         !bypassedForDirect && (enabledState || abs(replayGainOffsetDb) > 0.05f)
@@ -77,6 +76,7 @@ object ParametricEqEngine {
         preampDbState = prefs.getFloat(KEY_PEQ_PREAMP, 0f).coerceIn(-12f, 6f)
         shelfEndsState = prefs.getBoolean(KEY_SHELF_ENDS, true)
         bandGainsState = readBandGains(context).toFloatArray()
+        hasLoadedInitialPrefs = true
         version++
     }
 
@@ -93,7 +93,6 @@ object ParametricEqEngine {
         if (abs(clamped - replayGainOffsetDb) < 0.001f) return
         replayGainOffsetDb = clamped
         version++
-        maybeNotifyPipelineChange()
     }
 
     fun isAttached(): Boolean = attachedSessionId > 0 && !bypassedForDirect
@@ -138,14 +137,16 @@ object ParametricEqEngine {
             return false
         }
         attachedSessionId = sessionId
-        loadFromPrefs(context)
-        maybeNotifyPipelineChange()
+        if (!hasLoadedInitialPrefs) {
+            loadFromPrefs(context)
+        } else {
+            version++
+        }
         return true
     }
 
     fun applyFromPrefs(context: Context) {
         loadFromPrefs(context)
-        maybeNotifyPipelineChange()
     }
 
     fun applyLiveIfAttached(enabled: Boolean, gainsDb: List<Float>, preampDb: Float) {
@@ -154,7 +155,6 @@ object ParametricEqEngine {
         val arr = FloatArray(BAND_FREQS_HZ.size) { i -> (gainsDb.getOrNull(i) ?: 0f).coerceIn(-15f, 15f) }
         bandGainsState = arr
         version++
-        maybeNotifyPipelineChange()
     }
 
     fun setBypassed(bypassed: Boolean, context: Context? = null) {
@@ -164,24 +164,11 @@ object ParametricEqEngine {
         } else {
             version++
         }
-        maybeNotifyPipelineChange()
     }
 
     fun release() {
         attachedSessionId = 0
         version++
-    }
-
-    private fun maybeNotifyPipelineChange() {
-        val wantActive = isDspProcessingActive()
-        val configuredActive = sinkPipelineActiveCount > 0
-        if (wantActive != configuredActive) {
-            try {
-                onPipelineActivationChanged?.invoke()
-            } catch (e: Throwable) {
-                Log.w(TAG, "Pipeline reconfigure callback skipped: ${e.message}")
-            }
-        }
     }
 
     /**
@@ -268,10 +255,13 @@ object ParametricEqEngine {
         return 0f
     }
 
-    /** Computes standard RBJ Audio EQ Cookbook magnitude response (dB) at [evalFreq] for fs=48000 Hz. */
-    private fun biquadMagnitudeDb(type: String, fc: Double, gainDb: Double, q: Double, evalFreq: Double): Double {
-        if (abs(gainDb) < 0.001) return 0.0
-        val fs = 48000.0
+    internal fun computeBiquadCoeffs(
+        type: String,
+        fc: Double,
+        gainDb: Double,
+        q: Double,
+        fs: Double
+    ): BiquadCoeffs {
         val w0 = 2.0 * PI * (fc.coerceIn(10.0, fs * 0.48) / fs)
         val a = 10.0.pow(gainDb / 40.0)
         val cosW0 = cos(w0)
@@ -307,16 +297,31 @@ object ParametricEqEngine {
                 a2 = 1.0 - alpha / a
             }
         }
+        val invA0 = 1.0 / a0.coerceAtLeast(1e-12)
+        return BiquadCoeffs(
+            b0 = b0 * invA0,
+            b1 = b1 * invA0,
+            b2 = b2 * invA0,
+            a1 = a1 * invA0,
+            a2 = a2 * invA0
+        )
+    }
+
+    /** Computes standard RBJ Audio EQ Cookbook magnitude response (dB) at [evalFreq] for fs=48000 Hz. */
+    private fun biquadMagnitudeDb(type: String, fc: Double, gainDb: Double, q: Double, evalFreq: Double): Double {
+        if (abs(gainDb) < 0.001) return 0.0
+        val fs = 48000.0
+        val c = computeBiquadCoeffs(type, fc, gainDb, q, fs)
         val w = 2.0 * PI * (evalFreq.coerceIn(10.0, fs * 0.49) / fs)
         val cosW = cos(w)
         val sinW = sin(w)
         val cos2W = cos(2.0 * w)
         val sin2W = sin(2.0 * w)
 
-        val numRe = b0 + b1 * cosW + b2 * cos2W
-        val numIm = -b1 * sinW - b2 * sin2W
-        val denRe = a0 + a1 * cosW + a2 * cos2W
-        val denIm = -a1 * sinW - a2 * sin2W
+        val numRe = c.b0 + c.b1 * cosW + c.b2 * cos2W
+        val numIm = -c.b1 * sinW - c.b2 * sin2W
+        val denRe = 1.0 + c.a1 * cosW + c.a2 * cos2W
+        val denIm = -c.a1 * sinW - c.a2 * sin2W
         val magSq = (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm).coerceAtLeast(1e-18)
         return 10.0 * log10(magSq.coerceAtLeast(1e-18))
     }
@@ -343,5 +348,273 @@ object ParametricEqEngine {
             total += biquadMagnitudeDb(type, BAND_FREQS_HZ[i].toDouble(), g, q, evalFreqHz.toDouble())
         }
         return total.toFloat().coerceIn(-18f, 18f)
+    }
+}
+
+/**
+ * Pure 64-bit floating-point RBJ Biquad 10-band Parametric Equalizer & ReplayGain AudioProcessor.
+ * Runs cleanly inside ExoPlayer's DefaultAudioSink on the software decode thread so high-rate USB DACs
+ * never suffer HAL AudioEffect (DynamicsProcessing) buffer underruns or clipping.
+ */
+@UnstableApi
+class ParametricEqAudioProcessor : BaseAudioProcessor() {
+
+    private val bandCount = ParametricEqEngine.BAND_FREQS_HZ.size
+    private var lastVersion = -1
+    private var sampleRate = 48000
+    private var channels = 2
+
+    private var curLinearGain = 1.0
+    private var targetLinearGain = 1.0
+    private var smoothCoeff = 0.004
+
+    private val b0 = DoubleArray(bandCount)
+    private val b1 = DoubleArray(bandCount)
+    private val b2 = DoubleArray(bandCount)
+    private val a1 = DoubleArray(bandCount)
+    private val a2 = DoubleArray(bandCount)
+    private val bandActive = BooleanArray(bandCount)
+    private var anyBandActive = false
+
+    // Direct Form II Transposed delay state per channel & band: index = ch * bandCount + b
+    private var z1 = DoubleArray(2 * bandCount)
+    private var z2 = DoubleArray(2 * bandCount)
+    private var frameScratch = DoubleArray(2)
+    private var limiterGain = 1.0
+    private var limiterReleaseCoeff = 0.0002
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        val supportedEnc = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_24BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_32BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
+        if (ParametricEqEngine.bypassedForDirect || !supportedEnc ||
+            inputAudioFormat.channelCount < 1 || inputAudioFormat.sampleRate < 8000
+        ) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        sampleRate = inputAudioFormat.sampleRate
+        channels = inputAudioFormat.channelCount
+        val neededState = channels * bandCount
+        if (z1.size != neededState) {
+            z1 = DoubleArray(neededState)
+            z2 = DoubleArray(neededState)
+        } else {
+            z1.fill(0.0)
+            z2.fill(0.0)
+        }
+        if (frameScratch.size != channels) {
+            frameScratch = DoubleArray(channels)
+        }
+        smoothCoeff = 1.0 - exp(-2.0 * PI * 35.0 / sampleRate)
+        limiterGain = 1.0
+        limiterReleaseCoeff = 1.0 - exp(-1.0 / (0.120 * sampleRate))
+        recomputeParams(snapGain = true)
+        return inputAudioFormat
+    }
+
+    override fun isActive(): Boolean =
+        super.isActive() && !ParametricEqEngine.bypassedForDirect
+
+    private fun recomputeParams(snapGain: Boolean) {
+        lastVersion = ParametricEqEngine.version
+        val active = ParametricEqEngine.isDspProcessingActive()
+        if (!active) {
+            targetLinearGain = 1.0
+            if (snapGain) curLinearGain = 1.0
+            bandActive.fill(false)
+            anyBandActive = false
+            return
+        }
+
+        val eqOn = ParametricEqEngine.enabledState
+        val shelfEnds = ParametricEqEngine.shelfEndsState
+        val gains = ParametricEqEngine.bandGainsState
+        val preampDb = if (eqOn) ParametricEqEngine.preampDbState else 0f
+        val totalGainDb = (preampDb + ParametricEqEngine.replayGainOffsetDb).coerceIn(-18f, 6f)
+        targetLinearGain = 10.0.pow(totalGainDb / 20.0)
+        if (snapGain) curLinearGain = targetLinearGain
+
+        var any = false
+        for (b in 0 until bandCount) {
+            val g = if (eqOn) gains.getOrElse(b) { 0f }.toDouble() else 0.0
+            val fc = ParametricEqEngine.BAND_FREQS_HZ[b].toDouble()
+            if (abs(g) < 0.01 || fc >= sampleRate * 0.45) {
+                if (bandActive[b]) {
+                    bandActive[b] = false
+                    for (ch in 0 until channels) {
+                        val idx = ch * bandCount + b
+                        z1[idx] = 0.0
+                        z2[idx] = 0.0
+                    }
+                }
+                continue
+            }
+            val type = when {
+                shelfEnds && b == 0 -> "LS"
+                shelfEnds && b == bandCount - 1 -> "HS"
+                else -> "PK"
+            }
+            val q = if (type == "PK") 1.41 else 0.707
+            val c = ParametricEqEngine.computeBiquadCoeffs(type, fc, g, q, sampleRate.toDouble())
+            b0[b] = c.b0
+            b1[b] = c.b1
+            b2[b] = c.b2
+            a1[b] = c.a1
+            a2[b] = c.a2
+            bandActive[b] = true
+            any = true
+        }
+        anyBandActive = any
+    }
+
+    private fun processChannelFilter(ch: Int, rawSample: Double): Double {
+        var x = rawSample * curLinearGain
+        if (anyBandActive) {
+            val base = ch * bandCount
+            for (b in 0 until bandCount) {
+                if (!bandActive[b]) continue
+                val idx = base + b
+                val y = b0[b] * x + z1[idx]
+                z1[idx] = b1[b] * x - a1[b] * y + z2[idx]
+                z2[idx] = b2[b] * x - a2[b] * y
+                x = y
+            }
+        }
+        return if (x.isFinite()) x else 0.0
+    }
+
+    /**
+     * Stereo-linked instant-attack / smooth-120ms-release envelope peak limiter preventing DAC clipping
+     * without introducing cycle-by-cycle static waveshaping distortion on clean audio.
+     */
+    private fun updateFrameLimiter(framePeak: Double) {
+        if (framePeak > 0.985) {
+            val needed = 0.985 / framePeak
+            if (needed < limiterGain) limiterGain = needed
+        } else if (limiterGain < 1.0) {
+            limiterGain += (1.0 - limiterGain) * limiterReleaseCoeff
+            if (limiterGain > 0.9999) limiterGain = 1.0
+        }
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+
+        if (ParametricEqEngine.version != lastVersion) {
+            recomputeParams(snapGain = false)
+        }
+
+        // Android MediaCodec output buffers are DirectByteBuffers defaulting to BIG_ENDIAN while PCM bytes are LITTLE_ENDIAN.
+        if (inputBuffer.order() != ByteOrder.LITTLE_ENDIAN) {
+            inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+        }
+        val outBuf = replaceOutputBuffer(remaining).apply {
+            if (order() != ByteOrder.LITTLE_ENDIAN) order(ByteOrder.LITTLE_ENDIAN)
+        }
+        if (!ParametricEqEngine.isDspProcessingActive()) {
+            outBuf.put(inputBuffer)
+            outBuf.flip()
+            return
+        }
+
+        val chCount = channels
+        when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_FLOAT -> {
+                val frameBytes = chCount * 4
+                while (inputBuffer.remaining() >= frameBytes) {
+                    curLinearGain += (targetLinearGain - curLinearGain) * smoothCoeff
+                    var peak = 0.0
+                    for (ch in 0 until chCount) {
+                        val s = processChannelFilter(ch, inputBuffer.float.toDouble())
+                        frameScratch[ch] = s
+                        val absS = abs(s)
+                        if (absS > peak) peak = absS
+                    }
+                    updateFrameLimiter(peak)
+                    for (ch in 0 until chCount) {
+                        outBuf.putFloat((frameScratch[ch] * limiterGain).toFloat())
+                    }
+                }
+            }
+            C.ENCODING_PCM_16BIT -> {
+                val frameBytes = chCount * 2
+                while (inputBuffer.remaining() >= frameBytes) {
+                    curLinearGain += (targetLinearGain - curLinearGain) * smoothCoeff
+                    var peak = 0.0
+                    for (ch in 0 until chCount) {
+                        val sample = inputBuffer.short.toDouble() / 32768.0
+                        val s = processChannelFilter(ch, sample)
+                        frameScratch[ch] = s
+                        val absS = abs(s)
+                        if (absS > peak) peak = absS
+                    }
+                    updateFrameLimiter(peak)
+                    for (ch in 0 until chCount) {
+                        val quantized = ((frameScratch[ch] * limiterGain) * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort()
+                        outBuf.putShort(quantized)
+                    }
+                }
+            }
+            C.ENCODING_PCM_24BIT -> {
+                val frameBytes = chCount * 3
+                while (inputBuffer.remaining() >= frameBytes) {
+                    curLinearGain += (targetLinearGain - curLinearGain) * smoothCoeff
+                    var peak = 0.0
+                    for (ch in 0 until chCount) {
+                        val lo = inputBuffer.get().toInt() and 0xFF
+                        val mid = inputBuffer.get().toInt() and 0xFF
+                        val hi = inputBuffer.get().toInt() // signed byte preserves sign bit
+                        val raw24 = lo or (mid shl 8) or (hi shl 16)
+                        val s = processChannelFilter(ch, raw24.toDouble() / 8388608.0)
+                        frameScratch[ch] = s
+                        val absS = abs(s)
+                        if (absS > peak) peak = absS
+                    }
+                    updateFrameLimiter(peak)
+                    for (ch in 0 until chCount) {
+                        val q24 = ((frameScratch[ch] * limiterGain) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
+                        outBuf.put((q24 and 0xFF).toByte())
+                        outBuf.put(((q24 ushr 8) and 0xFF).toByte())
+                        outBuf.put(((q24 ushr 16) and 0xFF).toByte())
+                    }
+                }
+            }
+            C.ENCODING_PCM_32BIT -> {
+                val frameBytes = chCount * 4
+                while (inputBuffer.remaining() >= frameBytes) {
+                    curLinearGain += (targetLinearGain - curLinearGain) * smoothCoeff
+                    var peak = 0.0
+                    for (ch in 0 until chCount) {
+                        val raw32 = inputBuffer.int
+                        val s = processChannelFilter(ch, raw32.toDouble() / 2147483648.0)
+                        frameScratch[ch] = s
+                        val absS = abs(s)
+                        if (absS > peak) peak = absS
+                    }
+                    updateFrameLimiter(peak)
+                    for (ch in 0 until chCount) {
+                        val q32 = ((frameScratch[ch] * limiterGain) * 2147483647.0).roundToLong().coerceIn(-2147483648L, 2147483647L).toInt()
+                        outBuf.putInt(q32)
+                    }
+                }
+            }
+            else -> outBuf.put(inputBuffer)
+        }
+        outBuf.flip()
+    }
+
+    override fun onFlush() {
+        z1.fill(0.0)
+        z2.fill(0.0)
+        limiterGain = 1.0
+        recomputeParams(snapGain = true)
+    }
+
+    override fun onReset() {
+        z1.fill(0.0)
+        z2.fill(0.0)
+        limiterGain = 1.0
     }
 }

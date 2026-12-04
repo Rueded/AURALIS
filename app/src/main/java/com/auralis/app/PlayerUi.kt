@@ -1955,6 +1955,19 @@ fun OutputDeviceSheetContent(
     val dlnaTitle by DlnaCastManager.activeCastTitle.collectAsState()
     var dlnaPaused by remember { mutableStateOf(false) }
     val sheetScope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        PlaybackService.instance?.syncAudioRouteFromSystem()
+    }
+    LaunchedEffect(Unit) {
+        PlaybackService.outputSwitchFallbackEvents.collect { targetName ->
+            Toast.makeText(
+                context,
+                context.getString(R.string.output_route_os_fallback_toast, targetName),
+                Toast.LENGTH_LONG
+            ).show()
+            PlaybackService.openSystemOutputSwitcher(context)
+        }
+    }
     val boundProfiles = remember(availableOutputs, audioRoute.deviceKey) {
         DeviceEqProfileStore.getAllProfiles(context)
     }
@@ -2100,11 +2113,6 @@ fun OutputDeviceSheetContent(
                 Surface(
                     onClick = {
                         PlaybackService.instance?.selectOutputDevice(endpoint.id)
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.output_route_switched_toast, endpoint.displayName),
-                            Toast.LENGTH_SHORT
-                        ).show()
                     },
                     shape = RoundedCornerShape(14.dp),
                     color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)

@@ -6,6 +6,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -117,7 +118,7 @@ class CrossfeedAudioProcessor : BaseAudioProcessor() {
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supportedEnc = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        if (inputAudioFormat.channelCount != 2 || !supportedEnc) {
+        if (CrossfeedEngine.bypassedForDirect || inputAudioFormat.channelCount != 2 || !supportedEnc) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
@@ -133,8 +134,7 @@ class CrossfeedAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun isActive(): Boolean {
-        return super.isActive() && inputAudioFormat.channelCount == 2 &&
-            CrossfeedEngine.enabled && !CrossfeedEngine.bypassedForDirect
+        return super.isActive() && inputAudioFormat.channelCount == 2 && !CrossfeedEngine.bypassedForDirect
     }
 
     private fun recomputeParams(snap: Boolean) {
@@ -180,7 +180,17 @@ class CrossfeedAudioProcessor : BaseAudioProcessor() {
             recomputeParams(snap = false)
         }
 
-        val outBuf = replaceOutputBuffer(remaining)
+        if (inputBuffer.order() != ByteOrder.LITTLE_ENDIAN) {
+            inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+        }
+        val outBuf = replaceOutputBuffer(remaining).apply {
+            if (order() != ByteOrder.LITTLE_ENDIAN) order(ByteOrder.LITTLE_ENDIAN)
+        }
+        if (!CrossfeedEngine.enabled || CrossfeedEngine.bypassedForDirect) {
+            outBuf.put(inputBuffer)
+            outBuf.flip()
+            return
+        }
         val mask = delayLen - 1
         val fracDelay = delaySamplesTarget
         val d0 = floor(fracDelay).toInt()
