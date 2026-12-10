@@ -126,6 +126,8 @@ class MainActivity : ComponentActivity() {
         val shouldOpenPlayer = mutableStateOf(false)
         if (intent?.action == "OPEN_PLAYER" || intent?.action == "OPEN_PLAYER_FULLSCREEN") {
             shouldOpenPlayer.value = true
+        } else if (NfcSongShareManager.handleNfcIntent(intent)) {
+            // NFC tap-to-share payload queued for UI card dialog
         } else if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
             PlayerStateHolder.requestOpenUri(intent.data)
         }
@@ -150,7 +152,6 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        permissions.add(Manifest.permission.RECORD_AUDIO)
         permissionLauncher.launch(permissions.toTypedArray())
     }
 
@@ -179,6 +180,17 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         audioPermissionGranted.value = hasPermission()
+        NfcSongShareManager.syncForegroundPassiveReceive(this)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        NfcSongShareManager.pauseAllNfcModes(this)
+    }
+
+    override fun onDestroy() {
+        NfcSongShareManager.pauseAllNfcModes(this)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -187,6 +199,8 @@ class MainActivity : ComponentActivity() {
         if (intent.action == "OPEN_PLAYER" || intent.action == "OPEN_PLAYER_FULLSCREEN") {
             // Notify Compose via the global flag in PlayerStateHolder
             PlayerStateHolder.requestOpenPlayer()
+        } else if (NfcSongShareManager.handleNfcIntent(intent)) {
+            // Delivered via NFC tap-to-share state flow
         } else if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
             PlayerStateHolder.requestOpenUri(intent.data)
         }

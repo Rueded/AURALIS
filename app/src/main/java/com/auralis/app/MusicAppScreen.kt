@@ -26,6 +26,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -50,6 +51,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.*
@@ -75,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -309,6 +312,7 @@ fun MusicAppScreen(
     var folderTreeMode by rememberSaveable { mutableStateOf(prefs.getBoolean("folder_tree_mode", true)) }
     var treeBrowsePath by rememberSaveable { mutableStateOf<String?>(null) }
     var songToShareToNearby by remember { mutableStateOf<Song?>(null) }
+    var songToShareCard by remember { mutableStateOf<Song?>(null) }
     var activeQualityFilter by rememberSaveable { mutableStateOf("") }
     var isMultiSelectMode by remember { mutableStateOf(false) }
     var selectedSongPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -1095,8 +1099,14 @@ fun MusicAppScreen(
     val dialogGlassFill = rememberGlassSurfaceStyle(strong = true).fill
     val homeTutorialVisible = showHomeTutorial && !showFullScreenPlayer &&
         !showSettingsScreen && !showNearbyScreen && !showNetworkSourcesScreen && !showAboutScreen
-    val hasRootDialog = !showFullScreenPlayer &&
-        (GlassBackdropTracker.activeDialogCount.intValue > 0 || homeTutorialVisible || showOutputDeviceSheet || showHomeEqDialog)
+    val hasRootDialog = !showFullScreenPlayer && (
+        GlassBackdropTracker.activeDialogCount.intValue > 0 ||
+            homeTutorialVisible ||
+            showOutputDeviceSheet ||
+            showHomeEqDialog ||
+            songToShareCard != null ||
+            songToShareToNearby != null
+        )
     val dialogBlurRadius by animateFloatAsState(
         targetValue = if (hasRootDialog) 26f else 0f,
         animationSpec = tween(240, easing = FastOutSlowInEasing),
@@ -1714,6 +1724,7 @@ fun MusicAppScreen(
                                                             onPlayNext = { onSongPlayNextAction(song) },
                                                             onAddToPlaylist = { songToAddToPlaylist = song },
                                                             onDelete = { onSongDeleteAction(song) },
+                                                            onShareSong = { songToShareCard = song },
                                                             onShareToNearby = {
                                                                 scope.launch {
                                                                     val liveDevices = NsdHelper.discovered.value
@@ -1967,6 +1978,7 @@ fun MusicAppScreen(
                                         onPlayNext = onSongPlayNextAction,
                                         onAddToPlaylist = { songToAddToPlaylist = it },
                                         onDelete = onSongDeleteAction,
+                                        onShareSong = { songToShareCard = it },
                                         onShareToNearby = { song ->
                                             scope.launch {
                                                 val liveDevices = NsdHelper.discovered.value
@@ -2163,6 +2175,7 @@ fun MusicAppScreen(
                                         onPlayNext = onSongPlayNextAction,
                                         onAddToPlaylist = { songToAddToPlaylist = it },
                                         onDelete = onSongDeleteAction,
+                                        onShareSong = { songToShareCard = it },
                                         onShareToNearby = { song ->
                                             scope.launch {
                                                 val liveDevices = NsdHelper.discovered.value
@@ -2347,6 +2360,7 @@ fun MusicAppScreen(
                                         onPlayNext = onSongPlayNextAction,
                                         onAddToPlaylist = { songToAddToPlaylist = it },
                                         onDelete = onSongDeleteAction,
+                                        onShareSong = { songToShareCard = it },
                                         onShareToNearby = { song ->
                                             scope.launch {
                                                 val liveDevices = NsdHelper.discovered.value
@@ -2406,6 +2420,7 @@ fun MusicAppScreen(
                                                 onPlayNext = onSongPlayNextAction,
                                                 onAddToPlaylist = { songToAddToPlaylist = it },
                                                 onDelete = onSongDeleteAction,
+                                                onShareSong = { songToShareCard = it },
                                                 onShareToNearby = { song ->
                                                     scope.launch {
                                                         val liveDevices = NsdHelper.discovered.value
@@ -2819,6 +2834,7 @@ fun MusicAppScreen(
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         },
+                                        onShareSong = { songToShareCard = it },
                                         onShareToNearby = { song ->
                                             scope.launch {
                                                 val liveDevices = NsdHelper.discovered.value
@@ -2920,6 +2936,7 @@ fun MusicAppScreen(
                                                 }
                                             }
                                         },
+                                        onShareSong = { songToShareCard = it },
                                         onShareToNearby = { song ->
                                             scope.launch {
                                                 val liveDevices = NsdHelper.discovered.value
@@ -3121,6 +3138,31 @@ fun MusicAppScreen(
         )
     }
     if (showHomeEqDialog) EqDialog(onDismiss = { showHomeEqDialog = false })
+
+    val receivedNfcTrack by NfcSongShareManager.pendingReceivedTrack.collectAsState()
+    receivedNfcTrack?.let { payload ->
+        val localMatch = remember(payload, allSongs) {
+            NfcSongShareManager.findLocalLibraryMatch(allSongs, payload)
+        }
+        NfcReceivedTrackCardDialog(
+            payload = payload,
+            localMatch = localMatch,
+            dialogGlassFill = dialogGlassFill,
+            onPlayLocal = { matched ->
+                NfcSongShareManager.consumeReceivedTrack()
+                val matchIdx = allSongs.indexOfFirst { it.data == matched.data }
+                val queue = if (matchIdx >= 0) allSongs else listOf(matched)
+                onSongClickAction(matched, matchIdx.coerceAtLeast(0), queue)
+                showFullScreenPlayer = true
+            },
+            onSearchLibrary = { cleanTitle ->
+                NfcSongShareManager.consumeReceivedTrack()
+                searchQuery = cleanTitle
+                showFullScreenPlayer = false
+            },
+            onDismiss = { NfcSongShareManager.consumeReceivedTrack() }
+        )
+    }
 
     BackHandler(enabled = searchQuery.isNotEmpty() && !showFullScreenPlayer) { searchQuery = "" }
 
@@ -3414,6 +3456,50 @@ fun MusicAppScreen(
             song = song,
             onDismiss = { songToShareToNearby = null }
         )
+    }
+
+    var shareCardSpec by remember(songToShareCard?.data) {
+        mutableStateOf(songToShareCard?.let { AudioCache.quickSpec(it) })
+    }
+    var shareCardLyrics by remember(songToShareCard?.data) { mutableStateOf<List<LrcLine>>(emptyList()) }
+    var shareCardPalette by remember(songToShareCard?.data) { mutableStateOf<AlbumPalette?>(null) }
+    LaunchedEffect(songToShareCard?.data) {
+        val target = songToShareCard ?: return@LaunchedEffect
+        val memSpec = AudioCache.getFromMemory(target.data)?.spec
+        if (memSpec != null) shareCardSpec = memSpec
+        withContext(Dispatchers.IO) {
+            val diskInfo = AudioCache.loadFromDisk(context, target)
+            if (diskInfo?.spec != null) shareCardSpec = diskInfo.spec
+            val lines = runCatching { LrcParser.parse(target.data) }.getOrDefault(emptyList())
+            val bmp = CoverArtCache.loadAnyLocal(context, target.data)
+            val pal = bmp?.let { CoverColorExtractor.extract(it, target.data.hashCode()) }
+            withContext(Dispatchers.Main) {
+                if (songToShareCard?.data == target.data) {
+                    shareCardLyrics = lines
+                    shareCardPalette = pal
+                }
+            }
+        }
+    }
+    BackHandler(enabled = songToShareCard != null) { songToShareCard = null }
+    InlineOverlayCard(
+        visible = songToShareCard != null,
+        onDismiss = { songToShareCard = null }
+    ) {
+        val target = songToShareCard
+        if (target != null) {
+            ShareCardSheetContent(
+                audioPath = target.data,
+                title = target.title,
+                artist = target.artist,
+                album = target.album,
+                spec = shareCardSpec,
+                lrcLines = shareCardLyrics,
+                currentLyricIndex = 0,
+                albumPalette = shareCardPalette,
+                onClose = { songToShareCard = null }
+            )
+        }
     }
 
     SyncSelectionAndProgressDialogs(

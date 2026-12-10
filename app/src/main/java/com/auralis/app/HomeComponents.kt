@@ -532,6 +532,7 @@ fun SongItemUI(
     onAddToPlaylist: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onDelete: () -> Unit,
+    onShareSong: (() -> Unit)? = null,
     onShareToNearby: (() -> Unit)? = null,
     onRequestImportLrc: ((Song) -> Unit)? = null,
     selectionMode: Boolean = false,
@@ -602,6 +603,13 @@ fun SongItemUI(
                 text = { Text(stringResource(R.string.action_import_lrc_lyrics)) },
                 leadingIcon = { Icon(Icons.Filled.Subtitles, null) },
                 onClick = { closeAllMenus(); onRequestImportLrc(song) }
+            )
+        }
+        if (onShareSong != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_share_song)) },
+                leadingIcon = { Icon(Icons.Filled.Share, null) },
+                onClick = { closeAllMenus(); onShareSong() }
             )
         }
         if (onShareToNearby != null) {

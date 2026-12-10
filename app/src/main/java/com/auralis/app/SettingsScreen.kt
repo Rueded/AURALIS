@@ -1339,6 +1339,27 @@ fun SettingsScreen(
                                 )
                             )
                             SettingsDivider()
+                            if (NfcSongShareManager.isNfcSupported(context)) {
+                                var nfcAutoReceive by remember(syncRestoreEpoch) {
+                                    mutableStateOf(prefs.getBoolean(NfcSongShareManager.KEY_AUTO_RECEIVE, true))
+                                }
+                                val activity = LocalActivity.current
+                                SettingToggleRow(
+                                    item = SettingToggleItem(
+                                        icon = Icons.Filled.Nfc,
+                                        iconTint = accent,
+                                        title = stringResource(R.string.nfc_auto_receive_title),
+                                        subtitle = stringResource(R.string.nfc_auto_receive_subtitle),
+                                        checked = nfcAutoReceive,
+                                        onToggle = {
+                                            nfcAutoReceive = it
+                                            prefs.edit().putBoolean(NfcSongShareManager.KEY_AUTO_RECEIVE, it).apply()
+                                            NfcSongShareManager.syncForegroundPassiveReceive(activity)
+                                        }
+                                    )
+                                )
+                                SettingsDivider()
+                            }
                             SettingsClickRow(
                                 icon = Icons.Outlined.Wifi,
                                 iconTint = mutedIcon,

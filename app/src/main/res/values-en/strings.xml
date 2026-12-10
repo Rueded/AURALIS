@@ -1124,4 +1124,63 @@
     <string name="lan_pair_pin_refresh">Rotate PIN</string>
     <string name="lan_pair_pin_input_label">Peer 6-digit PIN (for manual IP pairing)</string>
     <string name="lan_pair_pin_hint">Protects /list, /download, and /push on LAN</string>
+
+    <!-- NFC Tap-to-Share -->
+    <string name="nfc_service_desc">AURALIS NFC Song Card Service</string>
+    <string name="nfc_service_group_desc">NFC Song Card &amp; Target App Link</string>
+    <string name="nfc_share_btn">NFC Tap</string>
+    <string name="nfc_panel_title">NFC Tap-to-Share</string>
+    <string name="nfc_mode_send">Tap to Send</string>
+    <string name="nfc_mode_sticker">Write Sticker</string>
+    <string name="nfc_sticker_pill">Sticker</string>
+    <string name="nfc_auto_receive_title">Auto-receive NFC tracks in foreground</string>
+    <string name="nfc_auto_receive_subtitle">Keeps AURALIS in passive read-only mode whenever open; HCE card emulation activates only inside the share sheet and stops cleanly on exit</string>
+    <string name="nfc_send_hint">Touch phones back-to-back near the NFC antenna to send the track card and open %1$s. Works on any phone with AURALIS open or native NFC.</string>
+    <string name="nfc_sticker_hint">Hold a blank NTAG213/215/216 NFC sticker against the back of your phone to write a permanent tap-to-play card.</string>
+    <string name="nfc_disabled_warning">NFC is turned off in system settings.</string>
+    <string name="nfc_open_settings">Enable NFC</string>
+    <string name="nfc_target_app_label">Preferred Target Music App</string>
+    <string name="nfc_peer_read_success">Peer phone read the song card!</string>
+    <string name="nfc_receive_success_toast">Received "%1$s"</string>
+    <string name="nfc_read_failed_toast">Could not read NFC tag, please hold steady and retry</string>
+    <string name="nfc_tag_no_ndef">No readable track card found on this NFC tag</string>
+    <string name="nfc_tag_read_only">This NFC sticker is read-only</string>
+    <string name="nfc_tag_too_small">Sticker too small (needs %1$d B, capacity %2$d B)</string>
+    <string name="nfc_tag_unsupported">Tag cannot be formatted for NDEF</string>
+    <string name="nfc_write_sticker_ok">Written to NFC sticker! Tap with any NFC phone to open.</string>
+    <string name="nfc_write_sticker_failed">Failed to write NFC sticker, keep steady and retry</string>
+    <string name="nfc_received_dialog_title">NFC Song Card Received</string>
+    <string name="nfc_received_local_match_badge">In Your Library · Play now?</string>
+    <string name="nfc_received_play_local">Play from Library</string>
+    <string name="nfc_received_search_library">Search in Library</string>
+    <string name="nfc_received_save_card">Share / Save Card</string>
+    <string name="nfc_received_open_app">Open in %1$s</string>
+    <string name="nfc_local_not_found">No matching "%1$s" in your local library yet—open it directly in the target app instead.</string>
+
+    <!-- About Permissions & Privacy Transparency -->
+    <string name="about_permissions_title">Permissions &amp; Privacy Transparency</string>
+    <string name="about_permissions_desc">AURALIS contains zero analytics SDKs, zero ads, and does NOT request microphone access (RECORD_AUDIO has been completely removed). Core playback, 64-bit DSP EQ, and metadata indexing run 100% locally.</string>
+    <string name="about_permissions_expand">Inspect all permissions (%1$d)</string>
+    <string name="about_permissions_collapse">Collapse list</string>
+    <string name="perm_status_granted">Granted</string>
+    <string name="perm_status_optional_ungranted">Not granted (optional)</string>
+    <string name="perm_status_normal">Action-scoped only</string>
+    <string name="perm_status_legacy_only">Not used on Android 13+</string>
+    <string name="perm_audio_title">Music &amp; Audio Access (READ_MEDIA_AUDIO)</string>
+    <string name="perm_audio_desc">Scans and plays audio files and embedded tags from your chosen local folders. Even if denied, single tracks can be opened via the system picker.</string>
+    <string name="perm_all_files_title">All Files Access (MANAGE_EXTERNAL_STORAGE)</string>
+    <string name="perm_all_files_desc">Optional: used only for sidecar .lrc lyrics editing, CUE sheets, and native DSD512 file handles. Local playback works without it.</string>
+    <string name="perm_notif_title">Notifications &amp; Foreground Service</string>
+    <string name="perm_notif_desc">Displays lock-screen/shade media controls and keeps background playback alive reliably.</string>
+    <string name="perm_network_title">Network &amp; LAN (INTERNET / Wi-Fi Multicast)</string>
+    <string name="perm_network_desc">Used strictly when you enable online lyrics/cover lookup, WebDAV/SMB/Subsonic NAS sources, DLNA casting, Listen Together, LAN transfer, or Google Drive backup.</string>
+    <string name="perm_nearby_title">Nearby &amp; Bluetooth Discovery (NEARBY / BLUETOOTH*)</string>
+    <string name="perm_nearby_desc">Used only when tapping Nearby Share to discover peer devices (marked neverForLocation; Android 12 and below mandates location permission for peer scans—GPS location is never read or stored).</string>
+    <string name="perm_overlay_title">Display Over Other Apps (SYSTEM_ALERT_WINDOW)</string>
+    <string name="perm_overlay_desc">Optional: requested only if you manually enable Floating Desktop Lyrics in Settings.</string>
+    <string name="perm_install_title">Install Updates (REQUEST_INSTALL_PACKAGES)</string>
+    <string name="perm_install_desc">Invokes the Android package installer only when you manually trigger an in-app GitHub Release update.</string>
+    <string name="perm_nfc_title">NFC Tap-to-Share (NFC)</string>
+    <string name="perm_nfc_desc">Used solely inside the Share Sheet to emulate an NDEF song card or write blank NTAG music stickers; never reads payment cards or access badges.</string>
+    <string name="perm_no_mic_badge">RECORD_AUDIO removed — spectrum analyzer taps internal ExoPlayer PCM directly</string>
 </resources>

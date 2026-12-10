@@ -379,6 +379,21 @@ Bit-perfect 让音频绕过系统混音器直达 USB DAC，系统级音效没有
 
 <br>
 
+## 权限与隐私透明清单
+
+AURALIS 无统计 SDK、无广告，**已彻底移除 `RECORD_AUDIO` 麦克风录音权限**（频谱与律动直接从 ExoPlayer 内部 PCM 流读取）。所有核心本地播放、64-bit DSP 均衡与标签索引均在本地完成：
+
+| 权限 | 用途说明 | 不给/关闭的影响 |
+|---|---|---|
+| `READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE` | 扫描与播放本地音乐文件及内嵌标签 | 仍可通过文件管理器单首打开 |
+| `MANAGE_EXTERNAL_STORAGE` | 仅用于同目录 `.lrc` 歌词读写、CUE 分轨及 DSD512 原生句柄（可选） | 不授权仍可正常听歌 |
+| `POST_NOTIFICATIONS` / 前台服务 | 显示锁屏与通知栏媒体控制、保持后台播放稳定 | 仅影响通知控制显示 |
+| `INTERNET` / Wi-Fi 多播 | 仅在开启在线歌词/封面、WebDAV/SMB/Subsonic NAS、DLNA 投屏、局域网一起听/传歌或 Drive 备份时使用 | 本地听歌完全离线可用 |
+| `NEARBY_WIFI_DEVICES` / `BLUETOOTH*` | 仅用于主动点开「附近传歌」时点对点发现身边设备（声明 `neverForLocation`，Android 12 及以下按系统要求附带定位） | 不点附近传歌不采集也不触发 |
+| `SYSTEM_ALERT_WINDOW` | 仅在手动开启「桌面悬浮歌词」时申请（可选） | 不开即不请求 |
+| `REQUEST_INSTALL_PACKAGES` | 仅在你手动点击 GitHub Releases 应用内下载安装包时调起系统安装器 | 可手动浏览器下载安装 |
+| `NFC` | 仅用于分享歌曲页「NFC 碰一碰传歌」与写实体 NFC 贴纸，绝不读取银行卡或门禁卡 | 无 NFC 硬件也可正常安装 |
+
 ## USB DAC 兼容性反馈
 
 可以在 **设置 → 音频质量 → 音频链路自检 → 复制诊断报告** 一键导出硬件接口与 Bit-Perfect / DoP 实际表现，并通过仓库的 [USB DAC 兼容性 Issue 模板](https://github.com/Rueded/AURALIS/issues/new/choose) 提交实测型号。

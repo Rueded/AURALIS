@@ -1,10 +1,21 @@
 package com.auralis.app
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import androidx.core.content.ContextCompat
 import com.auralis.app.BuildConfig
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -312,8 +323,72 @@ fun AboutScreen(onBack: () -> Unit) {
                 }
             }
 
-            // ── 隐私说明 ─────────────────────────────────────────
+            // ── 隐私与权限透明清单 ─────────────────────────────────
             item {
+                var showPermissionsDetail by remember { mutableStateOf(false) }
+                val audioGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_AUDIO
+                    else Manifest.permission.READ_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+                val allFilesGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Environment.isExternalStorageManager()
+                } else true
+                val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                } else true
+                val overlayGranted = Settings.canDrawOverlays(context)
+                val nearbyGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
+                } else {
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                }
+
+                val permissionItems = remember(audioGranted, allFilesGranted, notifGranted, overlayGranted, nearbyGranted) {
+                    listOf(
+                        Triple(
+                            R.string.perm_audio_title,
+                            R.string.perm_audio_desc,
+                            if (audioGranted) R.string.perm_status_granted else R.string.perm_status_optional_ungranted
+                        ),
+                        Triple(
+                            R.string.perm_all_files_title,
+                            R.string.perm_all_files_desc,
+                            if (allFilesGranted) R.string.perm_status_granted else R.string.perm_status_optional_ungranted
+                        ),
+                        Triple(
+                            R.string.perm_notif_title,
+                            R.string.perm_notif_desc,
+                            if (notifGranted) R.string.perm_status_granted else R.string.perm_status_optional_ungranted
+                        ),
+                        Triple(
+                            R.string.perm_network_title,
+                            R.string.perm_network_desc,
+                            R.string.perm_status_normal
+                        ),
+                        Triple(
+                            R.string.perm_nearby_title,
+                            R.string.perm_nearby_desc,
+                            if (nearbyGranted) R.string.perm_status_granted else R.string.perm_status_optional_ungranted
+                        ),
+                        Triple(
+                            R.string.perm_overlay_title,
+                            R.string.perm_overlay_desc,
+                            if (overlayGranted) R.string.perm_status_granted else R.string.perm_status_optional_ungranted
+                        ),
+                        Triple(
+                            R.string.perm_install_title,
+                            R.string.perm_install_desc,
+                            R.string.perm_status_normal
+                        ),
+                        Triple(
+                            R.string.perm_nfc_title,
+                            R.string.perm_nfc_desc,
+                            R.string.perm_status_normal
+                        )
+                    )
+                }
+
                 AboutGlassCard(
                     title = stringResource(R.string.privacy_title),
                     icon = Icons.Outlined.Shield
@@ -324,6 +399,117 @@ fun AboutScreen(onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 22.sp
                     )
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF00C853).copy(alpha = 0.12f),
+                        border = BorderStroke(0.7.dp, Color(0xFF00E676).copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.VerifiedUser,
+                                contentDescription = null,
+                                tint = Color(0xFF00E676),
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                stringResource(R.string.perm_no_mic_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF69F0AE),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        stringResource(R.string.about_permissions_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 19.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { showPermissionsDetail = !showPermissionsDetail },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            if (showPermissionsDetail) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (showPermissionsDetail) stringResource(R.string.about_permissions_collapse)
+                            else stringResource(R.string.about_permissions_expand, permissionItems.size),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = showPermissionsDetail,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            permissionItems.forEach { (titleRes, descRes, statusRes) ->
+                                val isGrantedStatus = statusRes == R.string.perm_status_granted
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.White.copy(alpha = 0.04f),
+                                    border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.08f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                stringResource(titleRes),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (isGrantedStatus) Color(0xFF00C853).copy(alpha = 0.16f)
+                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                            ) {
+                                                Text(
+                                                    stringResource(statusRes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    color = if (isGrantedStatus) Color(0xFF69F0AE)
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            stringResource(descRes),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            lineHeight = 18.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

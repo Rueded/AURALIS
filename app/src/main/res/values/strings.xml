@@ -1115,4 +1115,63 @@
     <string name="lan_pair_pin_refresh">刷新配对码</string>
     <string name="lan_pair_pin_input_label">对方 6 位配对码（手动连接必填）</string>
     <string name="lan_pair_pin_hint">仅同局域网授权设备可见曲目与下载</string>
+
+    <!-- NFC 碰一碰传歌 -->
+    <string name="nfc_service_desc">AURALIS NFC 碰一碰传歌服务</string>
+    <string name="nfc_service_group_desc">NFC 音乐名片与平台直达链接</string>
+    <string name="nfc_share_btn">NFC 碰一碰</string>
+    <string name="nfc_panel_title">NFC 碰一碰传歌</string>
+    <string name="nfc_mode_send">碰一碰发送</string>
+    <string name="nfc_mode_sticker">写 NFC 贴纸</string>
+    <string name="nfc_sticker_pill">贴纸模式</string>
+    <string name="nfc_auto_receive_title">前台自动接收 NFC 碰一碰歌曲</string>
+    <string name="nfc_auto_receive_subtitle">打开 AURALIS 时自动处于只读收歌待机状态；仅在分享面板打开时才模拟发卡，退出应用即彻底关闭</string>
+    <string name="nfc_send_hint">手机背部轻贴好友手机即可传歌名片并跳转「%1$s」；对方开着 AURALIS 或系统桌面均可识别</string>
+    <string name="nfc_sticker_hint">将空白 NTAG213/215/216 贴纸贴近手机背面，即可把这首歌写入实体贴纸一碰播放</string>
+    <string name="nfc_disabled_warning">系统 NFC 未开启，请先打开手机 NFC 开关</string>
+    <string name="nfc_open_settings">开启 NFC</string>
+    <string name="nfc_target_app_label">接收端优先打开 App</string>
+    <string name="nfc_peer_read_success">对方已成功读取歌曲卡片！</string>
+    <string name="nfc_receive_success_toast">已接收「%1$s」</string>
+    <string name="nfc_read_failed_toast">读取 NFC 标签失败，请重新贴近</string>
+    <string name="nfc_tag_no_ndef">未在该标签中发现可读的歌曲名片</string>
+    <string name="nfc_tag_read_only">该 NFC 贴纸为只读状态，无法写入</string>
+    <string name="nfc_tag_too_small">贴纸容量不足（需要 %1$d B，实际 %2$d B）</string>
+    <string name="nfc_tag_unsupported">不支持格式化该类型的 NFC 标签</string>
+    <string name="nfc_write_sticker_ok">已写入实体 NFC 贴纸！任意支持 NFC 的手机一碰即可打开</string>
+    <string name="nfc_write_sticker_failed">写入贴纸失败，请贴紧后重试</string>
+    <string name="nfc_received_dialog_title">收到 NFC 碰一碰分享</string>
+    <string name="nfc_received_local_match_badge">曲库已收录 · 是否立即播放？</string>
+    <string name="nfc_received_play_local">立即播放本地曲目</string>
+    <string name="nfc_received_search_library">在曲库中搜索</string>
+    <string name="nfc_received_save_card">生成 / 分享卡片</string>
+    <string name="nfc_received_open_app">在 %1$s 中打开</string>
+    <string name="nfc_local_not_found">本地曲库暂未找到「%1$s」，可直接在目标音乐 App 打开</string>
+
+    <!-- 关于页权限与隐私透明清单 -->
+    <string name="about_permissions_title">权限详情与用途透明清单</string>
+    <string name="about_permissions_desc">AURALIS 无统计 SDK、无广告、不申请麦克风录音（RECORD_AUDIO 已彻底移除）。所有核心播放、DSP 均衡与数据库完全在本地运行。</string>
+    <string name="about_permissions_expand">查看全部权限说明（%1$d 项）</string>
+    <string name="about_permissions_collapse">收起权限清单</string>
+    <string name="perm_status_granted">已授权</string>
+    <string name="perm_status_optional_ungranted">未授权（不影响本地听歌）</string>
+    <string name="perm_status_normal">安装即用 · 仅交互时触发</string>
+    <string name="perm_status_legacy_only">Android 13+ 已豁免</string>
+    <string name="perm_audio_title">音频媒体读取（READ_MEDIA_AUDIO）</string>
+    <string name="perm_audio_desc">扫描并播放设备本地音乐目录中的音频文件与内嵌标签。拒绝后可通过系统文件选择器单首打开。</string>
+    <string name="perm_all_files_title">所有文件管理（MANAGE_EXTERNAL_STORAGE）</string>
+    <string name="perm_all_files_desc">可选权限：仅用于在同目录读写 .lrc 歌词文件、CUE 分轨及 DSD512 原生访问。不授权仍可正常听歌。</string>
+    <string name="perm_notif_title">通知与前台服务（POST_NOTIFICATIONS）</string>
+    <string name="perm_notif_desc">用于在锁屏和状态栏显示播放控制卡片，以及确保后台持续播放不被系统强杀。</string>
+    <string name="perm_network_title">网络与局域网（INTERNET / Wi-Fi 多播）</string>
+    <string name="perm_network_desc">仅在您开启在线歌词/封面匹配、挂载 WebDAV/SMB/Subsonic NAS 曲库、DLNA 投屏、局域网一起听/传歌或 Drive 云备份时使用。</string>
+    <string name="perm_nearby_title">蓝牙与附近设备（NEARBY / BLUETOOTH*）</string>
+    <string name="perm_nearby_desc">仅用于点击「附近传歌」时点对点发现身边设备，均声明 neverForLocation；Android 12 及以下系统规则额外要求定位权限，绝不采集地理位置。</string>
+    <string name="perm_overlay_title">悬浮窗权限（SYSTEM_ALERT_WINDOW）</string>
+    <string name="perm_overlay_desc">可选权限：仅在设置中手动开启「桌面悬浮歌词」时请求。</string>
+    <string name="perm_install_title">安装更新包（REQUEST_INSTALL_PACKAGES）</string>
+    <string name="perm_install_desc">仅当你在设置中主动点击「应用内下载 GitHub 新版本 APK 安装」时由系统调用安装器。</string>
+    <string name="perm_nfc_title">NFC 碰一碰分享（NFC）</string>
+    <string name="perm_nfc_desc">仅用于在分享歌曲页开启「碰一碰传歌」模拟歌曲名片或读写空白 NFC 贴纸，绝不读取银行卡或门禁卡。</string>
+    <string name="perm_no_mic_badge">已彻底移除麦克风录音权限（频谱直采 ExoPlayer PCM 流）</string>
 </resources>

@@ -1,40 +1,63 @@
 package com.auralis.app
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.*
 import android.net.Uri
+import android.nfc.NfcAdapter
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.widget.Toast
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -42,15 +65,16 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
 
 /** 分享卡片模式：封面海报 vs 歌词金句。 */
-private enum class ShareCardMode { COVER, LYRICS }
+internal enum class ShareCardMode { COVER, LYRICS }
 
 /** 分享卡片底色风格：专辑流光渐变 vs 黑曜石极简暗底。 */
-private enum class ShareCardBgStyle { COVER_GLOW, OBSIDIAN }
+internal enum class ShareCardBgStyle { COVER_GLOW, OBSIDIAN }
 
 /** 分享卡片二维码可选平台（优先直达单曲页，未命中时优雅回退精确搜歌）。 */
 enum class ShareQrPlatform(val labelRes: Int) {
@@ -178,17 +202,6 @@ fun ShareCardSheetContent(
     var resolvedDirectUrl by remember(audioPath, qrPlatform) { mutableStateOf<String?>(null) }
     var isResolvingQrLink by remember(audioPath, qrPlatform) { mutableStateOf(false) }
 
-    LaunchedEffect(showQrCode, qrPlatform, title, artist, audioPath) {
-        if (!showQrCode) {
-            resolvedDirectUrl = null
-            isResolvingQrLink = false
-            return@LaunchedEffect
-        }
-        isResolvingQrLink = true
-        resolvedDirectUrl = CoverFetcher.resolveShareLinkForPlatform(context, qrPlatform, title, artist)
-        isResolvingQrLink = false
-    }
-
     // 默认选中当前播放行（或长按指定的歌词行）及紧随其后的一句非空歌词，方便用户点一下即可直接出图
     var selectedIndices by remember(audioPath, hasLyrics, initialLyricIndex) {
         mutableStateOf<List<Int>>(
@@ -225,6 +238,19 @@ fun ShareCardSheetContent(
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isExporting by remember { mutableStateOf(false) }
+    var showNfcStudio by remember { mutableStateOf(false) }
+    val nfcSupported = remember { NfcSongShareManager.isNfcSupported(context) }
+
+    LaunchedEffect(showQrCode, showNfcStudio, qrPlatform, title, artist, audioPath) {
+        if (!showQrCode && !showNfcStudio) {
+            resolvedDirectUrl = null
+            isResolvingQrLink = false
+            return@LaunchedEffect
+        }
+        isResolvingQrLink = true
+        resolvedDirectUrl = CoverFetcher.resolveShareLinkForPlatform(context, qrPlatform, title, artist)
+        isResolvingQrLink = false
+    }
 
     LaunchedEffect(
         audioPath, title, artist, album, specLabel,
@@ -515,10 +541,10 @@ fun ShareCardSheetContent(
 
         Spacer(Modifier.height(14.dp))
 
-        // 底部操作栏：复制文本 + 系统图片分享
+        // 底部操作栏：复制文本 + NFC 碰一碰 + 系统图片分享
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedButton(
                 onClick = {
@@ -535,11 +561,23 @@ fun ShareCardSheetContent(
                     Toast.makeText(context, context.getString(R.string.share_copied_toast), Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
             ) {
                 Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(stringResource(R.string.share_action_copy), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+
+            if (nfcSupported) {
+                FilledTonalButton(
+                    onClick = { showNfcStudio = true },
+                    modifier = Modifier.weight(1.05f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                ) {
+                    Icon(Icons.Filled.Nfc, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(stringResource(R.string.nfc_share_btn), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
             }
 
             Button(
@@ -591,7 +629,575 @@ fun ShareCardSheetContent(
                     Icon(Icons.Filled.Share, null, Modifier.size(16.dp))
                 }
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.share_action_image), maxLines = 1)
+                Text(stringResource(R.string.share_action_image), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+
+    if (showNfcStudio) {
+        val activeShareLyrics = if (mode == ShareCardMode.LYRICS) selectedLines.take(2) else emptyList()
+        NfcShareStudioDialog(
+            title = title,
+            artist = artist,
+            album = album,
+            coverBitmap = coverBitmap,
+            albumPalette = albumPalette,
+            specLabel = if (showSpecBadge) specLabel else null,
+            cardMode = mode,
+            bgStyle = bgStyle,
+            sharedLyrics = activeShareLyrics.map { it.text },
+            sharedTranslations = if (showTranslation) {
+                activeShareLyrics.map { it.translation.orEmpty() }
+            } else {
+                emptyList()
+            },
+            selectedPlatform = qrPlatform,
+            directMatchedUrl = resolvedDirectUrl,
+            onSelectPlatform = { platform ->
+                qrPlatform = platform
+                prefs.edit().putString("share_qr_platform", platform.name).apply()
+            },
+            onDismiss = { showNfcStudio = false }
+        )
+    }
+}
+
+/**
+ * Precision dark charcoal vinyl artwork placeholder with metallic micro-grooves
+ * and titanium spindle—replaces random rainbow hash tiles whenever cover art is unavailable.
+ */
+@Composable
+internal fun ObsidianVinylFallbackArt(
+    modifier: Modifier = Modifier,
+    discFraction: Float = 0.74f
+) {
+    Box(
+        modifier = modifier.background(
+            Brush.linearGradient(
+                listOf(Color(0xFF1E232D), Color(0xFF0D0F14))
+            )
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val r = (size.minDimension * 0.5f) * discFraction
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF1F2430), Color(0xFF0C0E13)),
+                    center = c,
+                    radius = r
+                ),
+                radius = r,
+                center = c
+            )
+            drawCircle(
+                color = Color(0xFFD6DFEE).copy(alpha = 0.22f),
+                radius = r,
+                center = c,
+                style = Stroke(width = 1.dp.toPx())
+            )
+            // Subtle vinyl micro-grooves
+            for (step in listOf(0.82f, 0.68f, 0.54f)) {
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.08f),
+                    radius = r * step,
+                    center = c,
+                    style = Stroke(width = 0.7.dp.toPx())
+                )
+            }
+            // Diagonal silver light sheen arc
+            drawArc(
+                color = Color(0xFFD6DFEE).copy(alpha = 0.20f),
+                startAngle = 210f,
+                sweepAngle = 52f,
+                useCenter = false,
+                topLeft = Offset(c.x - r * 0.74f, c.y - r * 0.74f),
+                size = androidx.compose.ui.geometry.Size(r * 1.48f, r * 1.48f),
+                style = Stroke(width = 1.4.dp.toPx())
+            )
+            // Titanium center label & spindle
+            drawCircle(
+                color = Color(0xFF282E3B),
+                radius = r * 0.28f,
+                center = c
+            )
+            drawCircle(
+                color = Color(0xFFD6DFEE).copy(alpha = 0.45f),
+                radius = r * 0.28f,
+                center = c,
+                style = Stroke(width = 0.8.dp.toPx())
+            )
+            drawCircle(
+                color = Color(0xFFD6DFEE),
+                radius = (r * 0.08f).coerceAtLeast(1.8.dp.toPx()),
+                center = c
+            )
+        }
+    }
+}
+
+@Composable
+private fun NfcShareStudioDialog(
+    title: String,
+    artist: String,
+    album: String,
+    coverBitmap: Bitmap?,
+    albumPalette: AlbumPalette?,
+    specLabel: String?,
+    cardMode: ShareCardMode,
+    bgStyle: ShareCardBgStyle,
+    sharedLyrics: List<String>,
+    sharedTranslations: List<String>,
+    selectedPlatform: ShareQrPlatform,
+    directMatchedUrl: String?,
+    onSelectPlatform: (ShareQrPlatform) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val haptics = rememberAuralisHaptics()
+    val glass = rememberGlassSurfaceStyle(strong = true)
+    var writeStickerMode by remember { mutableStateOf(false) }
+    var nfcEnabled by remember { mutableStateOf(NfcSongShareManager.isNfcEnabled(context)) }
+    var resumeTick by remember { mutableIntStateOf(0) }
+    var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val lastTapAt by NfcSongShareManager.lastTapEventAtMs.collectAsState()
+    var peerDelivered by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        nfcEnabled = NfcSongShareManager.isNfcEnabled(context)
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                nfcEnabled = NfcSongShareManager.isNfcEnabled(context)
+                resumeTick += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
+        val nfcReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == NfcAdapter.ACTION_ADAPTER_STATE_CHANGED) {
+                    val state = intent.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE, -1)
+                    nfcEnabled = state == NfcAdapter.STATE_ON || NfcSongShareManager.isNfcEnabled(context)
+                    if (state == NfcAdapter.STATE_ON) {
+                        resumeTick += 1
+                    }
+                }
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                nfcReceiver,
+                IntentFilter(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            runCatching { context.unregisterReceiver(nfcReceiver) }
+        }
+    }
+
+    val themeAccent = MaterialTheme.colorScheme.primary
+    val platinumSilver = Color(0xFFD6DFEE)
+    val auroraColor = if (coverBitmap != null && albumPalette != null) {
+        albumPalette.primary.ensureReadableOnDark(0.65f)
+    } else {
+        themeAccent
+    }
+    val coverImg = remember(coverBitmap) { coverBitmap?.asImageBitmap() }
+
+    val outgoingUrl = remember(selectedPlatform, title, artist, directMatchedUrl) {
+        directMatchedUrl ?: ShareCardQrHelper.buildSearchUrl(selectedPlatform, title, artist)
+    }
+    val payload = remember(
+        title, artist, album, selectedPlatform, outgoingUrl, specLabel,
+        cardMode, bgStyle, sharedLyrics, sharedTranslations
+    ) {
+        NfcTrackSharePayload(
+            title = title,
+            artist = artist,
+            album = album,
+            platform = selectedPlatform,
+            url = outgoingUrl,
+            specLabel = specLabel,
+            cardMode = cardMode.name,
+            bgStyle = bgStyle.name,
+            lyrics = sharedLyrics,
+            lyricTranslations = sharedTranslations
+        )
+    }
+
+    LaunchedEffect(lastTapAt) {
+        if (lastTapAt > 0L && !writeStickerMode) {
+            peerDelivered = true
+            haptics.confirm()
+            statusBanner = true to context.getString(R.string.nfc_peer_read_success)
+        }
+    }
+
+    DisposableEffect(writeStickerMode, payload, nfcEnabled, resumeTick) {
+        nfcEnabled = NfcSongShareManager.isNfcEnabled(context)
+        if (nfcEnabled) {
+            if (!writeStickerMode) {
+                NfcSongShareManager.startHceBroadcast(activity, payload)
+            } else {
+                activity?.let { act ->
+                    NfcSongShareManager.enableWriteStickerMode(act, payload) { ok, msg ->
+                        if (ok) haptics.confirm()
+                        statusBanner = ok to msg
+                    }
+                }
+            }
+        }
+        onDispose {
+            NfcSongShareManager.endStudioSession(activity)
+        }
+    }
+
+    val radarTransition = rememberInfiniteTransition(label = "nfcRadar")
+    val radarPhase by radarTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "radarPhase"
+    )
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = glass.fill,
+            border = BorderStroke(0.9.dp, glass.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            ApplyDialogBlur()
+            Box(modifier = Modifier.fillMaxWidth()) {
+                // Subtle top obsidian/aurora glow unified with theme accent (never screaming red/green)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    auroraColor.copy(alpha = 0.22f),
+                                    themeAccent.copy(alpha = 0.08f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Header row: title + sticker mode toggle + close
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = themeAccent.copy(alpha = 0.16f),
+                                border = BorderStroke(0.6.dp, platinumSilver.copy(alpha = 0.28f))
+                            ) {
+                                Icon(
+                                    Icons.Filled.Nfc,
+                                    contentDescription = null,
+                                    tint = platinumSilver,
+                                    modifier = Modifier.padding(6.dp).size(15.dp)
+                                )
+                            }
+                            Text(
+                                text = stringResource(
+                                    if (writeStickerMode) R.string.nfc_mode_sticker else R.string.nfc_panel_title
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FilterChip(
+                                selected = writeStickerMode,
+                                onClick = {
+                                    haptics.tap()
+                                    statusBanner = null
+                                    peerDelivered = false
+                                    nfcEnabled = NfcSongShareManager.isNfcEnabled(context)
+                                    writeStickerMode = !writeStickerMode
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.Style,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        stringResource(R.string.nfc_sticker_pill),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            )
+                            IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.action_close),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // Mini song preview card (cover/vinyl + title/artist + platinum Hi-Res badge + lyric quote)
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color.White.copy(alpha = 0.05f),
+                        border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.12f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.16f)),
+                                    modifier = Modifier.size(52.dp),
+                                    color = Color(0xFF10131B)
+                                ) {
+                                    if (coverImg != null) {
+                                        Image(
+                                            bitmap = coverImg,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        ObsidianVinylFallbackArt(modifier = Modifier.fillMaxSize())
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (artist.isNotBlank()) {
+                                        Text(
+                                            text = artist,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (!specLabel.isNullOrBlank()) {
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            text = specLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 10.sp,
+                                            color = platinumSilver,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            if (cardMode == ShareCardMode.LYRICS && sharedLyrics.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                                Spacer(Modifier.height(7.dp))
+                                Text(
+                                    text = "“${sharedLyrics.joinToString(" / ")}”",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = platinumSilver.copy(alpha = 0.88f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+
+                    // Concentric 3-ring NFC acoustic radar pulse (unified obsidian-platinum / emerald when delivered)
+                    val activeRingColor = if (peerDelivered) Color(0xFF4ADE80) else themeAccent
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(126.dp)) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val center = Offset(size.width / 2f, size.height / 2f)
+                            val minR = size.minDimension * 0.26f
+                            val maxR = size.minDimension * 0.49f
+                            if (nfcEnabled) {
+                                for (i in 0..2) {
+                                    val phase = (radarPhase + i / 3f) % 1f
+                                    val radius = minR + (maxR - minR) * phase
+                                    val alpha = (1f - phase) * 0.46f
+                                    drawCircle(
+                                        color = activeRingColor.copy(alpha = alpha),
+                                        radius = radius,
+                                        center = center,
+                                        style = Stroke(width = 2.dp.toPx())
+                                    )
+                                }
+                            } else {
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.12f),
+                                    radius = maxR * 0.78f,
+                                    center = center,
+                                    style = Stroke(width = 1.5.dp.toPx())
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = activeRingColor.copy(alpha = 0.22f),
+                            border = BorderStroke(1.2.dp, activeRingColor.copy(alpha = 0.65f)),
+                            shadowElevation = 10.dp,
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = when {
+                                        peerDelivered -> Icons.Filled.CheckCircle
+                                        writeStickerMode -> Icons.Outlined.Style
+                                        else -> Icons.Filled.Nfc
+                                    },
+                                    contentDescription = null,
+                                    tint = activeRingColor,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    val platformName = stringResource(selectedPlatform.labelRes)
+                    Text(
+                        text = when {
+                            writeStickerMode -> stringResource(R.string.nfc_sticker_hint)
+                            else -> stringResource(R.string.nfc_send_hint, platformName)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 18.sp
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        stringResource(R.string.nfc_target_app_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ShareQrPlatform.entries.forEach { platform ->
+                            val isChosen = selectedPlatform == platform
+                            Surface(
+                                onClick = {
+                                    haptics.tap()
+                                    onSelectPlatform(platform)
+                                },
+                                shape = CircleShape,
+                                color = if (isChosen) themeAccent.copy(alpha = 0.18f)
+                                else Color.White.copy(alpha = 0.05f),
+                                border = BorderStroke(
+                                    width = if (isChosen) 1.1.dp else 0.7.dp,
+                                    color = if (isChosen) platinumSilver.copy(alpha = 0.72f)
+                                    else Color.White.copy(alpha = 0.12f)
+                                )
+                            ) {
+                                Text(
+                                    text = stringResource(platform.labelRes),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isChosen) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!nfcEnabled) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    stringResource(R.string.nfc_disabled_warning),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { NfcSongShareManager.openNfcSettings(context) }) {
+                                    Text(stringResource(R.string.nfc_open_settings))
+                                }
+                            }
+                        }
+                    } else if (statusBanner != null) {
+                        val (ok, msg) = statusBanner!!
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (ok) Color(0xFF00C853).copy(alpha = 0.16f)
+                            else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(
+                                0.7.dp,
+                                if (ok) Color(0xFF00E676).copy(alpha = 0.40f) else Color.Transparent
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (ok) Color(0xFF69F0AE) else MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -612,7 +1218,7 @@ private fun buildShareSpecLabel(spec: AudioSpec?, audioPath: String): String? {
     return parts.joinToString(" · ").takeIf { it.isNotBlank() }
 }
 
-private fun buildShareCopyText(
+internal fun buildShareCopyText(
     title: String,
     artist: String,
     specLabel: String?,
@@ -639,7 +1245,7 @@ private fun buildShareCopyText(
     }
 }
 
-private fun saveShareCardAndGetUri(context: Context, bmp: Bitmap): Uri? = try {
+internal fun saveShareCardAndGetUri(context: Context, bmp: Bitmap): Uri? = try {
     val dir = File(context.cacheDir, "share_cards").apply { mkdirs() }
     dir.listFiles()?.forEach { old -> old.delete() }
     val outFile = File(dir, "auralis_card_${System.currentTimeMillis()}.png")
@@ -652,7 +1258,7 @@ private fun saveShareCardAndGetUri(context: Context, bmp: Bitmap): Uri? = try {
 }
 
 /** 离屏渲染 1080×1440 高清分享卡片 PNG。 */
-private fun renderShareCardBitmap(
+internal fun renderShareCardBitmap(
     context: Context,
     title: String,
     artist: String,
@@ -978,16 +1584,30 @@ private fun drawRoundedCover(
         val dst = RectF(dx, dy, dx + drawW, dy + drawH)
         canvas.drawBitmap(cover, null, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
     } else {
-        val fallback = generateElegantColors(seedPath)
         val grad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 left, top, left + size, top + size,
-                intArrayOf(fallback[0].toArgb(), fallback[1].toArgb(), fallback[2].toArgb()),
+                intArrayOf(0xFF1F2532.toInt(), 0xFF12151C.toInt(), 0xFF0B0D12.toInt()),
                 null,
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawRect(rect, grad)
+        val cx = left + size * 0.5f
+        val cy = top + size * 0.5f
+        val maxR = size * 0.36f
+        val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = withAlpha(0xFFD6DFEE.toInt(), 0.14f)
+        }
+        for (factor in floatArrayOf(1.0f, 0.80f, 0.62f, 0.44f)) {
+            canvas.drawCircle(cx, cy, maxR * factor, groovePaint)
+        }
+        val spindlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFD6DFEE.toInt()
+        }
+        canvas.drawCircle(cx, cy, maxR * 0.12f, spindlePaint)
     }
     canvas.restoreToCount(save)
 
@@ -1009,4 +1629,451 @@ private fun darkenColor(argb: Int, factor: Float): Int {
     val g = (((argb shr 8) and 0xFF) * factor).toInt().coerceIn(0, 255)
     val b = ((argb and 0xFF) * factor).toInt().coerceIn(0, 255)
     return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+/**
+ * Flagship NFC Receive Card:
+ * - Automatically resolves local library copy + album artwork & real audio spec.
+ * - Falls back to CoverFetcher remote art or precision ObsidianVinylFallbackArt (no random muddy tinting).
+ * - Displays sender's card recipe (lyrics/translations/mode) and exposes Share/Save PNG card export.
+ * - Promotes "Play from Library" as primary CTA whenever a local copy exists.
+ */
+@Composable
+internal fun NfcReceivedTrackCardDialog(
+    payload: NfcTrackSharePayload,
+    localMatch: Song?,
+    dialogGlassFill: Color,
+    onPlayLocal: (Song) -> Unit,
+    onSearchLibrary: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberAuralisHaptics()
+    val platformLabel = stringResource(payload.platform.labelRes)
+    val cleanQuery = remember(payload.title, payload.artist) {
+        ShareCardQrHelper.cleanQueryParts(payload.title, payload.artist)
+    }
+
+    var fetchedCover by remember(payload, localMatch?.data) { mutableStateOf<Bitmap?>(null) }
+    var localSpecLabel by remember(localMatch?.data) { mutableStateOf<String?>(null) }
+    var isExportingCard by remember { mutableStateOf(false) }
+
+    LaunchedEffect(payload, localMatch?.data) {
+        fetchedCover = null
+        localSpecLabel = null
+        if (localMatch != null) {
+            localSpecLabel = buildShareSpecLabel(AudioCache.quickSpec(localMatch), localMatch.data)
+            val localBmp = CoverArtCache.loadAnyLocal(context, localMatch.data)
+            if (localBmp != null) {
+                fetchedCover = localBmp
+            }
+            val diskSpec = withContext(Dispatchers.IO) {
+                AudioCache.loadFromDisk(context, localMatch)?.spec
+            }
+            if (diskSpec != null) {
+                localSpecLabel = buildShareSpecLabel(diskSpec, localMatch.data)
+            }
+        }
+        if (fetchedCover == null) {
+            val remoteBmp = withTimeoutOrNull(4500L) {
+                runCatching {
+                    CoverFetcher.fetchHighResCover(
+                        context = context,
+                        title = cleanQuery.first.ifBlank { payload.title },
+                        artist = cleanQuery.second.ifBlank { payload.artist }
+                    )
+                }.getOrNull()
+            }
+            if (remoteBmp != null) {
+                fetchedCover = remoteBmp
+            }
+        }
+    }
+
+    val coverPalette = remember(fetchedCover, localMatch?.data, payload.title) {
+        fetchedCover?.let { bmp ->
+            CoverColorExtractor.extract(bmp, (localMatch?.data ?: payload.title).hashCode())
+        }
+    }
+    val coverImageBitmap = remember(fetchedCover) { fetchedCover?.asImageBitmap() }
+
+    val themeAccent = MaterialTheme.colorScheme.primary
+    val platinumTint = Color(0xFFD6DFEE)
+    val glowAccent = if (coverPalette != null && !coverPalette.isMonochrome) {
+        coverPalette.primary.ensureReadableOnDark(0.66f)
+    } else {
+        themeAccent
+    }
+    val displaySpec = localSpecLabel ?: payload.specLabel
+    val lrcPreviewLines = remember(payload.lyrics, payload.lyricTranslations) {
+        payload.lyrics.mapIndexed { idx, line ->
+            LrcLine(
+                timeMs = 0L,
+                text = line,
+                translation = payload.lyricTranslations.getOrNull(idx)?.takeIf { it.isNotBlank() }
+            )
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = dialogGlassFill,
+            border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.16f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            ApplyDialogBlur()
+            Box(modifier = Modifier.fillMaxWidth()) {
+                // Unified obsidian-aurora glow derived strictly from real album cover or app theme primary
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    glowAccent.copy(alpha = 0.24f),
+                                    themeAccent.copy(alpha = 0.08f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Header row: status capsule + save/share card + close
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.16f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Nfc,
+                                    contentDescription = null,
+                                    tint = platinumTint,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    stringResource(R.string.nfc_received_dialog_title),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                enabled = !isExportingCard,
+                                onClick = {
+                                    haptics.tap()
+                                    isExportingCard = true
+                                    scope.launch {
+                                        val shareUrl = payload.resolvedUrl()
+                                        val cardUri = withContext(Dispatchers.Default) {
+                                            val qrBmp = ShareCardQrHelper.renderQrBitmap(shareUrl, 220)
+                                            val cardMode = if (payload.cardMode == ShareCardMode.LYRICS.name && lrcPreviewLines.isNotEmpty()) {
+                                                ShareCardMode.LYRICS
+                                            } else {
+                                                ShareCardMode.COVER
+                                            }
+                                            val bgMode = if (payload.bgStyle == ShareCardBgStyle.OBSIDIAN.name) {
+                                                ShareCardBgStyle.OBSIDIAN
+                                            } else {
+                                                ShareCardBgStyle.COVER_GLOW
+                                            }
+                                            val rendered = renderShareCardBitmap(
+                                                context = context,
+                                                title = payload.title,
+                                                artist = payload.artist,
+                                                album = payload.album,
+                                                cover = fetchedCover,
+                                                palette = coverPalette,
+                                                seedPath = localMatch?.data ?: payload.title,
+                                                mode = cardMode,
+                                                bgStyle = bgMode,
+                                                specLabel = displaySpec,
+                                                selectedLyrics = lrcPreviewLines,
+                                                includeTranslation = lrcPreviewLines.any { !it.translation.isNullOrBlank() },
+                                                qrBitmap = qrBmp,
+                                                qrCaption = context.getString(R.string.share_qr_scan_caption, platformLabel)
+                                            )
+                                            saveShareCardAndGetUri(context, rendered)
+                                        }
+                                        isExportingCard = false
+                                        if (cardUri != null) {
+                                            val caption = buildShareCopyText(
+                                                title = payload.title,
+                                                artist = payload.artist,
+                                                specLabel = displaySpec,
+                                                selectedLyrics = lrcPreviewLines,
+                                                includeTranslation = true,
+                                                searchUrl = shareUrl
+                                            )
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "image/png"
+                                                putExtra(Intent.EXTRA_STREAM, cardUri)
+                                                putExtra(Intent.EXTRA_TITLE, "《${payload.title}》- ${payload.artist}")
+                                                putExtra(Intent.EXTRA_TEXT, caption)
+                                                clipData = ClipData.newRawUri("AURALIS NFC Card", cardUri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(
+                                                Intent.createChooser(intent, context.getString(R.string.nfc_received_save_card))
+                                            )
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.share_generate_failed),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                if (isExportingCard) {
+                                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        Icons.Filled.Share,
+                                        contentDescription = stringResource(R.string.nfc_received_save_card),
+                                        tint = platinumTint,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.action_close),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    // Hero Album Artwork or Precision Dark Charcoal Vinyl Fallback
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color(0xFF10131B),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                        shadowElevation = 14.dp,
+                        modifier = Modifier.size(116.dp)
+                    ) {
+                        if (coverImageBitmap != null) {
+                            Image(
+                                bitmap = coverImageBitmap,
+                                contentDescription = payload.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            ObsidianVinylFallbackArt(modifier = Modifier.fillMaxSize())
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        payload.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (payload.artist.isNotBlank() || payload.album.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            listOf(payload.artist, payload.album).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (!displaySpec.isNullOrBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.16f))
+                        ) {
+                            Text(
+                                displaySpec,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = platinumTint,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    // Shared Lyric Recipe Card Section
+                    if (lrcPreviewLines.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.White.copy(alpha = 0.05f),
+                            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.11f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                lrcPreviewLines.forEach { line ->
+                                    Text(
+                                        text = line.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White.copy(alpha = 0.94f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                    if (!line.translation.isNullOrBlank()) {
+                                        Text(
+                                            text = line.translation,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = platinumTint.copy(alpha = 0.70f),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Smart Local Match Confirmation Prompt
+                    if (localMatch != null) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF4ADE80).copy(alpha = 0.12f),
+                            border = BorderStroke(0.7.dp, Color(0xFF4ADE80).copy(alpha = 0.34f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF4ADE80),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    stringResource(R.string.nfc_received_local_match_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFD7FFE4),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+
+                    // Smart CTA Hierarchy: Local Play primary when matched, Open App secondary (and vice versa)
+                    if (localMatch != null) {
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                onDismiss()
+                                onPlayLocal(localMatch)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = themeAccent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, null, Modifier.size(19.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                stringResource(R.string.nfc_received_play_local),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                haptics.tap()
+                                onDismiss()
+                                NfcSongShareManager.openInTargetApp(context, payload)
+                            },
+                            border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.18f)),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().height(44.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(stringResource(R.string.nfc_received_open_app, platformLabel))
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                haptics.tap()
+                                onDismiss()
+                                NfcSongShareManager.openInTargetApp(context, payload)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = themeAccent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                stringResource(R.string.nfc_received_open_app, platformLabel),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                haptics.tap()
+                                onDismiss()
+                                onSearchLibrary(cleanQuery.first.ifBlank { payload.title })
+                            },
+                            border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.18f)),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().height(44.dp)
+                        ) {
+                            Icon(Icons.Filled.Search, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(stringResource(R.string.nfc_received_search_library))
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

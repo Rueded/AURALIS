@@ -1,6 +1,7 @@
 package com.auralis.app
 
 import android.content.Context
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -52,6 +53,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -268,6 +270,22 @@ fun InlineOverlayCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val glass = rememberGlassSurfaceStyle(strong = true)
+    val hasSubDialog = GlassBackdropTracker.activeDialogCount.intValue > 0
+    val subDialogBlur by animateFloatAsState(
+        targetValue = if (hasSubDialog) 24f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "inlineCardSubBlur"
+    )
+    val subDialogScale by animateFloatAsState(
+        targetValue = if (hasSubDialog) 0.98f else 1f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "inlineCardSubScale"
+    )
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (hasSubDialog) 0.48f else 0.34f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "inlineCardScrimAlpha"
+    )
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(220, easing = FastOutSlowInEasing)),
@@ -276,7 +294,7 @@ fun InlineOverlayCard(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.34f))
+                .background(Color.Black.copy(alpha = scrimAlpha))
                 .clickable(
                     indication = null,
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
@@ -301,6 +319,15 @@ fun InlineOverlayCard(
                             animationSpec = tween(160)
                         )
                     )
+                    .graphicsLayer {
+                        scaleX = subDialogScale
+                        scaleY = subDialogScale
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && subDialogBlur > 0.5f) {
+                            renderEffect = android.graphics.RenderEffect.createBlurEffect(
+                                subDialogBlur, subDialogBlur, android.graphics.Shader.TileMode.CLAMP
+                            ).asComposeRenderEffect()
+                        }
+                    }
                     .widthIn(max = 520.dp)
                     .heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp)
                     .fillMaxWidth()

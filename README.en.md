@@ -379,6 +379,21 @@ No. `AppDatabase` now uses explicit incremental Room migrations rather than dest
 
 <br>
 
+## Permissions & Privacy Transparency
+
+AURALIS ships with zero analytics SDKs, zero ads, and **no `RECORD_AUDIO` microphone permission** (spectrum & rhythm visualization reads ExoPlayer's internal PCM stream directly). All core playback, 64-bit DSP EQ, and metadata indexing run strictly on-device:
+
+| Permission | Purpose | If not granted / unused |
+|---|---|---|
+| `READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE` | Scan & play local audio files and embedded tags | Single tracks can still open via system file picker |
+| `MANAGE_EXTERNAL_STORAGE` | Optional: sidecar `.lrc` lyric read/write, CUE sheets & DSD512 native handles | Local playback works normally without it |
+| `POST_NOTIFICATIONS` / Foreground Service | Lock-screen/notification media controls and reliable background playback | Notification UI only |
+| `INTERNET` / Wi-Fi Multicast | Used strictly when enabling online lyrics/covers, WebDAV/SMB/Subsonic NAS sources, DLNA, Listen Together, LAN transfer, or Google Drive backup | Local playback works offline |
+| `NEARBY_WIFI_DEVICES` / `BLUETOOTH*` | Used only when using Nearby Share peer discovery (`neverForLocation`; Android 12 and below require legacy location permission for peer scans) | GPS location is never collected |
+| `SYSTEM_ALERT_WINDOW` | Optional: requested only when manually enabling Floating Desktop Lyrics | Not requested otherwise |
+| `REQUEST_INSTALL_PACKAGES` | Invoked only when you manually tap install on an in-app GitHub Release APK download | Optional |
+| `NFC` | Used solely inside the Share Sheet to emulate an NDEF track card or write blank NTAG music stickers | Optional; installs fine without NFC |
+
 ## USB DAC compatibility reports
 
 Use **Settings → Audio Quality → Audio Chain Self-Check → Copy report** to export your real-device USB DAC capabilities, Bit-Perfect profiles, and DoP behavior, and submit a report via the [USB DAC Compatibility Issue template](https://github.com/Rueded/AURALIS/issues/new/choose).

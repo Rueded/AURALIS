@@ -1883,7 +1883,9 @@ fun FullScreenPlayer(
         val hasInlineCard = showTutorial || showLyricSettings || showQualitySheet ||
             showOutputDeviceSheet || showSpeedSheet || showSleepTimerSheet ||
             showListenTogetherPicker || showShareToNearbySheet || showArtistPickerSheet || showShareCardSheet
-        val anyInlineOverlayOpen = hasInlineCard || showEqDialog || showInfoDialog ||
+        val anyInlineOverlayOpen = hasInlineCard ||
+            GlassBackdropTracker.activeDialogCount.intValue > 0 ||
+            showEqDialog || showInfoDialog ||
             showDeleteLyricsConfirm || showLyricsSelectorDialog || showCoverSelectorDialog
         androidx.activity.compose.BackHandler(enabled = hasInlineCard) {
             when {
