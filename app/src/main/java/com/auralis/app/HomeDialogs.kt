@@ -192,7 +192,9 @@ fun HomeDuplicateFinderDialog(
         },
         confirmButton = {
             ApplyDialogBlur()
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false)
+            }
         }
     )
 }
@@ -294,7 +296,11 @@ fun SyncSelectionAndProgressDialogs(
                     }
                 }) { Text(stringResource(R.string.action_background_sync)) }
             },
-            dismissButton = { TextButton(onClick = onDismissSelection) { Text(stringResource(R.string.action_cancel)) } }
+            dismissButton = {
+                TextButton(onClick = onDismissSelection) {
+                    Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
+                }
+            }
         )
     }
 

@@ -87,9 +87,18 @@ fun BackupPassphraseDialog(
                         Toast.makeText(context, context.getString(R.string.backup_passphrase_cleared), Toast.LENGTH_LONG).show()
                         onChanged()
                         onDismiss()
-                    }) { Text(stringResource(R.string.backup_passphrase_clear), color = MaterialTheme.colorScheme.error) }
+                    }) {
+                        Text(
+                            stringResource(R.string.backup_passphrase_clear),
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
-                TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(android.R.string.cancel), maxLines = 1, softWrap = false)
+                }
             }
         }
     )

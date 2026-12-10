@@ -45,6 +45,7 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
@@ -78,6 +79,8 @@ private val KEY_HAS_SESSION = booleanPreferencesKey("has_active_session")
 private val KEY_IS_FAVORITE = booleanPreferencesKey("is_favorite")
 private val KEY_IS_SHUFFLE = booleanPreferencesKey("is_shuffle")
 private val KEY_QUALITY_LABEL = stringPreferencesKey("quality_label")
+private val KEY_BIT_PERFECT = booleanPreferencesKey("bit_perfect")
+private val KEY_ROUTE_LABEL = stringPreferencesKey("route_label")
 private val KEY_COVER_PATH = stringPreferencesKey("cover_path")
 private val KEY_COVER_VERSION = longPreferencesKey("cover_version")
 private val KEY_BG_COLOR = intPreferencesKey("bg_color")
@@ -95,6 +98,8 @@ object AuralisWidgetUpdater {
         isFavorite: Boolean = false,
         isShuffle: Boolean = false,
         qualityLabel: String = "",
+        isBitPerfect: Boolean = false,
+        routeLabel: String = "",
         coverPath: String = "",
         coverVersion: Long = 0L,
         bgColorArgb: Int = 0,
@@ -103,24 +108,32 @@ object AuralisWidgetUpdater {
         scope.launch {
             try {
                 val manager = GlanceAppWidgetManager(context)
-                val ids = manager.getGlanceIds(AuralisWidget::class.java)
-                ids.forEach { id ->
-                    updateAppWidgetState(context, PreferencesGlanceStateDefinition, id) { prefs ->
-                        prefs.toMutablePreferences().apply {
-                            this[KEY_TITLE] = title
-                            this[KEY_ARTIST] = artist
-                            this[KEY_IS_PLAYING] = isPlaying
-                            this[KEY_HAS_SESSION] = hasActiveSession
-                            this[KEY_IS_FAVORITE] = isFavorite
-                            this[KEY_IS_SHUFFLE] = isShuffle
-                            this[KEY_QUALITY_LABEL] = qualityLabel
-                            this[KEY_COVER_PATH] = coverPath
-                            this[KEY_COVER_VERSION] = coverVersion
-                            this[KEY_BG_COLOR] = bgColorArgb
-                            this[KEY_ACCENT_COLOR] = accentColorArgb
+                val targets: List<Pair<Class<out GlanceAppWidget>, () -> GlanceAppWidget>> = listOf(
+                    AuralisWidget::class.java to { AuralisWidget() },
+                    AuralisSquareWidget::class.java to { AuralisSquareWidget() }
+                )
+                targets.forEach { (widgetClass, factory) ->
+                    val ids = manager.getGlanceIds(widgetClass)
+                    ids.forEach { id ->
+                        updateAppWidgetState(context, PreferencesGlanceStateDefinition, id) { prefs ->
+                            prefs.toMutablePreferences().apply {
+                                this[KEY_TITLE] = title
+                                this[KEY_ARTIST] = artist
+                                this[KEY_IS_PLAYING] = isPlaying
+                                this[KEY_HAS_SESSION] = hasActiveSession
+                                this[KEY_IS_FAVORITE] = isFavorite
+                                this[KEY_IS_SHUFFLE] = isShuffle
+                                this[KEY_QUALITY_LABEL] = qualityLabel
+                                this[KEY_BIT_PERFECT] = isBitPerfect
+                                this[KEY_ROUTE_LABEL] = routeLabel
+                                this[KEY_COVER_PATH] = coverPath
+                                this[KEY_COVER_VERSION] = coverVersion
+                                this[KEY_BG_COLOR] = bgColorArgb
+                                this[KEY_ACCENT_COLOR] = accentColorArgb
+                            }
                         }
+                        factory().update(context, id)
                     }
-                    AuralisWidget().update(context, id)
                 }
             } catch (e: Exception) {
                 android.util.Log.w("AuralisWidget", "小组件刷新失败: ${e.message}")
@@ -133,10 +146,17 @@ class AuralisWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = AuralisWidget()
 }
 
+class AuralisSquareWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = AuralisSquareWidget()
+}
+
 private val WIDGET_SIZE_TINY = DpSize(180.dp, 40.dp)
 private val WIDGET_SIZE_SMALL = DpSize(250.dp, 60.dp)
 private val WIDGET_SIZE_MEDIUM = DpSize(280.dp, 90.dp)
 private val WIDGET_SIZE_LARGE = DpSize(350.dp, 130.dp)
+private val WIDGET_SIZE_SQUARE_COMPACT = DpSize(110.dp, 110.dp)
+private val WIDGET_SIZE_SQUARE = DpSize(170.dp, 170.dp)
+private val WIDGET_SIZE_SQUARE_LARGE = DpSize(240.dp, 240.dp)
 private val WIDGET_SIZE_XL = DpSize(500.dp, 180.dp)
 private val WIDGET_SIZE_XXL = DpSize(700.dp, 260.dp)
 private val WIDGET_SIZE_HUGE = DpSize(950.dp, 340.dp)
@@ -171,12 +191,13 @@ private fun dimensFor(size: DpSize): WidgetDimens = when {
         WidgetDimens(32.dp, 28.dp, 16.dp, 13.sp, 11.sp, 6.dp, 8.dp, 4.dp, false, false)
 }
 
-class AuralisWidget : GlanceAppWidget() {
+open class AuralisWidget(private val forceSquare: Boolean = false) : GlanceAppWidget() {
     override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
 
     override val sizeMode: SizeMode = SizeMode.Responsive(
         setOf(
             WIDGET_SIZE_TINY, WIDGET_SIZE_SMALL, WIDGET_SIZE_MEDIUM, WIDGET_SIZE_LARGE,
+            WIDGET_SIZE_SQUARE_COMPACT, WIDGET_SIZE_SQUARE, WIDGET_SIZE_SQUARE_LARGE,
             WIDGET_SIZE_XL, WIDGET_SIZE_XXL, WIDGET_SIZE_HUGE
         )
     )
@@ -199,6 +220,8 @@ class AuralisWidget : GlanceAppWidget() {
         val isFavorite = prefs[KEY_IS_FAVORITE] ?: false
         val isShuffle = prefs[KEY_IS_SHUFFLE] ?: false
         val qualityLabel = prefs[KEY_QUALITY_LABEL] ?: ""
+        val isBitPerfect = prefs[KEY_BIT_PERFECT] ?: false
+        val routeLabel = prefs[KEY_ROUTE_LABEL] ?: ""
         val coverPath = prefs[KEY_COVER_PATH] ?: ""
         val bgArgb = prefs[KEY_BG_COLOR] ?: 0
         val accentArgb = prefs[KEY_ACCENT_COLOR] ?: 0
@@ -212,56 +235,212 @@ class AuralisWidget : GlanceAppWidget() {
             } else null
         }
 
-        val dimens = dimensFor(LocalSize.current)
+        val widgetSize = LocalSize.current
+        val dimens = dimensFor(widgetSize)
+        val isSquareCard = forceSquare || (widgetSize.height >= 145.dp && widgetSize.width < widgetSize.height * 1.45f)
+        val compactSquare = isSquareCard && widgetSize.height < 145.dp
         val hasCustomTheme = bgArgb != 0
         val cardBgColor: ColorProvider = if (hasCustomTheme) {
             ColorProvider(Color(bgArgb))
         } else {
-            GlanceTheme.colors.surfaceVariant
+            ColorProvider(Color(0xFF131722))
         }
-        val titleColor: ColorProvider = if (hasCustomTheme) ColorProvider(Color.White) else GlanceTheme.colors.onSurface
-        val subtitleColor: ColorProvider = if (hasCustomTheme) {
-            ColorProvider(Color.White.copy(alpha = 0.72f))
-        } else {
-            GlanceTheme.colors.onSurfaceVariant
+        val frameBorderColor: ColorProvider = when {
+            isBitPerfect -> ColorProvider(Color(0xFF4ADE80).copy(alpha = 0.42f))
+            hasCustomTheme && accentArgb != 0 -> ColorProvider(Color(accentArgb).copy(alpha = 0.34f))
+            else -> ColorProvider(Color.White.copy(alpha = 0.14f))
         }
-        val buttonBgColor: ColorProvider = if (hasCustomTheme) {
-            ColorProvider(Color.White.copy(alpha = 0.14f))
-        } else {
-            GlanceTheme.colors.secondaryContainer
+        val titleColor: ColorProvider = ColorProvider(Color.White)
+        val subtitleColor: ColorProvider = ColorProvider(Color(0xFFD6DFEE).copy(alpha = 0.78f))
+        val buttonBgColor: ColorProvider = ColorProvider(Color.White.copy(alpha = 0.12f))
+        val primaryButtonBgColor: ColorProvider = when {
+            isBitPerfect -> ColorProvider(Color(0xFF153B27))
+            hasCustomTheme && accentArgb != 0 -> ColorProvider(Color(accentArgb).copy(alpha = 0.85f))
+            else -> ColorProvider(Color(0xFF283246))
         }
-        val primaryButtonBgColor: ColorProvider = if (hasCustomTheme && accentArgb != 0) {
-            ColorProvider(Color(accentArgb).copy(alpha = 0.85f))
-        } else if (hasCustomTheme) {
-            ColorProvider(Color.White.copy(alpha = 0.24f))
-        } else {
-            GlanceTheme.colors.primaryContainer
-        }
+        val openPlayerAction = actionStartActivity(
+            android.content.Intent(context, MainActivity::class.java).apply {
+                action = "OPEN_PLAYER_FULLSCREEN"
+                flags = android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        )
 
+        // Flagship obsidian / cover-adaptive frame with crisp 1dp border
+        Box(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .background(frameBorderColor)
+                .cornerRadius(24.dp)
+                .padding(1.dp)
+        ) {
+            if (isSquareCard) {
+                // 2x2 / Square Poster Widget: Full-bleed artwork + bottom obsidian scrim transport bar
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .background(cardBgColor)
+                        .cornerRadius(23.dp)
+                        .clickable(openPlayerAction)
+                ) {
+                    if (cover != null) {
+                        Image(
+                            provider = ImageProvider(cover),
+                            contentDescription = context.getString(R.string.a11y_album_cover),
+                            modifier = GlanceModifier.fillMaxSize().cornerRadius(23.dp)
+                        )
+                    } else {
+                        Box(
+                            modifier = GlanceModifier.fillMaxSize().background(Color(0xFF161B26)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                provider = ImageProvider(R.drawable.ic_notification_logo),
+                                contentDescription = context.getString(R.string.app_name),
+                                modifier = GlanceModifier.size(48.dp)
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = GlanceModifier
+                            .fillMaxSize()
+                            .padding(if (compactSquare) 7.dp else 10.dp),
+                        verticalAlignment = Alignment.Vertical.Bottom
+                    ) {
+                        if (!compactSquare && hasActiveSession && (isBitPerfect || qualityLabel.isNotBlank())) {
+                            Row(
+                                modifier = GlanceModifier.padding(bottom = 6.dp),
+                                verticalAlignment = Alignment.Vertical.CenterVertically
+                            ) {
+                                if (isBitPerfect) {
+                                    Box(
+                                        modifier = GlanceModifier
+                                            .background(Color(0xE00B2217))
+                                            .cornerRadius(6.dp)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (routeLabel.isNotBlank()) "DIRECT · $routeLabel" else "DIRECT",
+                                            maxLines = 1,
+                                            style = TextStyle(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ColorProvider(Color(0xFF4ADE80))
+                                            )
+                                        )
+                                    }
+                                    Spacer(modifier = GlanceModifier.width(4.dp))
+                                }
+                                if (qualityLabel.isNotBlank()) {
+                                    Box(
+                                        modifier = GlanceModifier
+                                            .background(Color(0xCC111622))
+                                            .cornerRadius(6.dp)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = qualityLabel,
+                                            maxLines = 1,
+                                            style = TextStyle(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ColorProvider(Color(0xFFD6DFEE))
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .background(Color(0xD90E121B))
+                                .cornerRadius(if (compactSquare) 13.dp else 16.dp)
+                                .padding(
+                                    horizontal = if (compactSquare) 8.dp else 10.dp,
+                                    vertical = if (compactSquare) 6.dp else 8.dp
+                                )
+                        ) {
+                            Text(
+                                text = title.ifBlank { context.getString(R.string.widget_no_song) },
+                                maxLines = 1,
+                                style = TextStyle(
+                                    fontSize = if (compactSquare) 12.sp else 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = titleColor
+                                )
+                            )
+                            if (!compactSquare && hasActiveSession && artist.isNotBlank()) {
+                                Text(
+                                    text = artist,
+                                    maxLines = 1,
+                                    style = TextStyle(
+                                        fontSize = 11.sp,
+                                        color = subtitleColor
+                                    )
+                                )
+                            }
+                            Spacer(modifier = GlanceModifier.height(if (compactSquare) 4.dp else 6.dp))
+                            val sqBtnSize = if (compactSquare) 26.dp else 30.dp
+                            val sqPlayBtnSize = if (compactSquare) 30.dp else 34.dp
+                            val sqIconSize = if (compactSquare) 14.dp else 16.dp
+                            val sqPlayIconSize = if (compactSquare) 16.dp else 18.dp
+                            Row(
+                                modifier = GlanceModifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Vertical.CenterVertically,
+                                horizontalAlignment = Alignment.Horizontal.CenterHorizontally
+                            ) {
+                                WidgetIconButton(
+                                    iconRes = R.drawable.ic_widget_skip_previous,
+                                    contentDescription = context.getString(R.string.widget_action_previous),
+                                    onClick = actionRunCallback<SkipPreviousAction>(),
+                                    buttonSize = sqBtnSize,
+                                    iconSize = sqIconSize,
+                                    bgColor = buttonBgColor
+                                )
+                                Spacer(modifier = GlanceModifier.width(if (compactSquare) 6.dp else 8.dp))
+                                WidgetIconButton(
+                                    iconRes = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
+                                    contentDescription = context.getString(if (isPlaying) R.string.widget_action_pause else R.string.widget_action_play),
+                                    onClick = actionRunCallback<PlayPauseAction>(),
+                                    buttonSize = sqPlayBtnSize,
+                                    iconSize = sqPlayIconSize,
+                                    bgColor = primaryButtonBgColor
+                                )
+                                Spacer(modifier = GlanceModifier.width(if (compactSquare) 6.dp else 8.dp))
+                                WidgetIconButton(
+                                    iconRes = R.drawable.ic_widget_skip_next,
+                                    contentDescription = context.getString(R.string.widget_action_next),
+                                    onClick = actionRunCallback<SkipNextAction>(),
+                                    buttonSize = sqBtnSize,
+                                    iconSize = sqIconSize,
+                                    bgColor = buttonBgColor
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
         Row(
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(cardBgColor)
-                .cornerRadius(22.dp)
+                .cornerRadius(23.dp)
                 .padding(dimens.outerPadding),
             verticalAlignment = Alignment.Vertical.CenterVertically
         ) {
             Row(
                 modifier = GlanceModifier
                     .defaultWeight()
-                    .clickable(actionStartActivity(
-                        android.content.Intent(context, MainActivity::class.java).apply {
-                            action = "OPEN_PLAYER_FULLSCREEN"
-                            flags = android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        }
-                    )),
+                    .clickable(openPlayerAction),
                 verticalAlignment = Alignment.Vertical.CenterVertically
             ) {
                 Box(
                     modifier = GlanceModifier
                         .size(dimens.coverSize)
                         .cornerRadius(14.dp)
-                        .background(Color(0xFF262B38)),
+                        .background(Color(0xFF1E2431)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (cover != null) {
@@ -302,17 +481,56 @@ class AuralisWidget : GlanceAppWidget() {
                             )
                         )
                     }
-                    if (dimens.showQualityBadge && hasActiveSession && qualityLabel.isNotBlank()) {
-                        Spacer(modifier = GlanceModifier.height(4.dp))
-                        Text(
-                            text = qualityLabel,
-                            maxLines = 1,
-                            style = TextStyle(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (accentArgb != 0) ColorProvider(Color(accentArgb)) else subtitleColor
-                            )
-                        )
+                    if (dimens.showQualityBadge && hasActiveSession && (isBitPerfect || qualityLabel.isNotBlank())) {
+                        Spacer(modifier = GlanceModifier.height(5.dp))
+                        Row(verticalAlignment = Alignment.Vertical.CenterVertically) {
+                            if (isBitPerfect) {
+                                Box(
+                                    modifier = GlanceModifier
+                                        .background(Color(0xFF0E2B1C))
+                                        .cornerRadius(6.dp)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    val directText = if (routeLabel.isNotBlank()) {
+                                        "DIRECT · $routeLabel"
+                                    } else {
+                                        "DIRECT"
+                                    }
+                                    Text(
+                                        text = directText,
+                                        maxLines = 1,
+                                        style = TextStyle(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ColorProvider(Color(0xFF4ADE80))
+                                        )
+                                    )
+                                }
+                                if (qualityLabel.isNotBlank()) {
+                                    Spacer(modifier = GlanceModifier.width(5.dp))
+                                }
+                            }
+                            if (qualityLabel.isNotBlank()) {
+                                val badgeBg = if (accentArgb != 0) Color(accentArgb).copy(alpha = 0.22f) else Color(0x26D6DFEE)
+                                val badgeFg = if (accentArgb != 0) ColorProvider(Color(accentArgb)) else ColorProvider(Color(0xFFD6DFEE))
+                                Box(
+                                    modifier = GlanceModifier
+                                        .background(badgeBg)
+                                        .cornerRadius(6.dp)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = qualityLabel,
+                                        maxLines = 1,
+                                        style = TextStyle(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = badgeFg
+                                        )
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -367,6 +585,8 @@ class AuralisWidget : GlanceAppWidget() {
                 bgColor = buttonBgColor
             )
         }
+        }
+        }
     }
 
     @Composable
@@ -393,6 +613,16 @@ class AuralisWidget : GlanceAppWidget() {
             )
         }
     }
+}
+
+class AuralisSquareWidget : AuralisWidget(forceSquare = true) {
+    override val sizeMode: SizeMode = SizeMode.Responsive(
+        setOf(
+            WIDGET_SIZE_SQUARE_COMPACT,
+            WIDGET_SIZE_SQUARE,
+            WIDGET_SIZE_SQUARE_LARGE
+        )
+    )
 }
 
 @androidx.media3.common.util.UnstableApi

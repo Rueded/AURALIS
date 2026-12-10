@@ -60,6 +60,7 @@ object ParametricEqEngine {
         private set
     @Volatile var shelfEndsState: Boolean = true
         private set
+    private val replayGainBySlot = FloatArray(2) { 0f }
     @Volatile var replayGainOffsetDb: Float = 0f
         private set
     @Volatile var bypassedForDirect: Boolean = false
@@ -67,8 +68,11 @@ object ParametricEqEngine {
     @Volatile var version: Int = 0
         private set
 
-    fun isDspProcessingActive(): Boolean =
-        !bypassedForDirect && (enabledState || abs(replayGainOffsetDb) > 0.05f)
+    fun getReplayGainOffsetDb(playerSlot: Int): Float =
+        if (playerSlot in replayGainBySlot.indices) replayGainBySlot[playerSlot] else replayGainOffsetDb
+
+    fun isDspProcessingActive(playerSlot: Int = 0): Boolean =
+        !bypassedForDirect && (enabledState || abs(getReplayGainOffsetDb(playerSlot)) > 0.05f)
 
     fun loadFromPrefs(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -88,9 +92,20 @@ object ParametricEqEngine {
         version++
     }
 
-    fun setReplayGainOffsetDb(context: Context, gainDb: Float) {
+    fun setReplayGainOffsetDb(context: Context, gainDb: Float, playerSlot: Int? = null) {
         val clamped = gainDb.coerceIn(-15f, 6f)
-        if (abs(clamped - replayGainOffsetDb) < 0.001f) return
+        if (playerSlot != null && playerSlot in replayGainBySlot.indices) {
+            if (abs(clamped - replayGainBySlot[playerSlot]) < 0.001f && abs(clamped - replayGainOffsetDb) < 0.001f) return
+            replayGainBySlot[playerSlot] = clamped
+            replayGainOffsetDb = clamped
+            version++
+            return
+        }
+        if (abs(clamped - replayGainOffsetDb) < 0.001f &&
+            replayGainBySlot.all { abs(clamped - it) < 0.001f }
+        ) return
+        replayGainBySlot[0] = clamped
+        replayGainBySlot[1] = clamped
         replayGainOffsetDb = clamped
         version++
     }
@@ -357,7 +372,7 @@ object ParametricEqEngine {
  * never suffer HAL AudioEffect (DynamicsProcessing) buffer underruns or clipping.
  */
 @UnstableApi
-class ParametricEqAudioProcessor : BaseAudioProcessor() {
+class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioProcessor() {
 
     private val bandCount = ParametricEqEngine.BAND_FREQS_HZ.size
     private var lastVersion = -1
@@ -418,7 +433,7 @@ class ParametricEqAudioProcessor : BaseAudioProcessor() {
 
     private fun recomputeParams(snapGain: Boolean) {
         lastVersion = ParametricEqEngine.version
-        val active = ParametricEqEngine.isDspProcessingActive()
+        val active = ParametricEqEngine.isDspProcessingActive(playerSlot)
         if (!active) {
             targetLinearGain = 1.0
             if (snapGain) curLinearGain = 1.0
@@ -431,7 +446,8 @@ class ParametricEqAudioProcessor : BaseAudioProcessor() {
         val shelfEnds = ParametricEqEngine.shelfEndsState
         val gains = ParametricEqEngine.bandGainsState
         val preampDb = if (eqOn) ParametricEqEngine.preampDbState else 0f
-        val totalGainDb = (preampDb + ParametricEqEngine.replayGainOffsetDb).coerceIn(-18f, 6f)
+        val rgDb = ParametricEqEngine.getReplayGainOffsetDb(playerSlot)
+        val totalGainDb = (preampDb + rgDb).coerceIn(-18f, 6f)
         targetLinearGain = 10.0.pow(totalGainDb / 20.0)
         if (snapGain) curLinearGain = targetLinearGain
 
@@ -513,7 +529,7 @@ class ParametricEqAudioProcessor : BaseAudioProcessor() {
         val outBuf = replaceOutputBuffer(remaining).apply {
             if (order() != ByteOrder.LITTLE_ENDIAN) order(ByteOrder.LITTLE_ENDIAN)
         }
-        if (!ParametricEqEngine.isDspProcessingActive()) {
+        if (!ParametricEqEngine.isDspProcessingActive(playerSlot)) {
             outBuf.put(inputBuffer)
             outBuf.flip()
             return

@@ -1183,4 +1183,40 @@
     <string name="perm_nfc_title">NFC Tap-to-Share (NFC)</string>
     <string name="perm_nfc_desc">Used solely inside the Share Sheet to emulate an NDEF song card or write blank NTAG music stickers; never reads payment cards or access badges.</string>
     <string name="perm_no_mic_badge">RECORD_AUDIO removed — spectrum analyzer taps internal ExoPlayer PCM directly</string>
+
+    <!-- v15.2 Flagship Signal Path Topology & Widget -->
+    <string name="bitperfect_direct_illuminated">BIT-PERFECT · DIRECT ACTIVE</string>
+    <string name="bitperfect_direct_rate_pill">DIRECT · %1$s</string>
+    <string name="bitperfect_topology_source">Source</string>
+    <string name="bitperfect_topology_engine">Engine</string>
+    <string name="bitperfect_topology_dac">Hardware</string>
+    <string name="bitperfect_engine_direct">SRC Bypass · 1:1 PCM</string>
+    <string name="bitperfect_engine_dop">DoP v1.1 Native</string>
+    <string name="bitperfect_engine_offload">HW Offload DSP</string>
+    <string name="bitperfect_engine_mixer">32-bit Float</string>
+    <string name="bitperfect_dsp_active">EQ / Crossfeed On</string>
+    <string name="bitperfect_dsp_clean">Clean Mixer Path</string>
+    <string name="bitperfect_dac_locked">✓ Format Locked 1:1</string>
+    <string name="bitperfect_dac_adaptive">Adaptive Sync</string>
+    <string name="widget_output_direct">Direct · %1$s</string>
+    <string name="settings_pill_eq_bound">PEQ · %1$d Device Profiles</string>
+    <string name="settings_pill_eq_standby">PEQ · Global Default</string>
+    <string name="settings_pill_nfc_auto">NFC · Passive Receive</string>
+    <string name="settings_pill_nfc_manual">NFC · Manual Send Only</string>
+    <string name="settings_pill_lyrics_on">Lyrics · Online Auto</string>
+    <string name="settings_pill_lyrics_off">Lyrics · Local Only</string>
+    <string name="nearby_short_label">Nearby</string>
+    <string name="share_toggle_bp_seal">Bit-Perfect Seal</string>
+    <string name="history_share_digest">Share Digest</string>
+    <string name="history_digest_subtitle">AURALIS Acoustic Digest</string>
+    <string name="history_digest_top_tracks">Most Played Tracks</string>
+    <string name="history_digest_footer">AURALIS · USB Bit-Perfect Lossless Player</string>
+    <string name="widget_square_display_name">Auralis Poster 2×2</string>
+    <string name="settings_section_tabs">Home Tabs Order &amp; Visibility</string>
+    <string name="settings_hub_tabs_sub">Reorder tabs (e.g. move Playlists first) or hide unused ones</string>
+    <string name="tabs_reset_default">Reset Default</string>
+    <string name="tabs_pinned_badge">Required</string>
+    <string name="tabs_position_label">#%1$d</string>
+    <string name="smart_mix_show_all">Show all (%1$d)</string>
+    <string name="smart_mix_collapse">Collapse</string>
 </resources>

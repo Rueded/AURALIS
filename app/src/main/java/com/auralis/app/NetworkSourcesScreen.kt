@@ -329,7 +329,11 @@ fun NetworkSourcesScreen(
                     ) { Text(stringResource(R.string.action_save)) }
                 }
             },
-            dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text(stringResource(R.string.action_cancel)) } }
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
+                }
+            }
         )
     }
 }

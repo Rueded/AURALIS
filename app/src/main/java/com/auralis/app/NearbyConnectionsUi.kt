@@ -215,9 +215,13 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             val finishedPhase = state.phase == Phase.DONE || state.phase == Phase.ERROR
             if (finishedPhase) {
-                Button(onClick = close, shape = RoundedCornerShape(12.dp)) { Text(stringResource(R.string.nc_close)) }
+                Button(onClick = close, shape = RoundedCornerShape(12.dp)) {
+                    Text(stringResource(R.string.nc_close), maxLines = 1, softWrap = false)
+                }
             } else {
-                TextButton(onClick = close) { Text(stringResource(android.R.string.cancel)) }
+                TextButton(onClick = close) {
+                    Text(stringResource(android.R.string.cancel), maxLines = 1, softWrap = false)
+                }
             }
         }
     }
@@ -249,7 +253,9 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
                 Button(onClick = { NearbyConnectionsTransport.acceptAuth() }) { Text(stringResource(R.string.nc_accept)) }
             },
             dismissButton = {
-                TextButton(onClick = { NearbyConnectionsTransport.rejectAuth() }) { Text(stringResource(R.string.nc_reject)) }
+                TextButton(onClick = { NearbyConnectionsTransport.rejectAuth() }) {
+                    Text(stringResource(R.string.nc_reject), maxLines = 1, softWrap = false)
+                }
             }
         )
     }

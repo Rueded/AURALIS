@@ -353,6 +353,64 @@ fun InlineOverlayCard(
     }
 }
 
+/**
+ * Standard flagship sheet header shared across AURALIS overlays.
+ * Guarantees left-weighted title wrapping and a non-squishable 32dp circular close button.
+ */
+@Composable
+fun AuralisSheetHeader(
+    title: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    subtitle: String? = null,
+    badge: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = titleColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        badge?.invoke()
+        Surface(
+            onClick = onClose,
+            shape = CircleShape,
+            color = Color.White.copy(alpha = 0.08f),
+            border = androidx.compose.foundation.BorderStroke(0.7.dp, Color.White.copy(alpha = 0.14f)),
+            modifier = Modifier.size(32.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.action_close),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+    }
+}
+
 /** 播放控制区的幽灵图标按钮：没有底色，按下时弹簧缩放；上一首 / 下一首 / 播放模式 / 队列都用它，和播放键、胶囊同一套风格。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -419,7 +477,7 @@ fun PlayerTutorialCard(
             )
             if (onSkip != null) {
                 TextButton(onClick = onSkip) {
-                    Text(stringResource(R.string.tutorial_skip))
+                    Text(stringResource(R.string.tutorial_skip), maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -497,7 +555,7 @@ fun HomeTutorialOverlay(
                 )
             }
             TextButton(onClick = onSkip) {
-                Text(stringResource(R.string.tutorial_skip))
+                Text(stringResource(R.string.tutorial_skip), maxLines = 1, softWrap = false)
             }
         }
 
@@ -622,27 +680,11 @@ fun SleepTimerContent(
             .verticalScroll(rememberScrollState())
     ) {
         if (showHeader) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    stringResource(R.string.sleep_timer_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(
-                    onClick = onClose,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
+            AuralisSheetHeader(
+                title = stringResource(R.string.sleep_timer_title),
+                onClose = onClose
+            )
+            Spacer(Modifier.height(10.dp))
         }
         if (sleepTimerSeconds > 0) {
             Row(
@@ -1898,7 +1940,8 @@ fun CollapsibleOutputDevicePill(
     val showLabel = expanded && !forceCompact
 
     val cc = controlColors()
-    val dotColor = if (bpStatus.active) Color(0xFF00E676) else Color(0xFF81C784)
+    val emeraldLive = Color(0xFF4ADE80)
+    val dotColor = if (bpStatus.active) emeraldLive else Color(0xFF81C784)
     val routeIcon = when (audioRoute.routeType) {
         AudioRouteType.USB_DAC -> Icons.Filled.Usb
         AudioRouteType.BLUETOOTH -> Icons.Filled.BluetoothAudio
@@ -1906,6 +1949,22 @@ fun CollapsibleOutputDevicePill(
         AudioRouteType.SPEAKER -> Icons.Filled.Speaker
     }
     val labelText = audioRoute.shortLabel(context)
+    val bpRateCompact = remember(bpStatus.appliedSampleRate) {
+        if (bpStatus.appliedSampleRate > 0) {
+            val khz = bpStatus.appliedSampleRate / 1000.0
+            if (khz % 1.0 == 0.0) "${khz.toInt()}k" else String.format("%.1fk", khz)
+        } else ""
+    }
+    val pulseTransition = rememberInfiniteTransition(label = "bpRoutePulse")
+    val bpHaloAlpha by pulseTransition.animateFloat(
+        initialValue = if (bpStatus.active) 0.25f else 0f,
+        targetValue = if (bpStatus.active) 0.85f else 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bpHalo"
+    )
 
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
@@ -1918,44 +1977,77 @@ fun CollapsibleOutputDevicePill(
                 onOpenDeviceSheet()
             },
             shape = CircleShape,
-            color = cc.container,
-            border = androidx.compose.foundation.BorderStroke(1.dp, cc.border),
+            color = if (bpStatus.active) Color(0xFF0E2419).copy(alpha = 0.84f) else cc.container,
+            border = androidx.compose.foundation.BorderStroke(
+                width = if (bpStatus.active) 1.1.dp else 1.dp,
+                color = if (bpStatus.active) emeraldLive.copy(alpha = 0.55f) else cc.border
+            ),
             modifier = modifier.height(34.dp)
         ) {
             Row(
                 modifier = Modifier
                     .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 420f))
-                    .padding(horizontal = if (showLabel) 10.dp else 8.dp),
+                    .padding(horizontal = if (showLabel || bpStatus.active) 10.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(11.dp)
+                ) {
+                    if (bpStatus.active) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(emeraldLive.copy(alpha = bpHaloAlpha * 0.42f))
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(6.5.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                }
                 Spacer(Modifier.width(5.dp))
                 Icon(
                     imageVector = routeIcon,
                     contentDescription = labelText,
-                    tint = cc.content,
+                    tint = if (bpStatus.active) emeraldLive else cc.content,
                     modifier = Modifier.size(16.dp)
                 )
+                if (bpStatus.active && !showLabel && !forceCompact) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (bpRateCompact.isNotEmpty()) "DIRECT $bpRateCompact" else "DIRECT",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = emeraldLive,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
                 AnimatedVisibility(
                     visible = showLabel,
                     enter = fadeIn(tween(200)) + expandHorizontally(expandFrom = Alignment.Start),
                     exit = fadeOut(tween(150)) + shrinkHorizontally(shrinkTowards = Alignment.Start)
                 ) {
                     Text(
-                        text = labelText,
+                        text = if (bpStatus.active && bpRateCompact.isNotEmpty()) {
+                            "DIRECT $bpRateCompact · $labelText"
+                        } else {
+                            labelText
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = cc.content,
+                        color = if (bpStatus.active) Color(0xFFD7FFE4) else cc.content,
+                        fontWeight = if (bpStatus.active) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .padding(start = 6.dp)
-                            .widthIn(max = 160.dp)
+                            .widthIn(max = 175.dp)
                     )
                 }
             }
@@ -2044,14 +2136,31 @@ fun OutputDeviceSheetContent(
             if (bpStatus.active) {
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xFF00C853).copy(alpha = 0.16f)
+                    color = Color(0xFF0E2B1C),
+                    border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(0xFF4ADE80).copy(alpha = 0.50f))
                 ) {
                     Text(
-                        text = "Bit-Perfect",
+                        text = "DIRECT",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF00E676),
-                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF4ADE80),
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            Surface(
+                onClick = onDismiss,
+                shape = CircleShape,
+                color = Color.White.copy(alpha = 0.08f),
+                border = androidx.compose.foundation.BorderStroke(0.7.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        modifier = Modifier.size(17.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

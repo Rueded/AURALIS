@@ -20,7 +20,7 @@ Bit-perfect · DSD (DoP) · Audio chain self-check · Multi-source lyrics · LAN
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
-[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [v15.1 Changelog](#changelog) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
+[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [v15.3 Changelog](#changelog) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
 
 <img src="docs/screenshots/land.jpg" width="860" alt="AURALIS">
 
@@ -169,15 +169,17 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 - Jetpack Compose and Material 3, with 4 curated player backgrounds (Android 13+ AGSL fluid aurora with anti-banding dithering & fallback, reactive horizon, stardust, and OLED minimal) that dim softly when reading lyrics or queue, plus unified transparent glass controls, grade-dot audio badges, and an optional live rhythm bar
 - **Tablet & landscape adaptation**: live container-size orientation switching with smooth transitions, a full-height integrated navigation sidebar (tap to jump to active track, double-tap All Songs to scroll to top), right-pane-anchored Mini Player, and dual-pane Master-Detail views for Albums, Artists, Folders, and Playlists
 - **Mini Player**: swipe left/right to skip tracks, drag up with continuous physical transition into the full-screen player, and smooth instant track transitions across large libraries
-- Share card: generated from the full-screen player as a 1080×1440 PNG in two layouts, Cover Poster and Lyric Quote, with optional quality badge and translation, plus a QR code. The QR points to the track page on song.link, NetEase, QQ Music, Spotify, Apple Music or YouTube Music when one is found, and to a search page otherwise
+- Share cards & **NFC Tap-to-Share**: trigger from the player or any Home/list track menu to export 1080×1440 PNG cards (Cover Poster / Lyric Quote with spec pill, translations, and resolved deep-link QR) or beam the full card recipe back-to-back via **dynamic HCE NFC & NTAG stickers**; receiving phones auto-match your local library to show real cover art and prioritize **"Play from Library"**
 - A two-page first-run guide, replayable from Settings
-- Home screen widget (Glance) and 4-state notification Play Mode cycle (`Sequence` / `Repeat All` / `Repeat One` / `Shuffle`)
-- Android Auto
+- Upgraded Glance Home Screen Widget with adaptive obsidian framing + live **DIRECT** / Hi-Res pill badges, synced with 4-state notification Play Mode & full `albumTitle` metadata
+- Android Auto support and an inspectable **Permissions & Privacy Transparency** checklist in About (`RECORD_AUDIO` removed)
 - Listening history and insights (period top tracks, instant in-memory `By plays` / `Recent` switching, playback distribution) + Last.fm Scrobble
 
 ## Changelog
 
-See **[CHANGELOG.md](CHANGELOG.md)** for full release notes across `v13.6`, `v14.0`, `v15.0`, and `v15.1`.
+See **[CHANGELOG.md](CHANGELOG.md)** for full release notes across `v13.6`, `v14.0`, `v15.0`, `v15.1`, and `v15.3`.
+
+> **`v15.3` Highlights**: **NFC Tap-to-Share Song Cards & Card Recipes** (dynamic HCE, always-on passive reader, NTAG sticker writer, smart local library artwork match), **3-Stage Signal Path Topology & Illuminated Bit-Perfect `DIRECT` Badges**, **1080×1440 Listening Digest Posters & Bit-Perfect Seals**, **Glance Widget 2.0** (dedicated 2×2 square poster & adaptive banner widgets), **2/3-Column Bento Smart Mixes Grid & Customizable Home Tab Order/Visibility**, unified `AuralisSheetHeader` / decluttered Settings / always-accessible Lyric Settings with smart empty-state dimming, fixed **Fullscreen Spectrogram** track unfolding & pan bounds, and an inspectable **Permissions & Privacy Transparency** card in About (`RECORD_AUDIO` removed).
 
 > **`v15.1` Highlights**: **Headphone Crossfeed** DSP (`BS2B`/`Chu Moy`/`Jan Meier`/`Speaker Angle`), **PEQ Shelf-Ends** & live biquad response curve, **OLED AOD / Nightstand Mode** (`DreamService`), **Status Bar Lyrics** (`Flyme`/`SuperLyric`), **Vinyl Spin Seek**, **12 Smart Mixes** with Re-roll & track hiding, **Library-only Tag Editing**, plus Nearby R8 crash & phone top-bar collision fixes.
 

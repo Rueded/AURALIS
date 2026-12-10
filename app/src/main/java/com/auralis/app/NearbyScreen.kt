@@ -411,7 +411,9 @@ fun NearbyScreen(
                 }) { Text(stringResource(R.string.action_bind)) }
             },
             dismissButton = {
-                TextButton(onClick = { deviceToBindDialog = null }) { Text(stringResource(R.string.action_not_now)) }
+                TextButton(onClick = { deviceToBindDialog = null }) {
+                    Text(stringResource(R.string.action_not_now), maxLines = 1, softWrap = false)
+                }
             }
         )
     }
@@ -708,7 +710,9 @@ private fun ManualConnectDialog(onDismiss: () -> Unit) {
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(android.R.string.cancel)) }
+            TextButton(onClick = onDismiss, enabled = !busy) {
+                Text(stringResource(android.R.string.cancel), maxLines = 1, softWrap = false)
+            }
         }
     )
 }
@@ -1582,20 +1586,12 @@ fun NearbyShareQuickContent(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                stringResource(R.string.share_to_nearby_device),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+            AuralisSheetHeader(
+                title = stringResource(R.string.share_to_nearby_device),
+                subtitle = "${song.title} · ${song.artist}",
+                onClose = onDismiss
             )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "${song.title} · ${song.artist}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             if (onlineDevices.isEmpty()) {
                 Box(

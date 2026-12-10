@@ -225,6 +225,16 @@ fun ShareCardSheetContent(
     }
 
     val specLabel = remember(spec, audioPath) { buildShareSpecLabel(spec, audioPath) }
+    val bitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
+    var showBitPerfectSeal by remember(audioPath, bitPerfectActive) { mutableStateOf(bitPerfectActive) }
+    val effectiveSpecLabel = remember(showSpecBadge, specLabel, showBitPerfectSeal, bitPerfectActive) {
+        when {
+            showSpecBadge && specLabel != null && showBitPerfectSeal && bitPerfectActive -> "$specLabel · BIT-PERFECT"
+            showSpecBadge && specLabel != null -> specLabel
+            showBitPerfectSeal && bitPerfectActive -> "BIT-PERFECT · DIRECT"
+            else -> null
+        }
+    }
     val fallbackSearchUrl = remember(qrPlatform, title, artist) {
         ShareCardQrHelper.buildSearchUrl(qrPlatform, title, artist)
     }
@@ -253,8 +263,8 @@ fun ShareCardSheetContent(
     }
 
     LaunchedEffect(
-        audioPath, title, artist, album, specLabel,
-        coverBitmap, mode, bgStyle, showSpecBadge, showTranslation,
+        audioPath, title, artist, album, effectiveSpecLabel,
+        coverBitmap, mode, bgStyle, showTranslation,
         lyricFontScale, qrSearchUrl, qrCaptionText, selectedLines, albumPalette
     ) {
         val rendered = withContext(Dispatchers.Default) {
@@ -269,7 +279,7 @@ fun ShareCardSheetContent(
                 seedPath = audioPath,
                 mode = mode,
                 bgStyle = bgStyle,
-                specLabel = if (showSpecBadge) specLabel else null,
+                specLabel = effectiveSpecLabel,
                 selectedLyrics = selectedLines,
                 includeTranslation = showTranslation,
                 lyricFontScale = lyricFontScale,
@@ -285,22 +295,12 @@ fun ShareCardSheetContent(
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                stringResource(R.string.share_card_sheet_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-            TextButton(onClick = onClose) {
-                Text(stringResource(R.string.action_close))
-            }
-        }
+        AuralisSheetHeader(
+            title = stringResource(R.string.share_card_sheet_title),
+            onClose = onClose
+        )
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
 
         // 实时 PNG 预览（所见即所得）
         Box(
@@ -376,6 +376,14 @@ fun ShareCardSheetContent(
                     onClick = { showSpecBadge = !showSpecBadge },
                     label = { Text(stringResource(R.string.share_toggle_spec), fontSize = 12.sp) },
                     leadingIcon = { Icon(Icons.Outlined.HighQuality, null, Modifier.size(15.dp)) }
+                )
+            }
+            if (bitPerfectActive) {
+                FilterChip(
+                    selected = showBitPerfectSeal,
+                    onClick = { showBitPerfectSeal = !showBitPerfectSeal },
+                    label = { Text(stringResource(R.string.share_toggle_bp_seal), fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Filled.Verified, null, Modifier.size(15.dp)) }
                 )
             }
             FilterChip(
@@ -551,7 +559,7 @@ fun ShareCardSheetContent(
                     val infoText = buildShareCopyText(
                         title = title,
                         artist = artist,
-                        specLabel = if (showSpecBadge) specLabel else null,
+                        specLabel = effectiveSpecLabel,
                         selectedLyrics = if (mode == ShareCardMode.LYRICS) selectedLines else emptyList(),
                         includeTranslation = showTranslation,
                         searchUrl = qrSearchUrl
@@ -594,7 +602,7 @@ fun ShareCardSheetContent(
                             val captionText = buildShareCopyText(
                                 title = title,
                                 artist = artist,
-                                specLabel = if (showSpecBadge) specLabel else null,
+                                specLabel = effectiveSpecLabel,
                                 selectedLyrics = if (mode == ShareCardMode.LYRICS) selectedLines else emptyList(),
                                 includeTranslation = showTranslation,
                                 searchUrl = qrSearchUrl
@@ -642,7 +650,7 @@ fun ShareCardSheetContent(
             album = album,
             coverBitmap = coverBitmap,
             albumPalette = albumPalette,
-            specLabel = if (showSpecBadge) specLabel else null,
+            specLabel = effectiveSpecLabel,
             cardMode = mode,
             bgStyle = bgStyle,
             sharedLyrics = activeShareLyrics.map { it.text },
@@ -1629,6 +1637,158 @@ private fun darkenColor(argb: Int, factor: Float): Int {
     val g = (((argb shr 8) and 0xFF) * factor).toInt().coerceIn(0, 255)
     val b = ((argb and 0xFF) * factor).toInt().coerceIn(0, 255)
     return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+/**
+ * Generates a crisp 1080x1440 Obsidian-Platinum Listening Digest poster from the user's
+ * listening history summary (plays, hours, unique tracks, top-1 hero cover & top 3 favorite songs).
+ */
+internal fun renderListeningDigestBitmap(
+    context: Context,
+    periodTitle: String,
+    playsValue: String,
+    playsLabel: String,
+    durationValue: String,
+    durationLabel: String,
+    uniqueValue: String,
+    uniqueLabel: String,
+    topSongs: List<PeriodTopSong>,
+    topCover: Bitmap?,
+    topPalette: AlbumPalette?
+): Bitmap {
+    val w = 1080
+    val h = 1440
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+
+    val rawAccent = topPalette?.primary ?: Color(0xFF8AA8D8)
+    val readableAccent = rawAccent.ensureReadableOnDark(0.72f).toArgb()
+    val platinum = 0xFFD6DFEE.toInt()
+    val emerald = 0xFF4ADE80.toInt()
+
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            0f, 0f, w.toFloat(), h.toFloat(),
+            intArrayOf(
+                darkenColor(rawAccent.toArgb(), 0.22f),
+                0xFF0E121B.toInt(),
+                0xFF07090D.toInt()
+            ),
+            floatArrayOf(0f, 0.48f, 1f),
+            Shader.TileMode.CLAMP
+        )
+    }
+    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+
+    val cardRect = RectF(56f, 64f, w - 56f, h - 64f)
+    val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = withAlpha(0xFF141824.toInt(), 0.72f)
+    }
+    canvas.drawRoundRect(cardRect, 44f, 44f, cardPaint)
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = withAlpha(platinum, 0.18f)
+    }
+    canvas.drawRoundRect(cardRect, 44f, 44f, borderPaint)
+
+    val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = platinum
+        textSize = 28f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    canvas.drawText(context.getString(R.string.history_digest_subtitle), 108f, 146f, subPaint)
+
+    val periodPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        textSize = 54f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    canvas.drawText(periodTitle, 108f, 222f, periodPaint)
+
+    val heroSize = 360f
+    val heroLeft = 108f
+    val heroTop = 276f
+    drawRoundedCover(
+        canvas = canvas,
+        cover = topCover,
+        seedPath = topSongs.firstOrNull()?.song?.data ?: periodTitle,
+        left = heroLeft,
+        top = heroTop,
+        size = heroSize,
+        radius = 34f
+    )
+
+    // Stats stack alongside Hero cover
+    val statX = heroLeft + heroSize + 44f
+    val valPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        textSize = 46f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val lblPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = withAlpha(platinum, 0.72f)
+        textSize = 24f
+    }
+    var statY = heroTop + 62f
+    listOf(playsValue to playsLabel, durationValue to durationLabel, uniqueValue to uniqueLabel).forEach { (v, l) ->
+        canvas.drawText(v, statX, statY, valPaint)
+        canvas.drawText(l, statX, statY + 34f, lblPaint)
+        statY += 116f
+    }
+
+    // Divider
+    val divPaint = Paint().apply {
+        strokeWidth = 2f
+        color = withAlpha(platinum, 0.14f)
+    }
+    canvas.drawLine(108f, heroTop + heroSize + 52f, w - 108f, heroTop + heroSize + 52f, divPaint)
+
+    val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = readableAccent
+        textSize = 28f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    canvas.drawText(context.getString(R.string.history_digest_top_tracks), 108f, heroTop + heroSize + 114f, sectionPaint)
+
+    val rowTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        textSize = 34f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val rowSubPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = withAlpha(platinum, 0.72f)
+        textSize = 25f
+    }
+    val rankPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = emerald
+        textSize = 34f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+
+    var rowY = heroTop + heroSize + 190f
+    topSongs.take(3).forEachIndexed { idx, entry ->
+        val rowBox = RectF(108f, rowY - 56f, w - 108f, rowY + 62f)
+        canvas.drawRoundRect(
+            rowBox,
+            24f,
+            24f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(0xFFFFFFFF.toInt(), 0.05f) }
+        )
+        canvas.drawText("#${idx + 1}", 138f, rowY + 8f, rankPaint)
+        val safeTitle = entry.song.title.take(26) + if (entry.song.title.length > 26) "…" else ""
+        val safeSub = "${entry.song.artist} · ${entry.periodPlays}×"
+        canvas.drawText(safeTitle, 218f, rowY - 4f, rowTitlePaint)
+        canvas.drawText(safeSub.take(42), 218f, rowY + 34f, rowSubPaint)
+        rowY += 146f
+    }
+
+    val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = withAlpha(platinum, 0.58f)
+        textSize = 24f
+    }
+    canvas.drawText(context.getString(R.string.history_digest_footer), 108f, h - 114f, footerPaint)
+    return bmp
 }
 
 /**

@@ -216,4 +216,31 @@ class ParametricEqAudioProcessorTest {
         assertTrue(abs(eqOut.getShort(40).toInt()) != abs(raw.getShort(40).toInt()))
         processor.reset()
     }
+
+    @Test
+    fun crossfadeSlotsIsolateReplayGain() {
+        val procOut = ParametricEqAudioProcessor(playerSlot = 0)
+        val procIn = ParametricEqAudioProcessor(playerSlot = 1)
+        val fmt = AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_FLOAT)
+        procOut.configure(fmt); procOut.flush()
+        procIn.configure(fmt); procIn.flush()
+
+        ParametricEqEngine.setReplayGainOffsetDb(context, 0f, playerSlot = 0)
+        ParametricEqEngine.setReplayGainOffsetDb(context, -8f, playerSlot = 1)
+
+        val inputOut = buildStereoSineFloat(freqHz = 1000.0, sampleRate = 48000, frames = 4800, amplitude = 0.5f)
+        val inputIn = buildStereoSineFloat(freqHz = 1000.0, sampleRate = 48000, frames = 4800, amplitude = 0.5f)
+        val baselineRms = measureRmsFloat(inputOut)
+
+        procOut.queueInput(inputOut)
+        val outRms = measureRmsFloat(procOut.output)
+        procIn.queueInput(inputIn)
+        val inRms = measureRmsFloat(procIn.output)
+
+        // Slot 0 (fading out track) must stay unaffected near 0 dB while Slot 1 gets attenuated by -8 dB
+        assertTrue("Expected outgoing slot0 RMS ($outRms) ~= input ($baselineRms)", outRms > baselineRms * 0.92)
+        assertTrue("Expected incoming slot1 RMS ($inRms) attenuated below half of baseline ($baselineRms)", inRms < baselineRms * 0.55)
+        procOut.reset()
+        procIn.reset()
+    }
 }

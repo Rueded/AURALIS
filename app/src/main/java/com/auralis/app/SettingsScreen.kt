@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 
 // ── 设置项数据模型 & 页面枚举 ───────────────────────────────────────────────────
 private enum class SettingsPage {
-    HUB, AUDIO, APPEARANCE, LYRICS, LIBRARY, CONNECTIVITY
+    HUB, AUDIO, APPEARANCE, TABS, LYRICS, LIBRARY, CONNECTIVITY
 }
 
 private data class SettingToggleItem(
@@ -54,7 +54,7 @@ private data class SettingToggleItem(
 )
 
 @androidx.media3.common.util.UnstableApi
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -99,11 +99,13 @@ fun SettingsScreen(
 
     val bitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
     val currentPreset by ThemeManager.preset.collectAsState()
+    val homeTabConfig by HomeTabPrefs.observe(context).collectAsState()
 
     val pageTitle = when (currentPage) {
         SettingsPage.HUB -> stringResource(R.string.settings_title)
         SettingsPage.AUDIO -> stringResource(R.string.settings_section_audio_quality)
         SettingsPage.APPEARANCE -> stringResource(R.string.settings_section_appearance)
+        SettingsPage.TABS -> stringResource(R.string.settings_section_tabs)
         SettingsPage.LYRICS -> stringResource(R.string.settings_section_lyrics)
         SettingsPage.LIBRARY -> stringResource(R.string.settings_section_library)
         SettingsPage.CONNECTIVITY -> stringResource(R.string.settings_section_connectivity)
@@ -112,6 +114,7 @@ fun SettingsScreen(
         SettingsPage.HUB -> stringResource(R.string.settings_subtitle)
         SettingsPage.AUDIO -> stringResource(R.string.settings_hub_audio_sub)
         SettingsPage.APPEARANCE -> "${presetDisplayName(currentPreset)} · ${backgroundModeDisplayName(bgMode)}"
+        SettingsPage.TABS -> stringResource(R.string.settings_hub_tabs_sub)
         SettingsPage.LYRICS -> stringResource(R.string.settings_hub_lyrics_sub)
         SettingsPage.LIBRARY -> stringResource(R.string.settings_hub_library_sub)
         SettingsPage.CONNECTIVITY -> stringResource(R.string.settings_hub_connectivity_sub)
@@ -164,13 +167,22 @@ fun SettingsScreen(
                             enableOffload -> stringResource(R.string.settings_audio_engine_badge_offload)
                             else -> stringResource(R.string.settings_audio_engine_badge_std)
                         }
-                        val engineBadgeSub = when {
+                        val boundEqCount = remember(currentPage, syncRestoreEpoch) {
+                            DeviceEqProfileStore.getAllProfiles(context).size
+                        }
+                        val eqSummary = if (boundEqCount > 0) {
+                            stringResource(R.string.settings_pill_eq_bound, boundEqCount)
+                        } else {
+                            stringResource(R.string.settings_pill_eq_standby)
+                        }
+                        val baseAudioSub = when {
                             Build.VERSION.SDK_INT < 34 -> stringResource(R.string.settings_hub_audio_sub)
                             bitPerfectActive -> stringResource(R.string.bitperfect_subtitle_active)
                             enableBitPerfect -> stringResource(R.string.bitperfect_subtitle_needs_usb_dac)
                             enableOffload -> stringResource(R.string.offload_subtitle_active)
                             else -> stringResource(R.string.settings_hub_audio_sub)
                         }
+                        val engineBadgeSub = "$baseAudioSub · $eqSummary"
                         val engineHighlight = bitPerfectActive || enableBitPerfect || enableOffload
                         Surface(
                             onClick = { currentPage = SettingsPage.AUDIO },
@@ -241,7 +253,10 @@ fun SettingsScreen(
                             }
                         }
 
-                        // ── 一 外观与歌词 ──
+                        // ── 一 外观、导航与歌词 ──
+                        val visibleTabNames = homeTabConfig.visible.take(3).joinToString(" · ") {
+                            context.getString(it.titleRes)
+                        }
                         SettingsSection(stringResource(R.string.settings_group_experience), Icons.Outlined.Tune, accent) {
                             SettingsClickRow(
                                 icon = Icons.Outlined.Palette,
@@ -252,10 +267,20 @@ fun SettingsScreen(
                             )
                             SettingsDivider()
                             SettingsClickRow(
+                                icon = Icons.Outlined.ViewCarousel,
+                                iconTint = mutedIcon,
+                                title = stringResource(R.string.settings_section_tabs),
+                                subtitle = visibleTabNames,
+                                onClick = { currentPage = SettingsPage.TABS }
+                            )
+                            SettingsDivider()
+                            SettingsClickRow(
                                 icon = Icons.Outlined.Lyrics,
                                 iconTint = mutedIcon,
                                 title = stringResource(R.string.settings_section_lyrics),
-                                subtitle = stringResource(R.string.settings_hub_lyrics_sub),
+                                subtitle = stringResource(
+                                    if (enableOnlineLyrics) R.string.settings_pill_lyrics_on else R.string.settings_pill_lyrics_off
+                                ),
                                 onClick = { currentPage = SettingsPage.LYRICS }
                             )
                         }
@@ -307,9 +332,10 @@ fun SettingsScreen(
                                     }
                                 }
                                 Spacer(Modifier.height(10.dp))
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.padding(start = 36.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     AppLanguage.entries.forEach { lang ->
                                         FilterChip(
@@ -318,7 +344,7 @@ fun SettingsScreen(
                                                 LocalizationManager.setLanguage(context, lang)
                                                 activity.recreate()
                                             },
-                                            label = { Text(stringResource(lang.labelRes), fontSize = 12.sp) }
+                                            label = { Text(stringResource(lang.labelRes), fontSize = 12.sp, maxLines = 1, softWrap = false) }
                                         )
                                     }
                                 }
@@ -901,6 +927,102 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = if (tutorialReset) accent else MaterialTheme.colorScheme.onSurface
                                 )
+                            }
+                        }
+                    }
+
+                    SettingsPage.TABS -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_hub_tabs_sub),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilledTonalButton(
+                                    onClick = { HomeTabPrefs.resetDefault(context) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.tabs_reset_default),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsSection(stringResource(R.string.settings_section_tabs), Icons.Outlined.ViewCarousel, accent) {
+                            homeTabConfig.order.forEachIndexed { idx, tabId ->
+                                if (idx > 0) SettingsDivider()
+                                val isHidden = tabId.canHide && tabId in homeTabConfig.hidden
+                                val visiblePos = homeTabConfig.visible.indexOf(tabId)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = tabId.activeIcon,
+                                        contentDescription = null,
+                                        tint = if (isHidden) mutedIcon.copy(alpha = 0.45f) else accent,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(tabId.titleRes),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (isHidden) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = when {
+                                                !tabId.canHide && visiblePos >= 0 -> "${stringResource(R.string.tabs_position_label, visiblePos + 1)} · ${stringResource(R.string.tabs_pinned_badge)}"
+                                                visiblePos >= 0 -> stringResource(R.string.tabs_position_label, visiblePos + 1)
+                                                else -> stringResource(R.string.state_off)
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        enabled = idx > 0,
+                                        onClick = { HomeTabPrefs.move(context, tabId, -1) },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Filled.KeyboardArrowUp, null, modifier = Modifier.size(20.dp))
+                                    }
+                                    IconButton(
+                                        enabled = idx < homeTabConfig.order.lastIndex,
+                                        onClick = { HomeTabPrefs.move(context, tabId, 1) },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Filled.KeyboardArrowDown, null, modifier = Modifier.size(20.dp))
+                                    }
+                                    Switch(
+                                        checked = !isHidden,
+                                        enabled = tabId.canHide,
+                                        onCheckedChange = { visible ->
+                                            HomeTabPrefs.setHidden(context, tabId, !visible)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

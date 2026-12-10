@@ -1,0 +1,51 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="180dp"
+    android:height="180dp"
+    android:viewportWidth="180"
+    android:viewportHeight="180">
+    <!-- Outer obsidian border & artwork poster card -->
+    <path
+        android:fillColor="#161B26"
+        android:pathData="M24,6h132c9.94,0 18,8.06 18,18v132c0,9.94 -8.06,18 -18,18H24c-9.94,0 -18,-8.06 -18,-18V24c0,-9.94 8.06,-18 18,-18z" />
+    <!-- Subtle glowing cover vinyl emblem in upper-center artwork area -->
+    <path
+        android:fillColor="#243047"
+        android:pathData="M90,64m-38,0a38,38 0,1 1,76 0a38,38 0,1 1,-76 0" />
+    <path
+        android:fillColor="#334566"
+        android:pathData="M90,64m-24,0a24,24 0,1 1,48 0a24,24 0,1 1,-48 0" />
+    <path
+        android:fillColor="#9BB8FF"
+        android:pathData="M90,52v14.8c-0.7,-0.4 -1.52,-0.65 -2.4,-0.65 -2.65,0 -4.8,2.15 -4.8,4.8s2.15,4.8 4.8,4.8 4.8,-2.15 4.8,-4.8V56.8h4.8V52H90z" />
+    <!-- DIRECT badge pill -->
+    <path
+        android:fillColor="#103622"
+        android:pathData="M20,90h42c3.31,0 6,2.69 6,6v4c0,3.31 -2.69,6 -6,6H20c-3.31,0 -6,-2.69 -6,-6v-4c0,-3.31 2.69,-6 6,-6z" />
+    <path
+        android:fillColor="#4ADE80"
+        android:pathData="M24,96h26c1.1,0 2,0.9 2,2s-0.9,2 -2,2H24c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2z" />
+    <!-- Bottom scrim bar -->
+    <path
+        android:fillColor="#D90E121B"
+        android:pathData="M24,112h132c5.52,0 10,4.48 10,10v34c0,5.52 -4.48,10 -10,10H24c-5.52,0 -10,-4.48 -10,-10v-34c0,-5.52 4.48,-10 10,-10z" />
+    <!-- Title & artist placeholders -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M26,121h84c1.66,0 3,1.34 3,3s-1.34,3 -3,3H26c-1.66,0 -3,-1.34 -3,-3s1.34,-3 3,-3z" />
+    <path
+        android:fillColor="#8E96A4"
+        android:pathData="M26,131h52c1.1,0 2,0.9 2,2s-0.9,2 -2,2H26c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2z" />
+    <!-- Centered transport buttons -->
+    <path
+        android:fillColor="#2C3240"
+        android:pathData="M58,151m-10,0a10,10 0,1 1,20 0a10,10 0,1 1,-20 0" />
+    <path
+        android:fillColor="#6A9BFF"
+        android:pathData="M90,151m-12,0a12,12 0,1 1,24 0a12,12 0,1 1,-24 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M87,145v12l9,-6z" />
+    <path
+        android:fillColor="#2C3240"
+        android:pathData="M122,151m-10,0a10,10 0,1 1,20 0a10,10 0,1 1,-20 0" />
+</vector>

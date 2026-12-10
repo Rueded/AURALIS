@@ -11,6 +11,7 @@
 -keep class com.auralis.app.AuralisAodDreamService { *; }
 -keep class com.auralis.app.CrossfeedAudioProcessor { *; }
 -keep class com.auralis.app.AuralisWidgetReceiver { *; }
+-keep class com.auralis.app.AuralisSquareWidgetReceiver { *; }
 
 # Gson models & Room entities / JSON backup DTOs
 -keepclassmembers,allowobfuscation class * {

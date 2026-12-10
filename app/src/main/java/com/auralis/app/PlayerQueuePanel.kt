@@ -457,7 +457,9 @@ fun PlayerQueuePanel(
                 ) { Text(stringResource(R.string.action_save)) }
             },
             dismissButton = {
-                TextButton(onClick = { showSavePrompt = false }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = { showSavePrompt = false }) {
+                    Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
+                }
             }
         )
     }

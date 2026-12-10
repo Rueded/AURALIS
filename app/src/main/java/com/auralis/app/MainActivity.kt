@@ -248,7 +248,9 @@ fun EqDialog(onDismiss: () -> Unit) {
             },
             confirmButton = {
                 ApplyDialogBlur()
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_understood)) }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.action_understood), maxLines = 1, softWrap = false)
+                }
             }
         )
         return

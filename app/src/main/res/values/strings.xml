@@ -1174,4 +1174,40 @@
     <string name="perm_nfc_title">NFC 碰一碰分享（NFC）</string>
     <string name="perm_nfc_desc">仅用于在分享歌曲页开启「碰一碰传歌」模拟歌曲名片或读写空白 NFC 贴纸，绝不读取银行卡或门禁卡。</string>
     <string name="perm_no_mic_badge">已彻底移除麦克风录音权限（频谱直采 ExoPlayer PCM 流）</string>
+
+    <!-- v15.2 旗舰信号链路拓扑 & 小组件升级 -->
+    <string name="bitperfect_direct_illuminated">BIT-PERFECT · DIRECT 已点亮</string>
+    <string name="bitperfect_direct_rate_pill">DIRECT · %1$s</string>
+    <string name="bitperfect_topology_source">音源输入</string>
+    <string name="bitperfect_topology_engine">处理链路</string>
+    <string name="bitperfect_topology_dac">硬件输出</string>
+    <string name="bitperfect_engine_direct">SRC 旁路 · 1:1 PCM</string>
+    <string name="bitperfect_engine_dop">DoP v1.1 原生直出</string>
+    <string name="bitperfect_engine_offload">硬件 DSP 卸载直出</string>
+    <string name="bitperfect_engine_mixer">32-bit Float</string>
+    <string name="bitperfect_dsp_active">EQ / 声场已开启</string>
+    <string name="bitperfect_dsp_clean">零音效纯净混音</string>
+    <string name="bitperfect_dac_locked">✓ 格式精确锁定</string>
+    <string name="bitperfect_dac_adaptive">自适应硬件对齐</string>
+    <string name="widget_output_direct">Direct · %1$s</string>
+    <string name="settings_pill_eq_bound">PEQ · %1$d 台设备预设</string>
+    <string name="settings_pill_eq_standby">PEQ · 默认随行</string>
+    <string name="settings_pill_nfc_auto">NFC · 前台待机收歌</string>
+    <string name="settings_pill_nfc_manual">NFC · 仅手动发卡</string>
+    <string name="settings_pill_lyrics_on">歌词 · 多源自动匹配</string>
+    <string name="settings_pill_lyrics_off">歌词 · 仅本地</string>
+    <string name="nearby_short_label">附近传歌</string>
+    <string name="share_toggle_bp_seal">Bit-Perfect 印章</string>
+    <string name="history_share_digest">分享听音档案</string>
+    <string name="history_digest_subtitle">AURALIS 声学听音报告</string>
+    <string name="history_digest_top_tracks">单曲循环最多</string>
+    <string name="history_digest_footer">AURALIS · USB Bit-Perfect 无损播放器</string>
+    <string name="widget_square_display_name">Auralis 黑胶海报 2×2</string>
+    <string name="settings_section_tabs">主页标签排序与显隐</string>
+    <string name="settings_hub_tabs_sub">自由置顶常用页面（如歌单）或隐藏不需要的标签</string>
+    <string name="tabs_reset_default">恢复默认顺序</string>
+    <string name="tabs_pinned_badge">主入口</string>
+    <string name="tabs_position_label">第 %1$d 位</string>
+    <string name="smart_mix_show_all">展开全部 (%1$d)</string>
+    <string name="smart_mix_collapse">收起</string>
 </resources>

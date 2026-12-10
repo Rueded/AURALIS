@@ -1,5 +1,25 @@
 # Changelog / 更新日志
 
+## v15.3
+
+- **NFC 碰一碰传歌与完整音乐名片配方直传**：
+  - 采用 **按需动态 HCE 发卡 + 前台全时被动只读收歌** 架构：打开 AURALIS 即静默待机，仅在分享弹窗点「NFC 碰一碰」时激活 Type 4 HCE 并支持写入实体 NTAG213/215/216 贴纸，退出应用彻底关闭；开启系统 NFC 返回分享页自动刷新状态。
+  - 完整传输名片配方（封面/歌词金句模式、黑曜石/极光风格、双语精选歌词与音质标签），接收端支持 **本地曲库智能识别**（已收录即显真实封面并置顶「立即播放」）与 1080×1440 高清图导出；主界面各列表长按/更多菜单均支持「分享歌曲」并统一黑曜石 + 钛银色板。
+- **核心卖点可视化 & 声学报告海报**：
+  - 全屏音质弹窗升级 `音源输入 → 处理链路 → 硬件输出` 三段式链路拓扑图，接入 USB DAC 激活 Bit-Perfect 时自动点亮 **BIT-PERFECT · DIRECT ACTIVE** 呼吸徽章与锁定采样率标签。
+  - 听歌历史页新增 **「分享听音档案」**（1080×1440 年度/月度统计长图），歌曲分享卡支持附带 **Bit-Perfect 印章**。
+- **Glance 桌面小组件 2.0 & 隐私权限透明**：
+  - 新增独立注册进系统选择器中的 **2×2 方形黑胶海报小组件**（`AuralisSquareWidgetReceiver`：满幅封面 + `DIRECT` 徽章 + 底部磨砂控键）与自适应横幅小组件；通知栏封面限制 768px 防 Binder 掉帧并完整同步 `albumTitle`。
+  - 关于页上线 **「权限详情与用途透明清单」**，彻底移除未使用的 `RECORD_AUDIO` 权限。
+- **旗舰界面减负、交互打磨与核心稳定性**：
+  - 抽取统一 `AuralisSheetHeader` 与全弹窗景深模糊 + 微缩放过渡，修复多处英文长标题挤压 `Cancel` 竖排的问题，移除冗杂的主页快捷推荐条并升级切换输出设备后的路由与 PEQ 自动重校验稳定性。
+  - **歌单与主页秩序重构**：Smart Mixes 升级为自适应 **2 列（平板 3 列）图标 Bento 网格**（支持展开/收起）；设置页去除重复 PEQ 状态条与冗余开关，新增 **「主页标签页排序与显隐」**（支持置顶歌单或隐藏未用标签）。
+  - **全屏操控与歌词体验收敛**：精简全屏 `<` 顶栏至 4 枚核心按钮并常驻显示「歌词设置」（无歌词曲目亦可打开，仅显示类调节项自动置灰禁用）；「导入 `.lrc`」与「屏幕常亮」唯一收敛进歌词设置面板，「换封面」整合进歌曲详情标题栏。
+  - **Crossfade 交叉淡入淡出重构**：升级为标准 **等功率正/余弦 (`sin`/`cos`)** 交叉渐变曲线，实现双播放器独立 ReplayGain 槽位与独立音效会话隔离，并在淡出结束后再平滑交接 AudioFocus，彻底解决第 10 秒切歌瞬间的音量突降与第二首初始偏小问题。
+  - **全屏频谱图体验重修**：修复全曲频谱图被强行压成一页的问题与无限左滑越界，按曲长真正横向展开并严格钳位缩放/滑动边界，同步更新纵向频率标尺与底部时间刻度轴。
+
+---
+
 ## v15.1
 
 - **音频 DSP 增强**：新增耳机 **Crossfeed 交叉馈电声场**（扬声器角度 30°–180° / BS2B / Chu Moy / Jan Meier，Bit-Perfect/DoP 自动直通）；PEQ 升级支持 **高低频搁架端 (Shelf Ends)** 与真实 Biquad 叠加频响曲线。
@@ -60,7 +80,13 @@
 
 ---
 
-## English Summary (v13.6 → v15.1)
+## English Summary (v13.6 → v15.3)
+
+### v15.3 Highlights
+- **NFC Tap-to-Share & Full Song Card Recipes**: Dynamic share-scoped Type 4 HCE + always-on passive foreground reader & NTAG213/215/216 sticker writer (strictly active only when appropriate, auto-disabled on exit, auto-refreshing status upon returning from system NFC settings). Transfers full card recipes (`COVER`/`LYRICS` mode, Obsidian/Aurora theme, bilingual lyric quotes, audio spec), auto-matches your local library with **"Play from Library"** CTA on receipt, and adds **"Share Song"** to Home/detail menus with unified obsidian-platinum styling.
+- **Bit-Perfect Visualization & Acoustic Share Cards**: Upgraded the Quality Sheet with a 3-stage `Source → Engine → Hardware` topology chain and illuminated **BIT-PERFECT · DIRECT ACTIVE** badges/breathing route indicators when USB Bit-Perfect is active; added **1080×1440 Share Digest** posters in Listening History and an optional **Bit-Perfect Seal** on song share cards.
+- **Glance Widget 2.0 & Privacy Transparency**: Registered an independent **2×2 Square Album Poster Widget** (`AuralisSquareWidgetReceiver`) in the system widget picker alongside adaptive banner cards with live **DIRECT** & audio-spec pills; capped MediaNotification cover bitmaps cleanly at 768px with consistent `albumTitle` metadata; added an inspectable **Permissions & Privacy Transparency** checklist in About (`RECORD_AUDIO` removed).
+- **Flagship UI Decluttering, Organization & Playback Polish**: Unified `AuralisSheetHeader` + backdrop blur/zoom polish (fixing vertical `Cancel` squeezing), removed the redundant Home quick-launch strip, hardened EQ re-attach across output route switches, overhauled **Crossfade** with an equal-power `sin/cos` curve, per-player ReplayGain & effect slots, and deferred AudioFocus handover (eliminating the sudden volume dip at transition start and low incoming track volume), upgraded **Smart Mixes** to an adaptive **2/3-column Bento icon grid**, decluttered Settings and added **Home Tabs Order & Visibility** (pin/reorder Playlists or hide unused tabs), streamlined `<` player controls with **always-accessible Lyric Settings** (holding **Import .LRC** & **Keep Screen On** uniquely while dimming lyric-only sliders when empty) + **Change Cover** cleanly inside Song Details, and fixed **Fullscreen Spectrogram** horizontal track expansion with strict viewport pan/zoom clamping and live synced frequency/time axes.
 
 ### v15.1 Highlights
 - **Audio DSP**: Added **Headphone Crossfeed** (`Speaker Angle 30°–180°` / `BS2B` / `Chu Moy` / `Jan Meier`, auto-bypassed in Bit-Perfect/DoP) and PEQ **Shelf-Ends** mode with live combined biquad response curve.

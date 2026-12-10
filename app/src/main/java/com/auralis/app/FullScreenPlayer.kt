@@ -63,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.composed
@@ -1340,7 +1341,7 @@ fun FullScreenPlayer(
                     }
                 )
                 PlayerToolChip(
-                    label = stringResource(R.string.action_share),
+                    label = stringResource(R.string.nearby_short_label),
                     selected = false,
                     onClick = {
                         scope.launch {
@@ -1670,33 +1671,22 @@ fun FullScreenPlayer(
         }
 
         @Composable
-        fun LyricSettingsButton() {
-            ToolIconButton(
-                icon = Icons.Filled.Tune,
-                description = stringResource(R.string.lyric_settings_title),
-                selected = showLyricSettings,
-                onClick = { showLyricSettings = true }
-            )
-            Spacer(Modifier.width(6.dp))
-        }
-
-        @Composable
-        fun LyricSwitchRow(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+        fun LyricSwitchRow(
+            label: String,
+            checked: Boolean,
+            enabled: Boolean = true,
+            onChecked: (Boolean) -> Unit
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (enabled) 1f else 0.38f)
+                    .padding(vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Switch(checked = checked, onCheckedChange = onChecked)
-            }
-        }
-
-        @Composable
-        fun LyricImportButton() {
-            val iconTint = controlColors().content
-            TipIconButton(description = stringResource(R.string.action_import_lrc), onClick = { lrcPickerInPlayer.launch("*/*") }) {
-                Icon(Icons.Filled.FileOpen, contentDescription = stringResource(R.string.action_import_lrc), tint = iconTint)
+                Switch(checked = checked, onCheckedChange = onChecked, enabled = enabled)
             }
         }
 
@@ -1704,36 +1694,21 @@ fun FullScreenPlayer(
         fun TopBarToolsItems() {
             val iconTint = controlColors().content
             val btnMod = Modifier.size(40.dp)
-            if (lrcLines.isEmpty()) {
-                TipIconButton(description = stringResource(R.string.action_select_lyrics), onClick = { showLyricsSelectorDialog = true }, modifier = btnMod) {
-                    Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_select_lyrics), tint = iconTint, modifier = Modifier.size(20.dp))
-                }
-                TipIconButton(description = stringResource(R.string.action_import_lrc), onClick = { lrcPickerInPlayer.launch("*/*") }, modifier = btnMod) {
-                    Icon(Icons.Filled.FileOpen, contentDescription = stringResource(R.string.action_import_lrc), tint = iconTint, modifier = Modifier.size(20.dp))
-                }
-            } else {
-                TipIconButton(description = stringResource(R.string.lyric_settings_title), onClick = { showLyricSettings = true }, modifier = btnMod) {
-                    Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.lyric_settings_title), tint = if (showLyricSettings) MaterialTheme.colorScheme.primary else iconTint, modifier = Modifier.size(20.dp))
-                }
-            }
-
-            TipIconButton(description = stringResource(R.string.keep_screen_on), onClick = { isKeepScreenOn = !isKeepScreenOn }, modifier = btnMod) {
-                Icon(Icons.Filled.LightMode, contentDescription = stringResource(R.string.keep_screen_on), tint = if (isKeepScreenOn) iconTint else iconTint.copy(alpha = 0.42f), modifier = Modifier.size(20.dp))
+            TipIconButton(description = stringResource(R.string.lyric_settings_title), onClick = { showLyricSettings = true }, modifier = btnMod) {
+                Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.lyric_settings_title), tint = if (showLyricSettings) MaterialTheme.colorScheme.primary else iconTint, modifier = Modifier.size(20.dp))
             }
 
             TipIconButton(description = stringResource(R.string.action_aod_mode), onClick = { showAodOverlay = true }, modifier = btnMod) {
                 Icon(Icons.Filled.NightsStay, contentDescription = stringResource(R.string.action_aod_mode), tint = iconTint, modifier = Modifier.size(20.dp))
             }
 
-            TipIconButton(description = stringResource(R.string.action_select_cover), onClick = { showCoverSelectorDialog = true }, modifier = btnMod) {
-                Icon(Icons.Filled.Image, contentDescription = stringResource(R.string.action_select_cover), tint = iconTint, modifier = Modifier.size(20.dp))
-            }
             TipIconButton(description = stringResource(R.string.action_share_song), onClick = {
                 shareCardInitialLyricIndex = null
                 showShareCardSheet = true
             }, modifier = btnMod) {
                 Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share_song), tint = iconTint, modifier = Modifier.size(20.dp))
             }
+
             TipIconButton(description = stringResource(R.string.song_details_title), onClick = {
                 showInfoDialog = true
             }, modifier = btnMod) {
@@ -1743,13 +1718,20 @@ fun FullScreenPlayer(
 
         // 歌词时间偏移：每次 ±0.5s，按歌曲单独保存；点中间的数字清零
         @Composable
-        fun LyricOffsetControl() {
+        fun LyricOffsetControl(enabled: Boolean = true) {
             fun setOffset(v: Long) {
                 lyricOffsetMs = v.coerceIn(-10_000L, 10_000L)
                 prefs.edit().putLong(lyricOffsetKey, lyricOffsetMs).apply()
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { setOffset(lyricOffsetMs - 500L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.alpha(if (enabled) 1f else 0.38f)
+            ) {
+                TextButton(
+                    onClick = { setOffset(lyricOffsetMs - 500L) },
+                    enabled = enabled,
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
                     Text("−0.5", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
                 Text(
@@ -1757,10 +1739,17 @@ fun FullScreenPlayer(
                     fontSize = 12.sp,
                     maxLines = 1,
                     softWrap = false,
-                    color = if (lyricOffsetMs != 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { setOffset(0L) }.padding(horizontal = 4.dp, vertical = 6.dp)
+                    color = if (enabled && lyricOffsetMs != 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = enabled) { setOffset(0L) }
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
                 )
-                TextButton(onClick = { setOffset(lyricOffsetMs + 500L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                TextButton(
+                    onClick = { setOffset(lyricOffsetMs + 500L) },
+                    enabled = enabled,
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
                     Text("+0.5", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             }
@@ -2865,6 +2854,22 @@ fun FullScreenPlayer(
                         softWrap = false
                     )
                 }
+                Surface(
+                    onClick = { showSpeedSheet = false },
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.08f),
+                    border = androidx.compose.foundation.BorderStroke(0.7.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            modifier = Modifier.size(17.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -2896,66 +2901,80 @@ fun FullScreenPlayer(
             )
         }
 
-        // 歌词设置：支持横屏自适应垂直滚动 + 新增非当前行模糊策略（支持 K 歌保留下一句清晰）
+        // 歌词设置：始终可从顶栏开启；当当前曲目无歌词时，自动置灰禁用依赖歌词文本的显示选项，保留「屏幕常亮 / 选词 / 导入 .lrc」可用
         InlineOverlayCard(visible = showLyricSettings, onDismiss = { showLyricSettings = false }) {
+            val hasLyrics = lrcLines.isNotEmpty()
             Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                Text(stringResource(R.string.lyric_settings_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.lyric_font_size), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Text("${lyricsFontSize.toInt()}sp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                val lyricSliderLabel = stringResource(R.string.a11y_lyric_font_slider)
-                Slider(
-                    value = lyricsFontSize,
-                    onValueChange = { lyricsFontSize = it.coerceIn(12f, 36f) },
-                    valueRange = 12f..36f,
-                    modifier = Modifier.semantics {
-                        contentDescription = lyricSliderLabel
-                        stateDescription = "${lyricsFontSize.toInt()}sp"
-                    }
+                AuralisSheetHeader(
+                    title = stringResource(R.string.lyric_settings_title),
+                    onClose = { showLyricSettings = false }
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.lyric_time_offset), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    LyricOffsetControl()
+                Spacer(Modifier.height(10.dp))
+                Column(modifier = Modifier.fillMaxWidth().alpha(if (hasLyrics) 1f else 0.38f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.lyric_font_size), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text("${lyricsFontSize.toInt()}sp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    val lyricSliderLabel = stringResource(R.string.a11y_lyric_font_slider)
+                    Slider(
+                        value = lyricsFontSize,
+                        onValueChange = { lyricsFontSize = it.coerceIn(12f, 36f) },
+                        enabled = hasLyrics,
+                        valueRange = 12f..36f,
+                        modifier = Modifier.semantics {
+                            contentDescription = lyricSliderLabel
+                            stateDescription = "${lyricsFontSize.toInt()}sp"
+                        }
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.lyric_time_offset), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        LyricOffsetControl(enabled = hasLyrics)
+                    }
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                LyricSwitchRow(stringResource(R.string.lyric_show_translation), showTranslation) {
+                LyricSwitchRow(stringResource(R.string.lyric_show_translation), showTranslation, enabled = hasLyrics) {
                     showTranslation = it; prefs.edit().putBoolean("bilingual_lyrics_enabled", it).apply()
                 }
-                LyricSwitchRow(stringResource(R.string.lyric_show_words), showWords) {
+                LyricSwitchRow(stringResource(R.string.lyric_show_words), showWords, enabled = hasLyrics) {
                     showWords = it; prefs.edit().putBoolean("word_lyrics_enabled", it).apply()
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(stringResource(R.string.lyric_blur_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(
-                        "off" to stringResource(R.string.lyric_blur_off),
-                        "next" to stringResource(R.string.lyric_blur_next),
-                        "focus" to stringResource(R.string.lyric_blur_focus)
-                    ).forEach { (key, label) ->
-                        FilterChip(
-                            selected = lyricsBlurModePref == key,
-                            onClick = { prefs.edit().putString("lyrics_blur_mode", key).apply() },
-                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                        )
-                    }
+                LyricSwitchRow(stringResource(R.string.keep_screen_on), isKeepScreenOn, enabled = true) {
+                    isKeepScreenOn = it
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(stringResource(R.string.lyric_mini_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(
-                        "original" to stringResource(R.string.lyric_mini_original),
-                        "translation" to stringResource(R.string.lyric_mini_translation),
-                        "both" to stringResource(R.string.lyric_mini_both)
-                    ).forEach { (key, label) ->
-                        FilterChip(
-                            selected = miniLyricMode == key,
-                            onClick = { miniLyricMode = key; prefs.edit().putString("mini_lyric_mode", key).apply() },
-                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                        )
+                Column(modifier = Modifier.fillMaxWidth().alpha(if (hasLyrics) 1f else 0.38f)) {
+                    Text(stringResource(R.string.lyric_blur_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(
+                            "off" to stringResource(R.string.lyric_blur_off),
+                            "next" to stringResource(R.string.lyric_blur_next),
+                            "focus" to stringResource(R.string.lyric_blur_focus)
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = lyricsBlurModePref == key,
+                                enabled = hasLyrics,
+                                onClick = { prefs.edit().putString("lyrics_blur_mode", key).apply() },
+                                label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(R.string.lyric_mini_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(
+                            "original" to stringResource(R.string.lyric_mini_original),
+                            "translation" to stringResource(R.string.lyric_mini_translation),
+                            "both" to stringResource(R.string.lyric_mini_both)
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = miniLyricMode == key,
+                                enabled = hasLyrics,
+                                onClick = { miniLyricMode = key; prefs.edit().putString("mini_lyric_mode", key).apply() },
+                                label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
@@ -2968,10 +2987,13 @@ fun FullScreenPlayer(
                         Icon(Icons.Filled.FileOpen, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.action_import_lrc), maxLines = 1, softWrap = false)
                     }
-                    OutlinedButton(onClick = {
-                        showLyricSettings = false
-                        if (skipDeleteConfirm) doDeleteLyrics() else showDeleteLyricsConfirm = true
-                    }) {
+                    OutlinedButton(
+                        enabled = hasLyrics,
+                        onClick = {
+                            showLyricSettings = false
+                            if (skipDeleteConfirm) doDeleteLyrics() else showDeleteLyricsConfirm = true
+                        }
+                    ) {
                         Icon(Icons.Outlined.DeleteOutline, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.action_delete_lyrics_cover), maxLines = 1, softWrap = false)
                     }
@@ -3018,10 +3040,9 @@ fun FullScreenPlayer(
         }
 
         InlineOverlayCard(visible = showArtistPickerSheet, onDismiss = { showArtistPickerSheet = false }) {
-            Text(
-                stringResource(R.string.choose_artist_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+            AuralisSheetHeader(
+                title = stringResource(R.string.choose_artist_title),
+                onClose = { showArtistPickerSheet = false }
             )
             Spacer(Modifier.height(10.dp))
             artistPickerChoices.forEach { chosen ->
@@ -3063,10 +3084,79 @@ fun FullScreenPlayer(
         val offloadActive by PlaybackService.offloadState.collectAsState()
         val offloadHwActive by PlaybackService.offloadHardwareActive.collectAsState()
         val dsdInfo by PlaybackService.dsdRenderInfo.collectAsState()
+        val qualityRoute by PlaybackService.audioRouteState.collectAsState()
         InlineOverlayCard(visible = showQualitySheet && qualitySpec != null, onDismiss = { showQualitySheet = false }) {
             if (qualitySpec != null) {
-                Text(qualitySpec.specText, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = qualitySpec.level.color)
-                Spacer(Modifier.height(10.dp))
+                val emeraldLive = Color(0xFF4ADE80)
+                val platinum = Color(0xFFD6DFEE)
+
+                AuralisSheetHeader(
+                    title = qualitySpec.specText,
+                    titleColor = qualitySpec.level.color,
+                    onClose = { showQualitySheet = false }
+                )
+
+                // Illuminated Bit-Perfect / Direct achievement banner
+                if (bpStatus.active) {
+                    Spacer(Modifier.height(10.dp))
+                    val bpPulse = rememberInfiniteTransition(label = "bpSheetLed")
+                    val ledAlpha by bpPulse.animateFloat(
+                        initialValue = 0.45f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(1200, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "ledAlpha"
+                    )
+                    val appSr = "${bpStatus.appliedSampleRate / 1000.0} kHz"
+                    val appBd = if (bpStatus.appliedBitDepth > 0) "${bpStatus.appliedBitDepth}-bit" else "PCM"
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF0A2217).copy(alpha = 0.90f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, emeraldLive.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(emeraldLive.copy(alpha = ledAlpha))
+                                )
+                                Text(
+                                    stringResource(R.string.bitperfect_direct_illuminated),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = emeraldLive
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = emeraldLive.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    "$appSr · $appBd",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFD7FFE4),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
                 if (qualitySpec.format.isNotBlank()) QualityDetailRow(stringResource(R.string.detail_format), qualitySpec.format.uppercase())
                 QualityDetailRow(stringResource(R.string.detail_sample_rate), "${qualitySpec.sampleRate / 1000.0} kHz")
                 QualityDetailRow(stringResource(R.string.detail_bit_depth), if (qualitySpec.bitDepth > 0) "${qualitySpec.bitDepth} bit" else stringResource(R.string.bit_depth_unknown))
@@ -3075,64 +3165,155 @@ fun FullScreenPlayer(
                     stringResource(R.string.detail_channels),
                     if (qualitySpec.isSpatial) "${stringResource(R.string.detail_channels_spatial)} ${qualitySpec.spatialLabel}" else stringResource(R.string.detail_channels_stereo)
                 )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
                 Text(
                     stringResource(R.string.bitperfect_signal_path_title),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = platinum,
                     fontWeight = FontWeight.SemiBold
                 )
-                Spacer(Modifier.height(6.dp))
-                when {
-                    bpStatus.active -> {
-                        val dacLabel = bpStatus.deviceName.ifBlank { "USB DAC" }
-                        Text(
-                            stringResource(R.string.bitperfect_path_direct, dacLabel),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        val reqSr = if (bpStatus.requestedSampleRate > 0) "${bpStatus.requestedSampleRate / 1000.0}kHz" else "Auto"
-                        val reqBd = if (bpStatus.requestedBitDepth > 0) "${bpStatus.requestedBitDepth}bit" else "Auto"
-                        val appSr = "${bpStatus.appliedSampleRate / 1000.0}kHz"
-                        val appBd = if (bpStatus.appliedBitDepth > 0) "${bpStatus.appliedBitDepth}bit" else "?"
-                        Text(
-                            stringResource(R.string.bitperfect_path_detail, reqSr, reqBd, appSr, appBd),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (bpStatus.sinkSampleRate > 0) {
-                            val sinkBits = when (bpStatus.sinkEncoding) {
-                                androidx.media3.common.C.ENCODING_PCM_16BIT -> "16bit"
-                                androidx.media3.common.C.ENCODING_PCM_24BIT -> "24bit"
-                                androidx.media3.common.C.ENCODING_PCM_32BIT -> "32bit"
-                                androidx.media3.common.C.ENCODING_PCM_FLOAT -> "float32"
-                                else -> "PCM"
-                            }
+                Spacer(Modifier.height(8.dp))
+
+                // Visual 3-stage Signal Path Topology: Source -> Engine -> Hardware DAC
+                val sourceSummary = buildString {
+                    append(qualitySpec.format.ifBlank { "PCM" }.uppercase())
+                    append(" ${qualitySpec.sampleRate / 1000.0}k")
+                    if (qualitySpec.bitDepth > 0) append("/${qualitySpec.bitDepth}b")
+                }
+                val eqOrXfeedActive = (ParametricEqEngine.enabledState && !ParametricEqEngine.bypassedForDirect) ||
+                    (CrossfeedEngine.enabled && !CrossfeedEngine.bypassedForDirect)
+                val engineLabel = when {
+                    dsdInfo.active && dsdInfo.isDop -> stringResource(R.string.bitperfect_engine_dop)
+                    bpStatus.active -> stringResource(R.string.bitperfect_engine_direct)
+                    offloadActive -> stringResource(R.string.bitperfect_engine_offload)
+                    else -> stringResource(
+                        if (eqOrXfeedActive) R.string.bitperfect_dsp_active else R.string.bitperfect_dsp_clean
+                    )
+                }
+                val engineSub = when {
+                    bpStatus.active -> "${bpStatus.appliedSampleRate / 1000.0}k / ${bpStatus.appliedBitDepth}b"
+                    offloadActive -> if (offloadHwActive) "HW DSP" else "Offload"
+                    else -> stringResource(R.string.bitperfect_engine_mixer)
+                }
+                val hardwareName = when {
+                    bpStatus.active -> bpStatus.deviceName.ifBlank { "USB DAC" }
+                    else -> qualityRoute.shortLabel(context)
+                }
+                val hardwareSub = when {
+                    bpStatus.active && bpStatus.formatMatched -> stringResource(R.string.bitperfect_dac_locked)
+                    bpStatus.active -> stringResource(R.string.bitperfect_dac_adaptive)
+                    bpStatus.sinkSampleRate > 0 -> "${bpStatus.sinkSampleRate / 1000.0}kHz"
+                    else -> qualityRoute.routeType.name
+                }
+                val stageAccent = when {
+                    bpStatus.active -> emeraldLive
+                    offloadActive -> MaterialTheme.colorScheme.primary
+                    else -> platinum
+                }
+
+                @Composable
+                fun TopologyStageCard(
+                    tag: String,
+                    titleText: String,
+                    subText: String,
+                    accent: Color,
+                    highlighted: Boolean,
+                    modifier: Modifier = Modifier
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (highlighted) accent.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.05f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.8.dp,
+                            if (highlighted) accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.12f)
+                        ),
+                        modifier = modifier
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             Text(
-                                stringResource(R.string.bitperfect_path_sink, "${bpStatus.sinkSampleRate / 1000.0}kHz", sinkBits),
+                                text = tag,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (bpStatus.formatMatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                                fontSize = 9.sp,
+                                color = accent.copy(alpha = 0.85f),
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = subText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
-                    offloadActive -> {
-                        Text(
-                            stringResource(
-                                if (offloadHwActive) R.string.audio_diag_offload_hw
-                                else R.string.bitperfect_path_offload
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TopologyStageCard(
+                        tag = stringResource(R.string.bitperfect_topology_source),
+                        titleText = qualitySpec.format.ifBlank { "PCM" }.uppercase(),
+                        subText = sourceSummary.removePrefix(qualitySpec.format.ifBlank { "PCM" }.uppercase()).trim(),
+                        accent = platinum,
+                        highlighted = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("→", color = stageAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    TopologyStageCard(
+                        tag = stringResource(R.string.bitperfect_topology_engine),
+                        titleText = engineSub,
+                        subText = engineLabel,
+                        accent = stageAccent,
+                        highlighted = bpStatus.active || offloadActive,
+                        modifier = Modifier.weight(1.15f)
+                    )
+                    Text("→", color = stageAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    TopologyStageCard(
+                        tag = stringResource(R.string.bitperfect_topology_dac),
+                        titleText = hardwareName,
+                        subText = hardwareSub,
+                        accent = if (bpStatus.active) emeraldLive else platinum,
+                        highlighted = bpStatus.active,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (bpStatus.active && bpStatus.sinkSampleRate > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    val sinkBits = when (bpStatus.sinkEncoding) {
+                        androidx.media3.common.C.ENCODING_PCM_16BIT -> "16bit"
+                        androidx.media3.common.C.ENCODING_PCM_24BIT -> "24bit"
+                        androidx.media3.common.C.ENCODING_PCM_32BIT -> "32bit"
+                        androidx.media3.common.C.ENCODING_PCM_FLOAT -> "float32"
+                        else -> "PCM"
                     }
-                    else -> {
-                        Text(
-                            stringResource(R.string.bitperfect_path_mixer),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        stringResource(R.string.bitperfect_path_sink, "${bpStatus.sinkSampleRate / 1000.0}kHz", sinkBits),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (bpStatus.formatMatched) emeraldLive else MaterialTheme.colorScheme.tertiary
+                    )
                 }
                 if (dsdInfo.active) {
                     Spacer(Modifier.height(6.dp))
@@ -3190,10 +3371,30 @@ fun FullScreenPlayer(
             containerColor = rememberGlassSurfaceStyle(strong = true).fill,
             tonalElevation = 0.dp,
             title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Icon(Icons.Filled.Info, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.song_details_title), fontWeight = FontWeight.Bold)
+                    Text(
+                        stringResource(R.string.song_details_title),
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { showInfoDialog = false; showCoverSelectorDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Filled.Image, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            stringResource(R.string.action_select_cover),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             },
             text = {
@@ -3792,21 +3993,11 @@ fun FullScreenPlayer(
             val candidates = remember(liveDevices, boundDevices) {
                 liveDevices.filter { live -> live.reachable && boundDevices.any { it.deviceId == live.deviceId } }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    stringResource(R.string.pick_listen_together_device_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                TextButton(onClick = { showListenTogetherPicker = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
-            Spacer(Modifier.height(8.dp))
+            AuralisSheetHeader(
+                title = stringResource(R.string.pick_listen_together_device_title),
+                onClose = { showListenTogetherPicker = false }
+            )
+            Spacer(Modifier.height(10.dp))
             if (candidates.isEmpty()) {
                 Text(
                     stringResource(R.string.no_bound_online_devices),
@@ -3880,7 +4071,9 @@ fun FullScreenPlayer(
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showDeleteLyricsConfirm = false }) { Text(stringResource(R.string.action_cancel)) }
+                    TextButton(onClick = { showDeleteLyricsConfirm = false }) {
+                        Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
+                    }
                 }
             )
         }
@@ -4156,7 +4349,9 @@ fun FullScreenPlayer(
                 confirmButton = {
             ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
 
-                    TextButton(onClick = { showLyricsSelectorDialog = false }) { Text(stringResource(R.string.action_close)) }
+                    TextButton(onClick = { showLyricsSelectorDialog = false }) {
+                        Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false)
+                    }
                 }
             )
         }
@@ -4359,7 +4554,9 @@ fun FullScreenPlayer(
             ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
 },
                 dismissButton = {
-                    TextButton(onClick = { showCoverSelectorDialog = false }) { Text(stringResource(R.string.action_close)) }
+                    TextButton(onClick = { showCoverSelectorDialog = false }) {
+                        Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false)
+                    }
                 }
             )
         }

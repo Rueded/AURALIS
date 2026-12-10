@@ -30,6 +30,97 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class HomeTabId(
+    val titleRes: Int,
+    val activeIcon: ImageVector,
+    val inactiveIcon: ImageVector,
+    val canHide: Boolean = true
+) {
+    ALL_SONGS(R.string.tab_all_songs, Icons.Filled.MusicNote, Icons.Outlined.MusicNote, canHide = false),
+    FAVORITES(R.string.tab_favorites, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
+    RECENT(R.string.tab_recent, Icons.Filled.History, Icons.Outlined.History),
+    ALBUMS(R.string.tab_albums, Icons.Filled.Album, Icons.Outlined.Album),
+    ARTISTS(R.string.tab_artists, Icons.Filled.Person, Icons.Outlined.Person),
+    FOLDERS(R.string.tab_folders, Icons.Filled.Folder, Icons.Outlined.Folder),
+    PLAYLISTS(R.string.tab_playlists, Icons.Filled.QueueMusic, Icons.Outlined.QueueMusic),
+    HISTORY(R.string.tab_history, Icons.Filled.BarChart, Icons.Outlined.BarChart)
+}
+
+data class HomeTabConfig(
+    val order: List<HomeTabId>,
+    val hidden: Set<HomeTabId>
+) {
+    val visible: List<HomeTabId>
+        get() = order.filter { !it.canHide || it !in hidden }.ifEmpty { listOf(HomeTabId.ALL_SONGS) }
+}
+
+object HomeTabPrefs {
+    private const val PREFS = "MusicSyncPrefs"
+    private const val KEY_ORDER = "home_tabs_order_v1"
+    private const val KEY_HIDDEN = "home_tabs_hidden_v1"
+
+    private val _state = MutableStateFlow<HomeTabConfig?>(null)
+
+    fun observe(context: Context): StateFlow<HomeTabConfig> {
+        if (_state.value == null) {
+            _state.value = load(context)
+        }
+        @Suppress("UNCHECKED_CAST")
+        return _state as StateFlow<HomeTabConfig>
+    }
+
+    fun load(context: Context): HomeTabConfig {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val rawOrder = prefs.getString(KEY_ORDER, null).orEmpty()
+        val parsed = rawOrder.split(',').mapNotNull { token ->
+            HomeTabId.entries.firstOrNull { it.name == token.trim() }
+        }.distinct()
+        val missing = HomeTabId.entries.filter { it !in parsed }
+        val order = parsed + missing
+
+        val rawHidden = prefs.getString(KEY_HIDDEN, null).orEmpty()
+        val hidden = rawHidden.split(',').mapNotNull { token ->
+            HomeTabId.entries.firstOrNull { it.name == token.trim() }
+        }.filter { it.canHide }.toSet()
+        return HomeTabConfig(order = order, hidden = hidden)
+    }
+
+    private fun save(context: Context, cfg: HomeTabConfig) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_ORDER, cfg.order.joinToString(",") { it.name })
+            .putString(KEY_HIDDEN, cfg.hidden.joinToString(",") { it.name })
+            .apply()
+        _state.value = cfg
+    }
+
+    fun move(context: Context, id: HomeTabId, delta: Int) {
+        val cur = load(context)
+        val list = cur.order.toMutableList()
+        val idx = list.indexOf(id)
+        val target = idx + delta
+        if (idx < 0 || target !in list.indices) return
+        list.removeAt(idx)
+        list.add(target, id)
+        save(context, cur.copy(order = list))
+    }
+
+    fun setHidden(context: Context, id: HomeTabId, hidden: Boolean) {
+        if (!id.canHide) return
+        val cur = load(context)
+        val nextHidden = if (hidden) cur.hidden + id else cur.hidden - id
+        save(context, cur.copy(hidden = nextHidden))
+    }
+
+    fun resetDefault(context: Context) {
+        save(context, HomeTabConfig(order = HomeTabId.entries.toList(), hidden = emptySet()))
+    }
+}
+
 /**
  * 宽屏/横屏左侧完整通高导航栏（Apple Music / 桌面播放器风格）：
  * 融合背景色调 + 品牌与曲库概览 + 完整单行菜单标签（不截断）+ 左侧微亮指示条。
@@ -38,6 +129,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun HomeNavigationRail(
     tabs: List<String>,
+    tabIds: List<HomeTabId> = HomeTabId.entries.toList(),
     selectedIndex: Int,
     onTabSelected: (Int) -> Unit,
     onTabDoubleTap: ((Int) -> Unit)? = null,
@@ -46,16 +138,6 @@ fun HomeNavigationRail(
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val icons = listOf<Pair<ImageVector, ImageVector>>(
-        Icons.Filled.MusicNote to Icons.Outlined.MusicNote,
-        Icons.Filled.Favorite to Icons.Outlined.FavoriteBorder,
-        Icons.Filled.History to Icons.Outlined.History,
-        Icons.Filled.Album to Icons.Outlined.Album,
-        Icons.Filled.Person to Icons.Outlined.Person,
-        Icons.Filled.Folder to Icons.Outlined.Folder,
-        Icons.Filled.QueueMusic to Icons.Outlined.QueueMusic,
-        Icons.Filled.BarChart to Icons.Outlined.BarChart
-    )
     val primary = MaterialTheme.colorScheme.primary
     val audioRoute by PlaybackService.audioRouteState.collectAsState()
     val availableOutputs by PlaybackService.availableOutputsState.collectAsState()
@@ -141,9 +223,9 @@ fun HomeNavigationRail(
             ) {
                 tabs.forEachIndexed { idx, label ->
                     val selected = idx == selectedIndex
-                    val (activeIcon, inactiveIcon) = icons.getOrElse(idx) {
-                        Icons.Filled.MusicNote to Icons.Outlined.MusicNote
-                    }
+                    val tabId = tabIds.getOrElse(idx) { HomeTabId.ALL_SONGS }
+                    val activeIcon = tabId.activeIcon
+                    val inactiveIcon = tabId.inactiveIcon
                     val bgColor = if (selected) primary.copy(alpha = 0.16f)
                     else androidx.compose.ui.graphics.Color.Transparent
                     val fgColor = if (selected) primary
@@ -157,8 +239,8 @@ fun HomeNavigationRail(
                             .background(bgColor)
                             .combinedClickable(
                                 onClick = { onTabSelected(idx) },
-                                onDoubleClick = if (idx == 0 && onTabDoubleTap != null) {
-                                    { onTabDoubleTap(0) }
+                                onDoubleClick = if (tabId == HomeTabId.ALL_SONGS && onTabDoubleTap != null) {
+                                    { onTabDoubleTap(idx) }
                                 } else null
                             )
                             .padding(horizontal = 10.dp),

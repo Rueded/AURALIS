@@ -1,6 +1,9 @@
 package com.auralis.app
 
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -169,7 +173,8 @@ fun HistoryScreen(
                         selectedMonth = state.selectedMonth,
                         totalPlays = state.totalPlays,
                         totalListenedMs = state.totalListenedMs,
-                        uniqueTracks = state.uniqueTracks
+                        uniqueTracks = state.uniqueTracks,
+                        topSongs = state.topByCount
                     )
                 }
 
@@ -449,11 +454,26 @@ private fun SummaryCard(
     selectedMonth: Int,
     totalPlays: Int,
     totalListenedMs: Long,
-    uniqueTracks: Int
+    uniqueTracks: Int,
+    topSongs: List<PeriodTopSong>
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isSharingDigest by remember { mutableStateOf(false) }
     val hours = totalListenedMs / 3_600_000
     val minutes = (totalListenedMs % 3_600_000) / 60_000
     val primary = MaterialTheme.colorScheme.primary
+    val periodTitle = if (selectedMonth == 0) {
+        stringResource(R.string.history_period_all_year, selectedYear)
+    } else {
+        stringResource(R.string.history_period_month, selectedYear, selectedMonth)
+    }
+    val playsLabelStr = if (selectedMonth == 0) stringResource(R.string.plays_this_year) else stringResource(R.string.plays_this_month)
+    val playsValueStr = pluralStringResource(R.plurals.plays_count_plural, totalPlays, totalPlays)
+    val durValueStr = if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
+    val durLabelStr = stringResource(R.string.total_listening_label)
+    val uniqValueStr = pluralStringResource(R.plurals.history_tracks_plural, uniqueTracks, uniqueTracks)
+    val uniqLabelStr = stringResource(R.string.history_unique_tracks)
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -476,24 +496,99 @@ private fun SummaryCard(
                 .padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    Icons.Filled.CalendarMonth,
-                    contentDescription = null,
-                    tint = primary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = if (selectedMonth == 0)
-                        stringResource(R.string.history_period_all_year, selectedYear)
-                    else
-                        stringResource(R.string.history_period_month, selectedYear, selectedMonth),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = primary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Filled.CalendarMonth,
+                        contentDescription = null,
+                        tint = primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = periodTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (totalPlays > 0) {
+                    Surface(
+                        onClick = {
+                            if (isSharingDigest) return@Surface
+                            isSharingDigest = true
+                            scope.launch {
+                                val topPath = topSongs.firstOrNull()?.song?.data.orEmpty()
+                                val topCover = if (topPath.isNotEmpty()) {
+                                    CoverArtCache.loadAnyLocal(context, topPath)
+                                } else null
+                                val topPal = topCover?.let { CoverColorExtractor.extract(it, topPath.hashCode()) }
+                                val uri = withContext(Dispatchers.Default) {
+                                    val bmp = renderListeningDigestBitmap(
+                                        context = context,
+                                        periodTitle = periodTitle,
+                                        playsValue = playsValueStr,
+                                        playsLabel = playsLabelStr,
+                                        durationValue = durValueStr,
+                                        durationLabel = durLabelStr,
+                                        uniqueValue = uniqValueStr,
+                                        uniqueLabel = uniqLabelStr,
+                                        topSongs = topSongs,
+                                        topCover = topCover,
+                                        topPalette = topPal
+                                    )
+                                    saveShareCardAndGetUri(context, bmp)
+                                }
+                                isSharingDigest = false
+                                if (uri != null) {
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/png"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_TITLE, "$periodTitle · AURALIS")
+                                        clipData = ClipData.newRawUri("AURALIS Digest", uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(intent, context.getString(R.string.history_share_digest))
+                                    )
+                                } else {
+                                    Toast.makeText(context, context.getString(R.string.share_generate_failed), Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        color = primary.copy(alpha = 0.14f),
+                        border = BorderStroke(0.7.dp, primary.copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (isSharingDigest) {
+                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp)
+                            } else {
+                                Icon(Icons.Filled.Share, null, tint = primary, modifier = Modifier.size(13.dp))
+                            }
+                            Text(
+                                text = stringResource(R.string.history_share_digest),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(14.dp))
             Row(
@@ -503,8 +598,8 @@ private fun SummaryCard(
             ) {
                 SummaryStatItem(
                     modifier = Modifier.weight(1f),
-                    label = if (selectedMonth == 0) stringResource(R.string.plays_this_year) else stringResource(R.string.plays_this_month),
-                    value = pluralStringResource(R.plurals.plays_count_plural, totalPlays, totalPlays)
+                    label = playsLabelStr,
+                    value = playsValueStr
                 )
                 Box(
                     modifier = Modifier
@@ -514,8 +609,8 @@ private fun SummaryCard(
                 )
                 SummaryStatItem(
                     modifier = Modifier.weight(1f),
-                    label = stringResource(R.string.total_listening_label),
-                    value = if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
+                    label = durLabelStr,
+                    value = durValueStr
                 )
                 Box(
                     modifier = Modifier
@@ -525,8 +620,8 @@ private fun SummaryCard(
                 )
                 SummaryStatItem(
                     modifier = Modifier.weight(1f),
-                    label = stringResource(R.string.history_unique_tracks),
-                    value = pluralStringResource(R.plurals.history_tracks_plural, uniqueTracks, uniqueTracks)
+                    label = uniqLabelStr,
+                    value = uniqValueStr
                 )
             }
         }

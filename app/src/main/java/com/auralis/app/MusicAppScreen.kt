@@ -365,35 +365,61 @@ fun MusicAppScreen(
         }
     }
 
-    // 修改 1：引入 PagerState，废弃原本的 selectedTab
-    val tabs = listOf(
-        stringResource(R.string.tab_all_songs),
-        stringResource(R.string.tab_favorites),
-        stringResource(R.string.tab_recent),
-        stringResource(R.string.tab_albums),
-        stringResource(R.string.tab_artists),
-        stringResource(R.string.tab_folders),
-        stringResource(R.string.tab_playlists),
-        stringResource(R.string.tab_history)
-    )
+    val tabConfig by remember { HomeTabPrefs.observe(context) }.collectAsState()
+    val visibleTabIds = tabConfig.visible
+    val tabs = visibleTabIds.map { stringResource(it.titleRes) }
     var wideTabIndex by rememberSaveable { mutableIntStateOf(0) }
-    val pagerState = rememberPagerState(initialPage = wideTabIndex, pageCount = { tabs.size })
+    LaunchedEffect(visibleTabIds) {
+        if (wideTabIndex >= visibleTabIds.size) {
+            wideTabIndex = 0
+        }
+    }
+    val pagerState = rememberPagerState(
+        initialPage = wideTabIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
+        pageCount = { tabs.size }
+    )
     var pagerReadyForSync by remember { mutableStateOf(!isWideNav) }
-    LaunchedEffect(pagerState.settledPage, pagerReadyForSync, isWideNav) {
-        if (!isWideNav && pagerReadyForSync) {
+    LaunchedEffect(pagerState.settledPage, pagerReadyForSync, isWideNav, visibleTabIds.size) {
+        if (!isWideNav && pagerReadyForSync && pagerState.settledPage < visibleTabIds.size) {
             wideTabIndex = pagerState.settledPage
         }
     }
     LaunchedEffect(isWideNav) {
         if (isWideNav) pagerReadyForSync = false
     }
-    val activeCurrentPage = if (isWideNav || !pagerReadyForSync) wideTabIndex else pagerState.currentPage
-    val activeTargetPage = if (isWideNav || !pagerReadyForSync) wideTabIndex else pagerState.targetPage
+    val maxTabIdx = (visibleTabIds.size - 1).coerceAtLeast(0)
+    val activeCurrentPage = (if (isWideNav || !pagerReadyForSync) wideTabIndex else pagerState.currentPage).coerceIn(0, maxTabIdx)
+    val activeTargetPage = (if (isWideNav || !pagerReadyForSync) wideTabIndex else pagerState.targetPage).coerceIn(0, maxTabIdx)
+    val activeCurrentTabId = visibleTabIds.getOrElse(activeCurrentPage) { HomeTabId.ALL_SONGS }
+    val activeTargetTabId = visibleTabIds.getOrElse(activeTargetPage) { HomeTabId.ALL_SONGS }
+    var pendingNavigateTabId by remember { mutableStateOf<HomeTabId?>(null) }
+    LaunchedEffect(visibleTabIds, pendingNavigateTabId) {
+        val targetId = pendingNavigateTabId ?: return@LaunchedEffect
+        val resolvedIdx = visibleTabIds.indexOf(targetId)
+        if (resolvedIdx >= 0) {
+            pendingNavigateTabId = null
+            wideTabIndex = resolvedIdx
+            if (!isWideNav) {
+                pagerState.animateScrollToPage(resolvedIdx)
+            }
+        }
+    }
     fun navigateToTab(index: Int) {
         focusManager.clearFocus()
-        wideTabIndex = index
+        val safeIdx = index.coerceIn(0, (visibleTabIds.size - 1).coerceAtLeast(0))
+        wideTabIndex = safeIdx
         if (!isWideNav) {
-            scope.launch { pagerState.animateScrollToPage(index) }
+            scope.launch { pagerState.animateScrollToPage(safeIdx) }
+        }
+    }
+    fun navigateToTabId(tabId: HomeTabId) {
+        focusManager.clearFocus()
+        val idx = visibleTabIds.indexOf(tabId)
+        if (idx >= 0) {
+            navigateToTab(idx)
+        } else {
+            pendingNavigateTabId = tabId
+            HomeTabPrefs.setHidden(context, tabId, false)
         }
     }
 
@@ -451,6 +477,7 @@ fun MusicAppScreen(
         val metadata = androidx.media3.common.MediaMetadata.Builder()
             .setTitle(s.title)
             .setArtist(s.artist)
+            .setAlbumTitle(s.album)
             .setArtworkUri(artworkUri)
             .build()
         val builder = androidx.media3.common.MediaItem.Builder()
@@ -996,11 +1023,13 @@ fun MusicAppScreen(
                             }
 
                             withContext(Dispatchers.Main) {
+                                val slot = PlaybackService.activePlayerSlot
                                 ParametricEqEngine.setReplayGainOffsetDb(
                                     context,
-                                    if (usePeqGain) gainDb else 0f
+                                    if (usePeqGain) gainDb else 0f,
+                                    playerSlot = slot
                                 )
-                                PlaybackService.targetVolume = linearVolume
+                                PlaybackService.setSlotTargetVolume(slot, linearVolume)
                                 // 只有在没有进行淡入淡出时，才允许强行干预音量，否则交给渐变动画处理
                                 if (!PlaybackService.isCrossfading) {
                                     mediaController?.setVolume(linearVolume)
@@ -1008,8 +1037,9 @@ fun MusicAppScreen(
                             }
                         } else {
                             withContext(Dispatchers.Main) {
-                                ParametricEqEngine.setReplayGainOffsetDb(context, 0f)
-                                PlaybackService.targetVolume = 1.0f
+                                val slot = PlaybackService.activePlayerSlot
+                                ParametricEqEngine.setReplayGainOffsetDb(context, 0f, playerSlot = slot)
+                                PlaybackService.setSlotTargetVolume(slot, 1.0f)
                                 if (!PlaybackService.isCrossfading) {
                                     mediaController?.setVolume(1.0f)
                                 }
@@ -1340,11 +1370,12 @@ fun MusicAppScreen(
                 ) {
                     HomeNavigationRail(
                         tabs = tabs,
-                        selectedIndex = wideTabIndex,
+                        tabIds = visibleTabIds,
+                        selectedIndex = activeCurrentPage,
                         totalSongs = allSongs.size,
                         onDeviceClick = { showOutputDeviceSheet = true },
                         onTabSelected = { index ->
-                            if (index == 0 && wideTabIndex == 0) {
+                            if (visibleTabIds.getOrNull(index) == HomeTabId.ALL_SONGS && activeCurrentTabId == HomeTabId.ALL_SONGS) {
                                 focusManager.clearFocus()
                                 val target = allSongsDisplayed.indexOfFirst { it.data == currentAudioPath }
                                 if (target >= 0) scope.launch { mainListState.smoothJumpTo(maxOf(0, target - 2)) }
@@ -1354,7 +1385,7 @@ fun MusicAppScreen(
                             }
                         },
                         onTabDoubleTap = { index ->
-                            if (index == 0) {
+                            if (visibleTabIds.getOrNull(index) == HomeTabId.ALL_SONGS) {
                                 focusManager.clearFocus()
                                 scope.launch { mainListState.smoothJumpTo(0) }
                             }
@@ -1420,22 +1451,29 @@ fun MusicAppScreen(
                     "Count" to stringResource(R.string.sort_by_song_count),
                     "Date" to stringResource(R.string.sort_by_date)
                 )
-                val activePage = activeTargetPage
-                val inSubView = when (activePage) {
-                    3 -> selectedAlbumName != null
-                    4 -> selectedArtistName != null
-                    5 -> selectedFolderPath != null
-                    6 -> selectedPlaylist != null || selectedSmartRule != null
+                val activeTab = activeTargetTabId
+                val inSubView = when (activeTab) {
+                    HomeTabId.ALBUMS -> selectedAlbumName != null
+                    HomeTabId.ARTISTS -> selectedArtistName != null
+                    HomeTabId.FOLDERS -> selectedFolderPath != null
+                    HomeTabId.PLAYLISTS -> selectedPlaylist != null || selectedSmartRule != null
                     else -> false
                 }
-                val showHeaderSort = activePage in listOf(0, 1, 3, 4, 5, 6) && !inSubView
+                val showHeaderSort = activeTab in listOf(
+                    HomeTabId.ALL_SONGS,
+                    HomeTabId.FAVORITES,
+                    HomeTabId.ALBUMS,
+                    HomeTabId.ARTISTS,
+                    HomeTabId.FOLDERS,
+                    HomeTabId.PLAYLISTS
+                ) && !inSubView
                 val showHomePcSync = rememberPrefBoolean(prefs, "show_home_pc_sync_button", false)
                 val pcSyncReady = SyncManager.isValidPcSyncTarget(pcServerIp) && !savedFolderUriStr.isNullOrBlank()
-                val (activeSortType, activeSortAsc, activeSortOptions) = when (activePage) {
-                    3 -> Triple(albumSortType, albumSortAsc, albumSortOptions)
-                    4 -> Triple(artistSortType, artistSortAsc, artistSortOptions)
-                    5 -> Triple(folderSortType, folderSortAsc, folderSortOptions)
-                    6 -> Triple(playlistSortType, playlistSortAsc, playlistSortOptions)
+                val (activeSortType, activeSortAsc, activeSortOptions) = when (activeTab) {
+                    HomeTabId.ALBUMS -> Triple(albumSortType, albumSortAsc, albumSortOptions)
+                    HomeTabId.ARTISTS -> Triple(artistSortType, artistSortAsc, artistSortOptions)
+                    HomeTabId.FOLDERS -> Triple(folderSortType, folderSortAsc, folderSortOptions)
+                    HomeTabId.PLAYLISTS -> Triple(playlistSortType, playlistSortAsc, playlistSortOptions)
                     else -> Triple(sortType, isAscending, songSortOptions)
                 }
                 var availableQualityLevels by remember { mutableStateOf<List<AudioLevel>>(AudioLevel.entries.reversed()) }
@@ -1492,20 +1530,20 @@ fun MusicAppScreen(
                     compactSidebarLayout = isWideNav || isCompactPhoneLandscape,
                     onDeviceClick = { showOutputDeviceSheet = true },
                     onSortChange  = { type, asc ->
-                        when (activePage) {
-                            3 -> {
+                        when (activeTab) {
+                            HomeTabId.ALBUMS -> {
                                 albumSortType = type; albumSortAsc = asc
                                 prefs.edit().putString("album_sort_type", type).putBoolean("album_sort_asc", asc).apply()
                             }
-                            4 -> {
+                            HomeTabId.ARTISTS -> {
                                 artistSortType = type; artistSortAsc = asc
                                 prefs.edit().putString("artist_sort_type", type).putBoolean("artist_sort_asc", asc).apply()
                             }
-                            5 -> {
+                            HomeTabId.FOLDERS -> {
                                 folderSortType = type; folderSortAsc = asc
                                 prefs.edit().putString("folder_sort_type", type).putBoolean("folder_sort_asc", asc).apply()
                             }
-                            6 -> {
+                            HomeTabId.PLAYLISTS -> {
                                 playlistSortType = type; playlistSortAsc = asc
                                 prefs.edit().putString("playlist_sort_type", type).putBoolean("playlist_sort_asc", asc).apply()
                             }
@@ -1533,7 +1571,7 @@ fun MusicAppScreen(
                         tabs = tabs,
                         selectedIndex = activeCurrentPage,
                         onTabSelected = { index ->
-                            if (index == 0 && activeCurrentPage == 0) {
+                            if (visibleTabIds.getOrNull(index) == HomeTabId.ALL_SONGS && activeCurrentTabId == HomeTabId.ALL_SONGS) {
                                 focusManager.clearFocus()
                                 // 已经在"全部歌曲"页再点一次：回到当前播放的那首歌
                                 val target = allSongsDisplayed.indexOfFirst { it.data == currentAudioPath }
@@ -1545,7 +1583,7 @@ fun MusicAppScreen(
                         },
                         // 双击：回到最上面
                         onTabDoubleTap = { index ->
-                            if (index == 0) {
+                            if (visibleTabIds.getOrNull(index) == HomeTabId.ALL_SONGS) {
                                 scope.launch { mainListState.smoothJumpTo(0) }
                             }
                         }
@@ -1578,11 +1616,14 @@ fun MusicAppScreen(
                     }
                 } else {
                     val renderTabPage: @Composable (Int) -> Unit = { pageIndex ->
-                        when (pageIndex) {
-                            0, 1 -> {
-                                val currentProcessedSongs = if (pageIndex == 0) allSongsProcessed else favSongsProcessed
-                                LaunchedEffect(activeCurrentPage, currentProcessedSongs) {
-                                    if (activeCurrentPage == pageIndex) {
+                        val tabId = visibleTabIds.getOrElse(pageIndex) { HomeTabId.ALL_SONGS }
+                        when (tabId) {
+                            HomeTabId.ALL_SONGS, HomeTabId.FAVORITES -> {
+                                val isAllSongsTab = tabId == HomeTabId.ALL_SONGS
+                                val isFavoritesTab = tabId == HomeTabId.FAVORITES
+                                val currentProcessedSongs = if (isAllSongsTab) allSongsProcessed else favSongsProcessed
+                                LaunchedEffect(activeCurrentTabId, currentProcessedSongs) {
+                                    if (activeCurrentTabId == tabId) {
                                         currentVisibleSelectionList = currentProcessedSongs
                                     }
                                 }
@@ -1595,7 +1636,7 @@ fun MusicAppScreen(
                                 PullToRefreshBox(
                                     isRefreshing = isRefreshing,
                                     onRefresh = {
-                                        if (pageIndex == 0) {
+                                        if (isAllSongsTab) {
                                             isRefreshing = true
                                             scope.launch {
                                                 withContext(Dispatchers.IO) {
@@ -1609,7 +1650,7 @@ fun MusicAppScreen(
                                     state = pullRefreshState,
                                     modifier = Modifier.fillMaxSize(),
                                     indicator = {
-                                        if (pageIndex == 0) {
+                                        if (isAllSongsTab) {
                                             PullToRefreshDefaults.Indicator(
                                                 state = pullRefreshState,
                                                 isRefreshing = isRefreshing,
@@ -1629,17 +1670,17 @@ fun MusicAppScreen(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             EmptyStateView(
-                                                icon = if (pageIndex == 1) Icons.Filled.FavoriteBorder else Icons.Filled.MusicNote,
-                                                title = if (pageIndex == 1) stringResource(R.string.empty_favorites_title) else stringResource(R.string.empty_library_title),
-                                                subtitle = if (pageIndex == 1) stringResource(R.string.empty_favorites_subtitle) else stringResource(R.string.empty_library_subtitle)
+                                                icon = if (isFavoritesTab) Icons.Filled.FavoriteBorder else Icons.Filled.MusicNote,
+                                                title = if (isFavoritesTab) stringResource(R.string.empty_favorites_title) else stringResource(R.string.empty_library_title),
+                                                subtitle = if (isFavoritesTab) stringResource(R.string.empty_favorites_subtitle) else stringResource(R.string.empty_library_subtitle)
                                             )
                                         }
                                     } else {
-                                        val listState = if (pageIndex == 0) mainListState else favListState
+                                        val listState = if (isAllSongsTab) mainListState else favListState
 
                                         // 冷启动 / 退出重开：当曲库与已保存的当前播放歌曲就绪时，自动定位滚动到该歌曲
                                         LaunchedEffect(currentProcessedSongs, currentAudioPath) {
-                                            if (pageIndex == 0 && !hasInitialScrolledToCurrent && currentProcessedSongs.isNotEmpty() && currentAudioPath.isNotEmpty()) {
+                                            if (isAllSongsTab && !hasInitialScrolledToCurrent && currentProcessedSongs.isNotEmpty() && currentAudioPath.isNotEmpty()) {
                                                 val targetIndex = currentProcessedSongs.indexOfFirst { it.data == currentAudioPath }
                                                 if (targetIndex >= 0) {
                                                     listState.scrollToItem(maxOf(0, targetIndex - 1))
@@ -1676,7 +1717,7 @@ fun MusicAppScreen(
                                                         }
                                                     )
                                                 }
-                                                if (pageIndex == 0 && searchQuery.isNotEmpty()) {
+                                                if (isAllSongsTab && searchQuery.isNotEmpty()) {
                                                     item(key = "global_search_matches", contentType = "search_strip") {
                                                         val lq = searchQuery.lowercase().trim()
                                                         val matchedAlbums = remember(allSongs, lq) {
@@ -1694,15 +1735,15 @@ fun MusicAppScreen(
                                                             matchedPlaylists = matchedPlaylists,
                                                             onAlbumClick = { album ->
                                                                 selectedAlbumName = album
-                                                                navigateToTab(3)
+                                                                navigateToTabId(HomeTabId.ALBUMS)
                                                             },
                                                             onArtistClick = { artist ->
                                                                 selectedArtistName = artist
-                                                                navigateToTab(4)
+                                                                navigateToTabId(HomeTabId.ARTISTS)
                                                             },
                                                             onPlaylistClick = { pl ->
                                                                 selectedPlaylist = pl
-                                                                navigateToTab(6)
+                                                                navigateToTabId(HomeTabId.PLAYLISTS)
                                                             }
                                                         )
                                                     }
@@ -1777,7 +1818,7 @@ fun MusicAppScreen(
                                 }
                             }
 
-                            2 -> {
+                            HomeTabId.RECENT -> {
                                 // 之前这里只有 topSongs（按 playCount 次数排的），
                                 // 不管选哪个 tab，最新听过但只听了一两次的歌永远看不到。
                                 // 现在加个切换：按次数 / 按最近播放时间。
@@ -1839,7 +1880,7 @@ fun MusicAppScreen(
                                 }
                             }
 
-                            3 -> {
+                            HomeTabId.ALBUMS -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
                                 var albumGroups by remember { mutableStateOf<List<Pair<String, List<Song>>>>(emptyList()) }
                                 LaunchedEffect(allSongs, lowerQuery, albumSortType, albumSortAsc, albumDetailSortType, albumDetailSortAsc) {
@@ -1868,11 +1909,11 @@ fun MusicAppScreen(
                                     if (!isDualPane && selectedAlbumName != null && activeAlbumSongs.isEmpty()) {
                                         selectedAlbumName = null
                                     }
-                                    if (activeCurrentPage == 3 && activeAlbumSongs.isNotEmpty()) {
+                                    if (activeCurrentTabId == HomeTabId.ALBUMS && activeAlbumSongs.isNotEmpty()) {
                                         currentVisibleSelectionList = activeAlbumSongs
                                     }
                                 }
-                                BackHandler(enabled = !isDualPane && selectedAlbumName != null && activeCurrentPage == 3) {
+                                BackHandler(enabled = !isDualPane && selectedAlbumName != null && activeCurrentTabId == HomeTabId.ALBUMS) {
                                     selectedAlbumName = null
                                 }
 
@@ -2018,7 +2059,7 @@ fun MusicAppScreen(
                                 }
                             }
 
-                            4 -> {
+                            HomeTabId.ARTISTS -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
                                 val splitMultiArtists = rememberPrefBoolean(prefs, "split_multi_artists", true)
                                 var artistGroups by remember { mutableStateOf<List<Pair<String, List<Song>>>>(emptyList()) }
@@ -2073,11 +2114,11 @@ fun MusicAppScreen(
                                     if (!isDualPane && selectedArtistName != null && activeArtistSongs.isEmpty()) {
                                         selectedArtistName = null
                                     }
-                                    if (activeCurrentPage == 4 && activeArtistSongs.isNotEmpty()) {
+                                    if (activeCurrentTabId == HomeTabId.ARTISTS && activeArtistSongs.isNotEmpty()) {
                                         currentVisibleSelectionList = activeArtistSongs
                                     }
                                 }
-                                BackHandler(enabled = !isDualPane && selectedArtistName != null && activeCurrentPage == 4) {
+                                BackHandler(enabled = !isDualPane && selectedArtistName != null && activeCurrentTabId == HomeTabId.ARTISTS) {
                                     selectedArtistName = null
                                 }
 
@@ -2215,7 +2256,7 @@ fun MusicAppScreen(
                                 }
                             }
 
-                            5 -> {
+                            HomeTabId.FOLDERS -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
                                 var folderGroups by remember { mutableStateOf<List<Triple<String, String, List<Song>>>>(emptyList()) }
                                 LaunchedEffect(allSongs, lowerQuery, folderSortType, folderSortAsc, folderDetailSortType, folderDetailSortAsc) {
@@ -2261,7 +2302,7 @@ fun MusicAppScreen(
                                     if (!isDualPane && selectedFolderPath != null && activeFolderSongs.isEmpty()) {
                                         selectedFolderPath = null
                                     }
-                                    if (activeCurrentPage == 5) {
+                                    if (activeCurrentTabId == HomeTabId.FOLDERS) {
                                         if (folderTreeMode && treeLevel.directSongs.isNotEmpty()) {
                                             currentVisibleSelectionList = treeLevel.directSongs
                                         } else if (!folderTreeMode && activeFolderSongs.isNotEmpty()) {
@@ -2269,10 +2310,10 @@ fun MusicAppScreen(
                                         }
                                     }
                                 }
-                                BackHandler(enabled = !folderTreeMode && !isDualPane && selectedFolderPath != null && activeCurrentPage == 5) {
+                                BackHandler(enabled = !folderTreeMode && !isDualPane && selectedFolderPath != null && activeCurrentTabId == HomeTabId.FOLDERS) {
                                     selectedFolderPath = null
                                 }
-                                BackHandler(enabled = folderTreeMode && activeCurrentPage == 5 && treeLevel.currentPath != treeLevel.baseRoot) {
+                                BackHandler(enabled = folderTreeMode && activeCurrentTabId == HomeTabId.FOLDERS && treeLevel.currentPath != treeLevel.baseRoot) {
                                     treeBrowsePath = treeLevel.currentPath.substringBeforeLast('/').ifBlank { treeLevel.baseRoot }
                                 }
 
@@ -2467,7 +2508,7 @@ fun MusicAppScreen(
                                 }
                             }
 
-                            6 -> {
+                            HomeTabId.PLAYLISTS -> {
                                 val lowerQuery = searchQuery.lowercase().trim()
                                 var smartDetailSortType by rememberSaveable { mutableStateOf("Mix") }
                                 var smartDetailSortAsc by rememberSaveable { mutableStateOf(true) }
@@ -2531,11 +2572,11 @@ fun MusicAppScreen(
                                         else if (latest.name != cur.name) selectedPlaylist = latest
                                     }
                                     val visible = if (activeSmartRule != null) activeSmartSongs else activePlaylistSongs
-                                    if (activeCurrentPage == 6 && visible.isNotEmpty()) {
+                                    if (activeCurrentTabId == HomeTabId.PLAYLISTS && visible.isNotEmpty()) {
                                         currentVisibleSelectionList = visible
                                     }
                                 }
-                                BackHandler(enabled = !isDualPane && (selectedPlaylist != null || selectedSmartRule != null) && activeCurrentPage == 6) {
+                                BackHandler(enabled = !isDualPane && (selectedPlaylist != null || selectedSmartRule != null) && activeCurrentTabId == HomeTabId.PLAYLISTS) {
                                     selectedPlaylist = null
                                     selectedSmartRuleName = null
                                 }
@@ -2622,22 +2663,37 @@ fun MusicAppScreen(
                                         }
                                     }
                                     if (filteredPlaylists.isEmpty()) {
-                                        Column(modifier = Modifier.fillMaxSize()) {
-                                            playlistActionsBar()
-                                            SmartPlaylistsShelf(
-                                                smartPlaylists = resolvedSmartPlaylists,
-                                                selectedRule = activeSmartRule,
-                                                onSelect = { rule ->
-                                                    selectedPlaylist = null
-                                                    selectedSmartRuleName = rule.name
-                                                }
-                                            )
-                                            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                                                EmptyStateView(
-                                                    icon = Icons.Filled.QueueMusic,
-                                                    title = stringResource(R.string.empty_playlists_title),
-                                                    subtitle = stringResource(R.string.empty_playlists_subtitle)
+                                        LazyColumn(
+                                            state = playlistListState,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+                                        ) {
+                                            item(key = "playlist_actions_empty", contentType = "playlist_actions") {
+                                                playlistActionsBar()
+                                            }
+                                            item(key = "smart_playlists_shelf_empty", contentType = "smart_shelf") {
+                                                SmartPlaylistsShelf(
+                                                    smartPlaylists = resolvedSmartPlaylists,
+                                                    selectedRule = activeSmartRule,
+                                                    onSelect = { rule ->
+                                                        selectedPlaylist = null
+                                                        selectedSmartRuleName = rule.name
+                                                    }
                                                 )
+                                            }
+                                            item(key = "empty_playlists_state", contentType = "empty_state") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 28.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    EmptyStateView(
+                                                        icon = Icons.Filled.QueueMusic,
+                                                        title = stringResource(R.string.empty_playlists_title),
+                                                        subtitle = stringResource(R.string.empty_playlists_subtitle)
+                                                    )
+                                                }
                                             }
                                         }
                                     } else {
@@ -2984,7 +3040,7 @@ fun MusicAppScreen(
                                 }
                             }
 
-                            7 -> {
+                            HomeTabId.HISTORY -> {
                                 HistoryScreen(
                                     onPlaySong = { song, list ->
                                         val idx = list.indexOfFirst { it.data == song.data }.coerceAtLeast(0)
@@ -3006,26 +3062,28 @@ fun MusicAppScreen(
                     ) { wideMode ->
                         if (wideMode) {
                             AnimatedContent(
-                                targetState = wideTabIndex,
+                                targetState = activeCurrentTabId,
                                 transitionSpec = {
                                     (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 24 }) togetherWith
                                         fadeOut(tween(120))
                                 },
                                 modifier = Modifier.fillMaxSize(),
                                 label = "wideNavTabTransition"
-                            ) { pageIndex ->
-                                renderTabPage(pageIndex)
+                            ) { targetTabId ->
+                                renderTabPage(visibleTabIds.indexOf(targetTabId).coerceAtLeast(0))
                             }
                         } else {
                             LaunchedEffect(Unit) {
                                 pagerReadyForSync = false
-                                if (pagerState.currentPage != wideTabIndex) {
-                                    pagerState.scrollToPage(wideTabIndex)
+                                val safeIdx = wideTabIndex.coerceIn(0, (visibleTabIds.size - 1).coerceAtLeast(0))
+                                if (pagerState.currentPage != safeIdx) {
+                                    pagerState.scrollToPage(safeIdx)
                                 }
                                 pagerReadyForSync = true
                             }
                             HorizontalPager(
                                 state = pagerState,
+                                key = { idx -> visibleTabIds.getOrNull(idx)?.name ?: idx },
                                 beyondViewportPageCount = 1,
                                 modifier = Modifier.fillMaxSize(),
                                 verticalAlignment = Alignment.Top
@@ -3110,7 +3168,7 @@ fun MusicAppScreen(
                         if (hasMatch) {
                             searchQuery = ""
                             selectedArtistName = clickedArtist
-                            navigateToTab(4)
+                            navigateToTabId(HomeTabId.ARTISTS)
                         } else {
                             searchQuery = clickedArtist
                         }
@@ -3183,7 +3241,9 @@ fun MusicAppScreen(
             },
             confirmButton = {
                 ApplyDialogBlur()
-                TextButton(onClick = { showSleepTimerDialog = false }) { Text(stringResource(R.string.action_close)) }
+                TextButton(onClick = { showSleepTimerDialog = false }) {
+                    Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false)
+                }
             }
         )
     }
@@ -3593,7 +3653,7 @@ fun MusicAppScreen(
                 TextButton(onClick = {
                     songToAddToPlaylist = null
                     batchAddTargetSongs = emptyList()
-                }) { Text(stringResource(R.string.action_cancel)) }
+                }) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) }
             }
         )
     }
@@ -3620,7 +3680,9 @@ fun MusicAppScreen(
                 ) { Text(stringResource(R.string.action_delete)) }
             },
             dismissButton = {
-                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
+                }
             }
         )
     }
@@ -3672,7 +3734,11 @@ fun MusicAppScreen(
                     }
                 }) { Text(stringResource(R.string.action_confirm)) }
             },
-            dismissButton = { TextButton(onClick = { showNewPlaylistDialog = false; newPlaylistName = "" }) { Text(stringResource(R.string.action_cancel)) } }
+            dismissButton = {
+                TextButton(onClick = { showNewPlaylistDialog = false; newPlaylistName = "" }) {
+                    Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
+                }
+            }
         )
     }
 
