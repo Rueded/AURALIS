@@ -227,7 +227,7 @@ class ArtistSplitterAndBackupTest {
         assertEquals("Count", backupResult.appPrefs?.folderSortType)
         assertEquals("Track", backupResult.appPrefs?.albumDetailSortType)
         assertEquals("Date", backupResult.appPrefs?.playlistDetailSortType)
-        assertEquals(1.25f, backupResult.appPrefs?.playbackSpeed)
+        assertNull(backupResult.appPrefs?.playbackSpeed)
         assertEquals("SPOTIFY", backupResult.appPrefs?.shareQrPlatform)
         assertEquals(true, backupResult.appPrefs?.showHomePcSyncButton)
         assertEquals("localEnc", backupResult.settings?.neteaseCookieEnc)
@@ -243,11 +243,14 @@ class ArtistSplitterAndBackupTest {
         assertEquals("Name", restoreResult.appPrefs?.folderSortType)
         assertEquals("Title", restoreResult.appPrefs?.albumDetailSortType)
         assertEquals("Name", restoreResult.appPrefs?.playlistDetailSortType)
-        assertEquals(1.0f, restoreResult.appPrefs?.playbackSpeed)
+        assertNull(restoreResult.appPrefs?.playbackSpeed)
         assertEquals("NETEASE", restoreResult.appPrefs?.shareQrPlatform)
         assertEquals(false, restoreResult.appPrefs?.showHomePcSyncButton)
         assertEquals("remoteEnc", restoreResult.settings?.neteaseCookieEnc)
         assertTrue(restoreResult.appPrefs?.bannedLyrics!!.containsAll(listOf("localBan", "remoteBan")))
+
+        val autoSyncResult = DriveSyncManager.mergePayloads(local, remote, DriveSyncManager.SyncMode.AUTO_SYNC)
+        assertNull(autoSyncResult.appPrefs?.playbackSpeed)
     }
 
     @Test

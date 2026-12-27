@@ -41,16 +41,20 @@ class SmartPlaylistEngineTest {
     }
 
     @Test
-    fun losslessShowcaseIncludesFlacApeDsdAndHiResAndOrdersBySampleRate() {
+    fun cdPureLosslessAndStudioMastersPartitionWithoutOverlap() {
         val lib = listOf(
             song("LossyMp3", ext = "mp3", bitDepth = 0, samplingRate = 44100),
             song("CdFlac", ext = "flac", bitDepth = 16, samplingRate = 44100),
+            song("CdWav48", ext = "wav", bitDepth = 16, samplingRate = 48000),
             song("StudioApe", ext = "ape", bitDepth = 24, samplingRate = 96000),
             song("MasterDsd", ext = "dsf", bitDepth = 1, samplingRate = 2_822_400)
         )
-        val result = SmartPlaylistEngine.resolve(SmartPlaylistRule.LOSSLESS_HIRES, lib)
-        assertEquals(listOf("MasterDsd", "StudioApe", "CdFlac"), result.map { it.title })
-        assertFalse(result.any { it.title == "LossyMp3" })
+        val cdLossless = SmartPlaylistEngine.resolve(SmartPlaylistRule.LOSSLESS_HIRES, lib)
+        val masters = SmartPlaylistEngine.resolve(SmartPlaylistRule.STUDIO_MASTERS, lib)
+        assertEquals(listOf("CdWav48", "CdFlac"), cdLossless.map { it.title })
+        assertEquals(listOf("MasterDsd", "StudioApe"), masters.map { it.title })
+        assertTrue(cdLossless.map { it.data }.intersect(masters.map { it.data }.toSet()).isEmpty())
+        assertFalse(cdLossless.any { it.title == "LossyMp3" })
     }
 
     @Test
