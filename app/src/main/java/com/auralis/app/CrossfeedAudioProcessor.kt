@@ -128,7 +128,7 @@ class CrossfeedAudioProcessor : BaseAudioProcessor() {
             delayBufL = FloatArray(delayLen)
             delayBufR = FloatArray(delayLen)
         }
-        smoothCoeff = (1.0 - exp(-2.0 * PI * 30.0 / sampleRate)).toFloat()
+        smoothCoeff = (1.0 - exp(-1.0 / (0.008 * sampleRate))).toFloat()
         recomputeParams(snap = true)
         return inputAudioFormat
     }
@@ -183,11 +183,34 @@ class CrossfeedAudioProcessor : BaseAudioProcessor() {
         if (inputBuffer.order() != ByteOrder.LITTLE_ENDIAN) {
             inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         }
-        val outBuf = replaceOutputBuffer(remaining).apply {
+        val frameBytes = when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_FLOAT -> 8
+            C.ENCODING_PCM_16BIT -> 4
+            else -> 0
+        }
+        if (frameBytes <= 0) {
+            val outBuf = replaceOutputBuffer(remaining).apply {
+                if (order() != ByteOrder.LITTLE_ENDIAN) order(ByteOrder.LITTLE_ENDIAN)
+            }
+            outBuf.put(inputBuffer)
+            outBuf.flip()
+            return
+        }
+        // ~10.4ms 微块按需消费，拖动声场角度滑条近乎零延迟生效
+        val availFrames = remaining / frameBytes
+        if (availFrames <= 0) return
+        val maxChunkFrames = (sampleRate / 96).coerceIn(256, 2048)
+        val framesToProcess = minOf(availFrames, maxChunkFrames)
+        val bytesToProcess = framesToProcess * frameBytes
+
+        val outBuf = replaceOutputBuffer(bytesToProcess).apply {
             if (order() != ByteOrder.LITTLE_ENDIAN) order(ByteOrder.LITTLE_ENDIAN)
         }
         if (!CrossfeedEngine.enabled || CrossfeedEngine.bypassedForDirect) {
+            val origLimit = inputBuffer.limit()
+            inputBuffer.limit(inputBuffer.position() + bytesToProcess)
             outBuf.put(inputBuffer)
+            inputBuffer.limit(origLimit)
             outBuf.flip()
             return
         }
@@ -199,7 +222,7 @@ class CrossfeedAudioProcessor : BaseAudioProcessor() {
 
         when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_FLOAT -> {
-                while (inputBuffer.remaining() >= 8) {
+                repeat(framesToProcess) {
                     val inL = inputBuffer.float
                     val inR = inputBuffer.float
 
@@ -225,7 +248,7 @@ class CrossfeedAudioProcessor : BaseAudioProcessor() {
                 }
             }
             C.ENCODING_PCM_16BIT -> {
-                while (inputBuffer.remaining() >= 4) {
+                repeat(framesToProcess) {
                     val inL = inputBuffer.short / 32768f
                     val inR = inputBuffer.short / 32768f
 
@@ -250,7 +273,12 @@ class CrossfeedAudioProcessor : BaseAudioProcessor() {
                     writePos = (writePos + 1) and mask
                 }
             }
-            else -> outBuf.put(inputBuffer)
+            else -> {
+                val origLimit = inputBuffer.limit()
+                inputBuffer.limit(inputBuffer.position() + bytesToProcess)
+                outBuf.put(inputBuffer)
+                inputBuffer.limit(origLimit)
+            }
         }
         outBuf.flip()
     }

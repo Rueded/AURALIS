@@ -91,7 +91,8 @@ object SpectrogramGenerator {
                     sampleRate = meta.optInt("sampleRate", 44100),
                     level = meta.optInt("level", 0),
                     isFullTrack = meta.optBoolean("isFullTrack", false),
-                    durationUs = meta.optLong("durationUs", 0L)
+                    durationUs = meta.optLong("durationUs", 0L),
+                    bpm = meta.optInt("bpm", 0)
                 )
                 if (result.verdict.isBlank()) {
                     null
@@ -135,6 +136,7 @@ object SpectrogramGenerator {
                 put("level", result.level)
                 put("isFullTrack", result.isFullTrack)
                 put("durationUs", result.durationUs)
+                put("bpm", result.bpm)
             }
             val metaFile = File(dir, "$key.json")
             metaFile.writeText(meta.toString())
@@ -170,7 +172,9 @@ object SpectrogramGenerator {
         /** 0 = 没发现问题（绿）  1 = 需要留意（橙）  2 = 很可能有问题（红）。界面用它决定徽章颜色，不再自己拿截止频率去比。 */
         val level: Int = 0,
         val isFullTrack: Boolean = false,
-        val durationUs: Long = 0L
+        val durationUs: Long = 0L,
+        /** 与频谱同步测得的曲目节拍速度（BPM），0 表示无明显稳定节拍或未检出。 */
+        val bpm: Int = 0
     )
 
     // ───────────────────────── 判断用到的常量和小工具 ─────────────────────────
@@ -399,6 +403,14 @@ object SpectrogramGenerator {
         val magnitudeColumns = if (fullTrack) ArrayList<FloatArray>(2400) else ArrayList<FloatArray>(0)
         val sumMagnitudes = FloatArray(numBins)
         val sumPower = DoubleArray(numBins)
+        // 全曲模式同步喂给轻量化流式 BPM 节拍器（跳过前奏 10s，分析中段最多 60s，零额外 FFT 开销）
+        var fullTrackBpmAcc: BpmDetector.OnsetAccumulator? = if (fullTrack) {
+            BpmDetector.OnsetAccumulator(
+                sampleRate = sampleRate,
+                maxSeconds = 60,
+                skipStartSec = if (durationUs > 45_000_000L) 10f else 0f
+            )
+        } else null
 
         var codec = try {
             createSafeAudioDecoder(mime)
@@ -483,6 +495,7 @@ object SpectrogramGenerator {
                                                 sampleData[totalSamplesDecoded++] = mono
                                             }
                                         } else {
+                                            fullTrackBpmAcc?.push(mono)
                                             ringBuffer[ringWritePos and ringMask] = mono
                                             ringWritePos++
                                             totalAudioSamplesSeen++
@@ -523,6 +536,7 @@ object SpectrogramGenerator {
                                                 sampleData[totalSamplesDecoded++] = mono
                                             }
                                         } else {
+                                            fullTrackBpmAcc?.push(mono)
                                             ringBuffer[ringWritePos and ringMask] = mono
                                             ringWritePos++
                                             totalAudioSamplesSeen++
@@ -560,6 +574,7 @@ object SpectrogramGenerator {
                                                 sampleData[totalSamplesDecoded++] = mono
                                             }
                                         } else {
+                                            fullTrackBpmAcc?.push(mono)
                                             ringBuffer[ringWritePos and ringMask] = mono
                                             ringWritePos++
                                             totalAudioSamplesSeen++
@@ -597,6 +612,7 @@ object SpectrogramGenerator {
                                                 sampleData[totalSamplesDecoded++] = mono
                                             }
                                         } else {
+                                            fullTrackBpmAcc?.push(mono)
                                             ringBuffer[ringWritePos and ringMask] = mono
                                             ringWritePos++
                                             totalAudioSamplesSeen++
@@ -640,7 +656,16 @@ object SpectrogramGenerator {
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             val sr = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                            if (sr > 0) sampleRate = sr
+                            if (sr > 0 && sr != sampleRate) {
+                                sampleRate = sr
+                                if (fullTrack && totalAudioSamplesSeen == 0L) {
+                                    fullTrackBpmAcc = BpmDetector.OnsetAccumulator(
+                                        sampleRate = sampleRate,
+                                        maxSeconds = 60,
+                                        skipStartSec = if (durationUs > 45_000_000L) 10f else 0f
+                                    )
+                                }
+                            }
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             val cc = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
@@ -691,6 +716,7 @@ object SpectrogramGenerator {
         val numFrames: Int
         val magnitudeMatrix: Array<FloatArray>
         val analysisPower: DoubleArray
+        val detectedBpm: Int
 
         if (fullTrack) {
             onProgress?.invoke(0.99f)
@@ -713,6 +739,10 @@ object SpectrogramGenerator {
                 System.arraycopy(sampleData, firstAudible, sampleData, 0, actualSamples - firstAudible)
                 actualSamples -= firstAudible
             }
+
+            detectedBpm = runCatching {
+                BpmDetector.estimateFromPcm(sampleData, actualSamples, sampleRate)
+            }.getOrDefault(0)
 
             val hopSize = 1024
             numFrames = (actualSamples - fftSize) / hopSize
@@ -746,6 +776,7 @@ object SpectrogramGenerator {
             }
             magnitudeMatrix = magnitudeColumns.toTypedArray()
             analysisPower = sumPower
+            detectedBpm = runCatching { fullTrackBpmAcc?.estimateBpm() ?: 0 }.getOrDefault(0)
             onProgress?.invoke(1f)
         }
 
@@ -837,9 +868,9 @@ object SpectrogramGenerator {
             onProgress?.invoke(1.0f)
         }
 
-        val finalResult = Result(bmp, cutoffHz, verdict, verdictDetails, isLossless, sampleRate, level, fullTrack, finalDurationUs)
+        val finalResult = Result(bmp, cutoffHz, verdict, verdictDetails, isLossless, sampleRate, level, fullTrack, finalDurationUs, detectedBpm)
         saveToCache(sourcePath, file, finalResult, context)
-        Log.d(TAG, "Acoustic detection completed: $cutoffHz Hz -> $verdict")
+        Log.d(TAG, "Acoustic detection completed: $cutoffHz Hz, bpm=$detectedBpm -> $verdict")
         return@withContext finalResult
     }
 

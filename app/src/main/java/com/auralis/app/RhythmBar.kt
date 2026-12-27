@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -147,6 +148,23 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRhythmLayers(
 }
 
 /**
+ * Magnetic snap helper for the online chorus marker dot:
+ * enters snap within ±2.2% of bar width, releases cleanly past ±2.8% hysteresis.
+ */
+internal fun snapToChorusFraction(
+    rawFrac: Float,
+    chorusFrac: Float?,
+    wasSnapped: Boolean
+): Pair<Float, Boolean> {
+    if (chorusFrac == null) return rawFrac to false
+    val dist = kotlin.math.abs(rawFrac - chorusFrac)
+    val enterThreshold = 0.022f
+    val exitThreshold = 0.028f
+    val nowSnapped = if (wasSnapped) dist <= exitThreshold else dist <= enterThreshold
+    return (if (nowSnapped) chorusFrac else rawFrac) to nowSnapped
+}
+
+/**
  * 全屏播放器的"律动进度条"：律动柱直接长在 2dp 细线进度条上，中间没有缝隙，整体是一个控件。
  *   - 很多根极细竖线（每根约 1.6dp，间隔 1dp），频谱从低频到高频铺满整条宽度；
  *   - 两层：后层灰色峰值保持，前层亮色实时跳动（颜色取封面主题色再提亮一点）；
@@ -164,10 +182,17 @@ fun RhythmProgressBar(
     onDragChange: (Float) -> Unit,
     onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
-    barAreaHeight: Dp = 46.dp
+    barAreaHeight: Dp = 46.dp,
+    chorusRange: ChorusRange? = null,
+    onChorusTap: ((Long) -> Unit)? = null
 ) {
     val trackH = 2.dp
     val knobR = if (isDragging) 7.dp else 4.5.dp
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val chorusFrac = if (chorusRange != null && durationMs > 0L && chorusRange.startMs in 1L until durationMs) {
+        (chorusRange.startMs.toFloat() / durationMs).coerceIn(0.02f, 0.98f)
+    } else null
+    var snappedToChorus by remember(durationMs, chorusRange) { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth().height(barAreaHeight + trackH + 14.dp)) {
         val barCount = (maxWidth / 2.6.dp).toInt().coerceIn(48, 150)
@@ -178,17 +203,20 @@ fun RhythmProgressBar(
         val trackBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
 
         if (isDragging && durationMs > 0) {
+            val bubbleGlass = rememberGlassSurfaceStyle(strong = true)
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .offset(x = (display * (maxWidth.value - 56f)).coerceAtLeast(0f).dp),
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
-                tonalElevation = 4.dp
+                color = bubbleGlass.fill,
+                border = androidx.compose.foundation.BorderStroke(0.75.dp, bubbleGlass.border),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
             ) {
                 Text(
                     formatTime((dragProgress * durationMs).toLong()),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = accentColor
@@ -199,19 +227,41 @@ fun RhythmProgressBar(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
+                .pointerInput(durationMs, chorusRange) {
                     detectTapGestures(onTap = { off ->
+                        if (chorusRange != null && durationMs > 0L && chorusRange.startMs in 1L until durationMs && onChorusTap != null) {
+                            val cx = (chorusRange.startMs.toFloat() / durationMs).coerceIn(0.02f, 0.98f) * size.width
+                            if (kotlin.math.abs(off.x - cx) <= 16.dp.toPx()) {
+                                onChorusTap(chorusRange.startMs)
+                                return@detectTapGestures
+                            }
+                        }
                         onDragStart(); onDragChange((off.x / size.width).coerceIn(0f, 1f)); onDragEnd()
                     })
                 }
-                .pointerInput(Unit) {
+                .pointerInput(durationMs, chorusFrac) {
                     detectHorizontalDragGestures(
-                        onDragStart = { off -> onDragStart(); onDragChange((off.x / size.width).coerceIn(0f, 1f)) },
-                        onDragEnd = { onDragEnd() },
-                        onDragCancel = { onDragEnd() },
+                        onDragStart = { off ->
+                            val raw = (off.x / size.width).coerceIn(0f, 1f)
+                            val (snapped, isSnapped) = snapToChorusFraction(raw, chorusFrac, false)
+                            if (isSnapped) {
+                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            }
+                            snappedToChorus = isSnapped
+                            onDragStart()
+                            onDragChange(snapped)
+                        },
+                        onDragEnd = { snappedToChorus = false; onDragEnd() },
+                        onDragCancel = { snappedToChorus = false; onDragEnd() },
                         onHorizontalDrag = { change, _ ->
                             change.consume()
-                            onDragChange((change.position.x / size.width).coerceIn(0f, 1f))
+                            val raw = (change.position.x / size.width).coerceIn(0f, 1f)
+                            val (snapped, isSnapped) = snapToChorusFraction(raw, chorusFrac, snappedToChorus)
+                            if (isSnapped && !snappedToChorus) {
+                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            }
+                            snappedToChorus = isSnapped
+                            onDragChange(snapped)
                         }
                     )
                 }
@@ -232,6 +282,15 @@ fun RhythmProgressBar(
             val r = th / 2f
             drawRoundRect(trackBg, Offset(0f, baseline), Size(size.width, th), CornerRadius(r, r))
             if (playedX > 0f) drawRoundRect(accentColor, Offset(0f, baseline), Size(playedX, th), CornerRadius(r, r))
+            // Pure online chorus marker dot only (pulses softly when magnetically snapped)
+            if (chorusFrac != null) {
+                val cStartX = chorusFrac * size.width
+                val cy = baseline + th / 2f
+                val haloR = if (snappedToChorus) 8.dp.toPx() else 5.5.dp.toPx()
+                val dotR = if (snappedToChorus) 3.8.dp.toPx() else 2.6.dp.toPx()
+                drawCircle(Color.White.copy(alpha = if (snappedToChorus) 0.48f else 0.30f), haloR, Offset(cStartX, cy))
+                drawCircle(Color.White.copy(alpha = 0.98f), dotR, Offset(cStartX, cy))
+            }
             drawCircle(accentColor, knobR.toPx(), Offset(playedX.coerceIn(knobR.toPx(), size.width - knobR.toPx()), baseline + th / 2f))
         }
     }

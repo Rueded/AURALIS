@@ -5,15 +5,19 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
 import android.util.Log
+import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -74,6 +78,7 @@ fun NearbyScreen(
     var selectedSongs     by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isSending         by remember { mutableStateOf(false) }
     var sendResult        by remember { mutableStateOf<String?>(null) }
+    var sendSucceeded     by remember { mutableStateOf(false) }
 
     // 绑定确认
     var deviceToBindDialog by remember { mutableStateOf<DiscoveredDevice?>(null) }
@@ -126,22 +131,23 @@ fun NearbyScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.nearby_auralis_title), fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, null)
-                    }
-                },
+            SettingsHeroTopBar(
+                onBack = onBack,
+                title = stringResource(R.string.nearby_auralis_title),
+                subtitle = "",
                 actions = {
-                    IconButton(onClick = { showManualDialog = true }) {
-                        Icon(Icons.Filled.Link, stringResource(R.string.nearby_manual_title))
+                    AuralisMinimalIconButton(
+                        onClick = { showManualDialog = true },
+                        contentDescription = stringResource(R.string.nearby_manual_title)
+                    ) {
+                        Icon(Icons.Filled.Link, stringResource(R.string.nearby_manual_title), modifier = Modifier.size(20.dp))
                     }
                     if (isScanning) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(end = 12.dp)
+                            modifier = Modifier.padding(end = 6.dp)
                         ) {
                             val inf = rememberInfiniteTransition(label = "scan")
                             val angle by inf.animateFloat(
@@ -151,37 +157,39 @@ fun NearbyScreen(
                             )
                             Icon(
                                 Icons.Filled.Sync, null,
-                                modifier = Modifier.size(20.dp)
-                                    .graphicsLayer { rotationZ = angle },
+                                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = angle },
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.scanning_label), fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.primary)
+                            Text(stringResource(R.string.scanning_label), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                         }
                     } else {
-                        IconButton(onClick = {
-                            scope.launch {
-                                isScanning = true
-                                // 重新开始扫描即可。以前扫完 12 秒后调用 stopDiscovery()：
-                                // 它会停掉整个 app 的持续扫描并且清空已发现的设备列表，
-                                // 点一次"重新扫描"之后设备反而全消失了，要重启 app 才恢复。
-                                NsdHelper.startDiscovery(context)
-                                val subnet = launch(Dispatchers.IO) { NsdHelper.scanSubnet(context) }
-                                delay(5_000)
-                                subnet.join()
-                                isScanning = false
-                            }
-                        }) {
-                            Icon(Icons.Filled.Refresh, stringResource(R.string.action_rescan))
+                        AuralisMinimalIconButton(
+                            onClick = {
+                                scope.launch {
+                                    isScanning = true
+                                    NsdHelper.startDiscovery(context)
+                                    val subnet = launch(Dispatchers.IO) { NsdHelper.scanSubnet(context) }
+                                    delay(5_000)
+                                    subnet.join()
+                                    isScanning = false
+                                }
+                            },
+                            contentDescription = stringResource(R.string.action_rescan)
+                        ) {
+                            Icon(Icons.Filled.Refresh, stringResource(R.string.action_rescan), modifier = Modifier.size(20.dp))
                         }
                     }
                 }
             )
         }
     ) { padding ->
-        LazyColumn(
+        Box(
             modifier = Modifier.fillMaxSize().padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp).fillMaxHeight(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -208,12 +216,9 @@ fun NearbyScreen(
             // ── 局域网安全配对码 ──────────────────────────────
             item {
                 var lanPin by remember { mutableStateOf(AuralisServer.getPairingPin(context)) }
-                Card(
+                AuralisGroupCard(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                    )
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -250,12 +255,9 @@ fun NearbyScreen(
             // ── 一起听：房主开关 ─────────────────────────────
             item {
                 val isHosting by RoomManager.isHosting.collectAsState()
-                Card(
+                AuralisGroupCard(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                    )
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -275,7 +277,7 @@ fun NearbyScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
+                        AuralisSwitch(
                             checked = isHosting,
                             onCheckedChange = { if (it) RoomManager.startHosting() else RoomManager.stopHosting() }
                         )
@@ -316,7 +318,12 @@ fun NearbyScreen(
                         },
                         onPushCurrent = {
                             if (liveDevice != null && currentSong != null) {
-                                scope.launch { pushSong(context, liveDevice, currentSong, gson) }
+                                scope.launch {
+                                    val ok = pushSong(context, liveDevice, currentSong, gson)
+                                    val msg = if (ok) context.getString(R.string.pushed_to_device, liveDevice.deviceName)
+                                    else context.getString(R.string.push_failed)
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
                             }
                         },
                         onToggleListenTogether = {
@@ -381,12 +388,14 @@ fun NearbyScreen(
 
             item { Spacer(Modifier.height(80.dp)) }
         }
+        }
     }
 
     // ── 绑定确认弹窗 ────────────────────────────────────────────
     deviceToBindDialog?.let { device ->
         AlertDialog(
             onDismissRequest = { deviceToBindDialog = null },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = rememberGlassSurfaceStyle(strong = true).fill,
             tonalElevation = 0.dp,
@@ -459,21 +468,25 @@ fun NearbyScreen(
             },
             isSending    = isSending,
             sendResult   = sendResult,
+            sendSucceeded = sendSucceeded,
             onSend       = {
                 val device = selectedDevice ?: return@SongPickerSheet
                 val toSend = allSongs.filter { selectedSongs.contains(it.data) }
                 if (toSend.isEmpty()) return@SongPickerSheet
                 isSending = true
                 sendResult = null
+                sendSucceeded = false
                 scope.launch {
                     val ok = sendSongs(context, device, toSend, gson)
                     isSending = false
+                    sendSucceeded = ok
                     sendResult = if (ok) context.getString(R.string.nearby_sent_waiting_confirm) else context.getString(R.string.transfer_failed_maybe_not_receiving)
                     if (ok) {
                         delay(1500)
                         showSongPicker = false
                         selectedSongs  = emptySet()
                         sendResult     = null
+                        sendSucceeded  = false
                     }
                 }
             },
@@ -481,6 +494,7 @@ fun NearbyScreen(
                 showSongPicker = false
                 selectedSongs  = emptySet()
                 sendResult     = null
+                sendSucceeded  = false
             }
         )
     }
@@ -501,17 +515,13 @@ private fun BoundDeviceCard(
 ) {
     var expanded by remember { mutableStateOf(false) }
 
-    Card(
-        modifier  = Modifier.fillMaxWidth(),
-        shape     = RoundedCornerShape(16.dp),
-        colors    = CardDefaults.cardColors(
-            containerColor = if (isOnline)
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-            else
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-        )
+    AuralisGroupCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp)
     ) {
-        Column {
+        Column(
+            modifier = if (isOnline) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)) else Modifier
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -564,29 +574,25 @@ private fun BoundDeviceCard(
                     ) {
                         // 投喂当前歌
                         if (hasCurrent) {
-                            FilledTonalButton(
-                                onClick  = onPushCurrent,
+                            AuralisActionButton(
+                                text = stringResource(R.string.action_push_current_song),
+                                style = AuralisButtonStyle.PRIMARY,
+                                leadingIcon = { Icon(Icons.Filled.Send, null, modifier = Modifier.size(15.dp)) },
                                 modifier = Modifier.weight(1f),
-                                shape    = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                            ) {
-                                Icon(Icons.Filled.Send, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.action_push_current_song), fontSize = 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                            }
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                onClick = onPushCurrent
+                            )
                         }
                         // 选歌发送
-                        OutlinedButton(
-                            onClick  = onSend,
-                            enabled  = isOnline,
+                        AuralisActionButton(
+                            text = stringResource(R.string.action_pick_songs_to_send),
+                            style = AuralisButtonStyle.TONAL,
+                            enabled = isOnline,
+                            leadingIcon = { Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(15.dp)) },
                             modifier = Modifier.weight(1f),
-                            shape    = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.action_pick_songs_to_send), fontSize = 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            onClick = onSend
+                        )
                         // 解绑
                         IconButton(onClick = onUnbind) {
                             Icon(
@@ -597,28 +603,19 @@ private fun BoundDeviceCard(
                     }
                     Spacer(Modifier.height(8.dp))
                     // 一起听：只读跟播对方正在放的歌（不会反过来控制对方）
-                    FilledTonalButton(
-                        onClick  = onToggleListenTogether,
-                        enabled  = isOnline,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape    = RoundedCornerShape(12.dp),
-                        colors   = if (isListeningTogether)
-                            ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+                    AuralisActionButton(
+                        text = if (isListeningTogether) stringResource(R.string.listening_together_active) else stringResource(R.string.listen_along),
+                        style = if (isListeningTogether) AuralisButtonStyle.PRIMARY else AuralisButtonStyle.TONAL,
+                        enabled = isOnline,
+                        leadingIcon = {
+                            Icon(
+                                if (isListeningTogether) Icons.Filled.Headset else Icons.Outlined.Headset,
+                                null, modifier = Modifier.size(16.dp)
                             )
-                        else ButtonDefaults.filledTonalButtonColors()
-                    ) {
-                        Icon(
-                            if (isListeningTogether) Icons.Filled.Headset else Icons.Outlined.Headset,
-                            null, modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            if (isListeningTogether) stringResource(R.string.listening_together_active) else stringResource(R.string.listen_along),
-                            fontSize = 13.sp
-                        )
-                    }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onToggleListenTogether
+                    )
                 }
             }
         }
@@ -640,13 +637,14 @@ private fun ManualConnectDialog(onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
+        modifier = Modifier.auralisGlassDialogBorder(),
         shape = RoundedCornerShape(24.dp),
         containerColor = rememberGlassSurfaceStyle(strong = true).fill,
         tonalElevation = 0.dp,
         icon = { Icon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text(stringResource(R.string.nearby_manual_title)) },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     stringResource(R.string.nearby_manual_desc),
                     style = MaterialTheme.typography.bodySmall,
@@ -662,39 +660,37 @@ private fun ManualConnectDialog(onDismiss: () -> Unit) {
                     )
                 }
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                AuralisTextField(
                     value = host,
                     onValueChange = { host = it; error = null },
-                    label = { Text(stringResource(R.string.nearby_manual_ip_label)) },
-                    singleLine = true,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri
-                    ),
-                    isError = error != null,
-                    supportingText = { error?.let { Text(it) } }
+                    placeholder = stringResource(R.string.nearby_manual_ip_label),
+                    modifier = Modifier.fillMaxWidth()
                 )
+                error?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                AuralisTextField(
                     value = pairPin,
                     onValueChange = { pairPin = it.filter(Char::isDigit).take(6); error = null },
-                    label = { Text(stringResource(R.string.lan_pair_pin_input_label)) },
-                    singleLine = true,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                    ),
+                    placeholder = stringResource(R.string.lan_pair_pin_input_label),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
-
-            Button(
+            ApplyDialogBlur()
+            AuralisActionButton(
+                text = stringResource(R.string.nearby_manual_connect),
+                style = AuralisButtonStyle.PRIMARY,
                 enabled = host.isNotBlank() && !busy,
+                leadingIcon = if (busy) {
+                    { CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp) }
+                } else null,
                 onClick = {
                     busy = true
                     scope.launch {
-                        // 支持 "192.168.1.5" 或 "192.168.1.5:5001"
                         val parts = host.trim().split(':')
                         val h = parts[0]
                         val p = parts.getOrNull(1)?.toIntOrNull() ?: AuralisServer.PORT
@@ -704,15 +700,15 @@ private fun ManualConnectDialog(onDismiss: () -> Unit) {
                         else error = context.getString(R.string.nearby_manual_failed, host.trim())
                     }
                 }
-            ) {
-                if (busy) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                else Text(stringResource(R.string.nearby_manual_connect))
-            }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) {
-                Text(stringResource(android.R.string.cancel), maxLines = 1, softWrap = false)
-            }
+            AuralisActionButton(
+                text = stringResource(android.R.string.cancel),
+                style = AuralisButtonStyle.GHOST,
+                enabled = !busy,
+                onClick = onDismiss
+            )
         }
     )
 }
@@ -725,12 +721,9 @@ private fun NewDeviceCard(
     onBind: () -> Unit,
     onSend: () -> Unit
 ) {
-    Card(
+    AuralisGroupCard(
         modifier = Modifier.fillMaxWidth(),
-        shape    = RoundedCornerShape(16.dp),
-        colors   = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-        )
+        shape = RoundedCornerShape(18.dp)
     ) {
         Row(
             modifier = Modifier
@@ -767,21 +760,23 @@ private fun NewDeviceCard(
                     )
                 }
             }
-            TextButton(
-                onClick = onBind,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-            ) { Text(stringResource(R.string.action_bind), maxLines = 1, softWrap = false) }
+            AuralisActionButton(
+                text = stringResource(R.string.action_bind),
+                style = AuralisButtonStyle.GHOST,
+                height = 34.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                onClick = onBind
+            )
             Spacer(Modifier.width(4.dp))
-            FilledTonalButton(
-                onClick = onSend,
+            AuralisActionButton(
+                text = stringResource(R.string.action_send),
+                style = AuralisButtonStyle.TONAL,
                 enabled = device.reachable,
-                shape   = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Filled.Send, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.action_send), maxLines = 1, softWrap = false)
-            }
+                height = 34.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                leadingIcon = { Icon(Icons.Filled.Send, null, modifier = Modifier.size(14.dp)) },
+                onClick = onSend
+            )
         }
     }
 }
@@ -796,6 +791,7 @@ private fun SongPickerSheet(
     onToggle: (String) -> Unit,
     isSending: Boolean,
     sendResult: String?,
+    sendSucceeded: Boolean = false,
     onSend: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -806,7 +802,7 @@ private fun SongPickerSheet(
     var sortType by remember { mutableStateOf("Date") }
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val displaySongs = remember(songs, searchQuery, sortAscending) {
+    val displaySongs = remember(songs, searchQuery, sortType, sortAscending) {
         songs
             .filter {
                 searchQuery.isBlank() ||
@@ -826,13 +822,16 @@ private fun SongPickerSheet(
             }
     }
 
+    val sheetGlass = rememberGlassSurfaceStyle(strong = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        containerColor = sheetGlass.fill,
+        scrimColor = Color.Black.copy(alpha = 0.22f),
         tonalElevation = 0.dp
     ) {
         ApplyDialogBlur()
+        HorizontalDivider(color = sheetGlass.border, thickness = 0.75.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -865,17 +864,15 @@ private fun SongPickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                AuralisTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text(stringResource(R.string.search_song_artist_placeholder)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    placeholder = stringResource(R.string.search_song_artist_placeholder),
                     leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
+                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Filled.Clear, null, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -886,15 +883,18 @@ private fun SongPickerSheet(
                         onClick = { showSortMenu = true },
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .background(Color.White.copy(alpha = 0.08f))
                     ) {
                         Icon(Icons.Filled.Sort, stringResource(R.string.action_sort), tint = MaterialTheme.colorScheme.primary)
                     }
+                    val sortMenuGlass = rememberGlassSurfaceStyle(strong = true)
                     DropdownMenu(
                         expanded = showSortMenu,
                         onDismissRequest = { showSortMenu = false },
                         shape = RoundedCornerShape(16.dp),
-                        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                        containerColor = sortMenuGlass.fill,
+                        border = BorderStroke(0.75.dp, sortMenuGlass.border),
+                        shadowElevation = 0.dp,
                         tonalElevation = 0.dp
                     ) {
                         DropdownMenuItem(
@@ -935,22 +935,23 @@ private fun SongPickerSheet(
                         }
                     }
                 }
-                // 全选/全不选
+                // 全选/全不选（严格按当前筛选列表判断）
+                val allFilteredSelected = displaySongs.isNotEmpty() && displaySongs.all { it.data in selected }
                 IconButton(
                     onClick = {
-                        if (selected.size == displaySongs.size) {
-                            displaySongs.forEach { onToggle(it.data) }
+                        if (allFilteredSelected) {
+                            displaySongs.forEach { if (it.data in selected) onToggle(it.data) }
                         } else {
-                            displaySongs.filter { !selected.contains(it.data) }
+                            displaySongs.filter { it.data !in selected }
                                 .forEach { onToggle(it.data) }
                         }
                     },
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .background(Color.White.copy(alpha = 0.08f))
                 ) {
                     Icon(
-                        if (selected.size == displaySongs.size && displaySongs.isNotEmpty())
+                        if (allFilteredSelected)
                             Icons.Filled.CheckBox
                         else
                             Icons.Filled.CheckBoxOutlineBlank,
@@ -1024,7 +1025,7 @@ private fun SongPickerSheet(
             sendResult?.let {
                 Text(
                     it,
-                    color = if (it.startsWith("✅")) Color(0xFF4CAF50)
+                    color = if (sendSucceeded) Color(0xFF4ADE80)
                     else MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(bottom = 8.dp)
@@ -1078,13 +1079,16 @@ fun IncomingPushDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.auralisGlassDialogBorder(RoundedCornerShape(28.dp)),
         shape = RoundedCornerShape(28.dp),
         containerColor = rememberGlassSurfaceStyle(strong = true).fill,
         tonalElevation = 0.dp,
         text = {
             ApplyDialogBlur()
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // 封面
@@ -1186,8 +1190,6 @@ fun IncomingPushDialog(
             }
         },
         confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
-
             Button(
                 onClick = onAccept,
                 modifier = Modifier.fillMaxWidth(),
@@ -1545,13 +1547,16 @@ fun NearbyShareQuickSheet(
     song: Song,
     onDismiss: () -> Unit
 ) {
+    val sheetGlass = rememberGlassSurfaceStyle(strong = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        containerColor = sheetGlass.fill,
+        scrimColor = Color.Black.copy(alpha = 0.22f),
         tonalElevation = 0.dp
     ) {
         ApplyDialogBlur()
+        HorizontalDivider(color = sheetGlass.border, thickness = 0.75.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1575,6 +1580,7 @@ fun NearbyShareQuickContent(
     val boundDevices = remember { BoundDeviceStore.getAll(context) }
     var sendingTo by remember { mutableStateOf<String?>(null) }
     var resultMsg by remember { mutableStateOf<String?>(null) }
+    var resultOk by remember { mutableStateOf(false) }
 
     // 合并在线设备（绑定的在前）
     val onlineDevices = remember(discoveredDevices, boundDevices) {
@@ -1585,7 +1591,12 @@ fun NearbyShareQuickContent(
         bound + others
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val deviceCardGlass = rememberGlassSurfaceStyle(strong = false)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+    ) {
             AuralisSheetHeader(
                 title = stringResource(R.string.share_to_nearby_device),
                 subtitle = "${song.title} · ${song.artist}",
@@ -1614,8 +1625,9 @@ fun NearbyShareQuickContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        shape = RoundedCornerShape(16.dp),
+                        color = deviceCardGlass.fill,
+                        border = BorderStroke(0.75.dp, deviceCardGlass.border)
                     ) {
                         Row(
                             modifier = Modifier
@@ -1663,9 +1675,11 @@ fun NearbyShareQuickContent(
                                     onClick = {
                                         sendingTo = device.deviceId
                                         resultMsg = null
+                                        resultOk = false
                                         scope.launch {
                                             val ok = pushSong(context, device, song, gson)
                                             sendingTo = null
+                                            resultOk = ok
                                             resultMsg = if (ok) context.getString(R.string.pushed_to_device, device.deviceName)
                                             else context.getString(R.string.push_failed)
                                             if (ok) delay(1500)
@@ -1686,7 +1700,7 @@ fun NearbyShareQuickContent(
 
             resultMsg?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = if (it.startsWith("✅")) Color(0xFF4CAF50) else MaterialTheme.colorScheme.error)
+                Text(it, color = if (resultOk) Color(0xFF4ADE80) else MaterialTheme.colorScheme.error)
             }
             Spacer(Modifier.height(8.dp))
     }

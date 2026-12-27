@@ -267,6 +267,7 @@ fun ShareCardSheetContent(
         coverBitmap, mode, bgStyle, showTranslation,
         lyricFontScale, qrSearchUrl, qrCaptionText, selectedLines, albumPalette
     ) {
+        if (previewBitmap != null) kotlinx.coroutines.delay(120)
         val rendered = withContext(Dispatchers.Default) {
             val qrBmp = qrSearchUrl?.let { ShareCardQrHelper.renderQrBitmap(it, 220) }
             renderShareCardBitmap(
@@ -339,67 +340,62 @@ fun ShareCardSheetContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FilterChip(
+            AuralisChip(
+                label = stringResource(R.string.share_mode_cover),
                 selected = mode == ShareCardMode.COVER,
                 onClick = { mode = ShareCardMode.COVER },
-                label = { Text(stringResource(R.string.share_mode_cover), fontSize = 12.sp) },
-                leadingIcon = { Icon(Icons.Outlined.Album, null, Modifier.size(15.dp)) }
+                leadingIcon = { Icon(Icons.Outlined.Album, null, Modifier.size(14.dp)) }
             )
             if (hasLyrics) {
-                FilterChip(
+                AuralisChip(
+                    label = stringResource(R.string.share_mode_lyrics),
                     selected = mode == ShareCardMode.LYRICS,
                     onClick = { mode = ShareCardMode.LYRICS },
-                    label = { Text(stringResource(R.string.share_mode_lyrics), fontSize = 12.sp) },
-                    leadingIcon = { Icon(Icons.Outlined.FormatQuote, null, Modifier.size(15.dp)) }
+                    leadingIcon = { Icon(Icons.Outlined.FormatQuote, null, Modifier.size(14.dp)) }
                 )
             }
-            FilterChip(
+            AuralisChip(
+                label = stringResource(
+                    if (bgStyle == ShareCardBgStyle.COVER_GLOW) R.string.share_bg_glow
+                    else R.string.share_bg_obsidian
+                ),
                 selected = bgStyle == ShareCardBgStyle.COVER_GLOW,
                 onClick = {
                     bgStyle = if (bgStyle == ShareCardBgStyle.COVER_GLOW) ShareCardBgStyle.OBSIDIAN
                     else ShareCardBgStyle.COVER_GLOW
                 },
-                label = {
-                    Text(
-                        stringResource(
-                            if (bgStyle == ShareCardBgStyle.COVER_GLOW) R.string.share_bg_glow
-                            else R.string.share_bg_obsidian
-                        ),
-                        fontSize = 12.sp
-                    )
-                },
-                leadingIcon = { Icon(Icons.Outlined.Palette, null, Modifier.size(15.dp)) }
+                leadingIcon = { Icon(Icons.Outlined.Palette, null, Modifier.size(14.dp)) }
             )
             if (specLabel != null) {
-                FilterChip(
+                AuralisChip(
+                    label = stringResource(R.string.share_toggle_spec),
                     selected = showSpecBadge,
                     onClick = { showSpecBadge = !showSpecBadge },
-                    label = { Text(stringResource(R.string.share_toggle_spec), fontSize = 12.sp) },
-                    leadingIcon = { Icon(Icons.Outlined.HighQuality, null, Modifier.size(15.dp)) }
+                    leadingIcon = { Icon(Icons.Outlined.HighQuality, null, Modifier.size(14.dp)) }
                 )
             }
             if (bitPerfectActive) {
-                FilterChip(
+                AuralisChip(
+                    label = stringResource(R.string.share_toggle_bp_seal),
                     selected = showBitPerfectSeal,
                     onClick = { showBitPerfectSeal = !showBitPerfectSeal },
-                    label = { Text(stringResource(R.string.share_toggle_bp_seal), fontSize = 12.sp) },
-                    leadingIcon = { Icon(Icons.Filled.Verified, null, Modifier.size(15.dp)) }
+                    leadingIcon = { Icon(Icons.Filled.Verified, null, Modifier.size(14.dp)) }
                 )
             }
-            FilterChip(
+            AuralisChip(
+                label = stringResource(R.string.share_toggle_qr),
                 selected = showQrCode,
                 onClick = {
                     showQrCode = !showQrCode
                     prefs.edit().putBoolean("share_qr_enabled", showQrCode).apply()
                 },
-                label = { Text(stringResource(R.string.share_toggle_qr), fontSize = 12.sp) },
-                leadingIcon = { Icon(Icons.Outlined.QrCode2, null, Modifier.size(15.dp)) }
+                leadingIcon = { Icon(Icons.Outlined.QrCode2, null, Modifier.size(14.dp)) }
             )
             if (mode == ShareCardMode.LYRICS && hasAnyTranslation) {
-                FilterChip(
+                AuralisChip(
+                    label = stringResource(R.string.share_toggle_translation),
                     selected = showTranslation,
-                    onClick = { showTranslation = !showTranslation },
-                    label = { Text(stringResource(R.string.share_toggle_translation), fontSize = 12.sp) }
+                    onClick = { showTranslation = !showTranslation }
                 )
             }
         }
@@ -439,13 +435,13 @@ fun ShareCardSheetContent(
             ) {
                 ShareQrPlatform.entries.forEach { platform ->
                     val selected = qrPlatform == platform
-                    FilterChip(
+                    AuralisChip(
+                        label = stringResource(platform.labelRes),
                         selected = selected,
                         onClick = {
                             qrPlatform = platform
                             prefs.edit().putString("share_qr_platform", platform.name).apply()
-                        },
-                        label = { Text(stringResource(platform.labelRes), fontSize = 11.sp) }
+                        }
                     )
                 }
             }
@@ -471,11 +467,11 @@ fun ShareCardSheetContent(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Spacer(Modifier.width(10.dp))
-                Slider(
+                AuralisSlider(
                     value = lyricFontScale,
                     onValueChange = { lyricFontScale = it },
                     valueRange = 0.75f..1.35f,
-                    modifier = Modifier.weight(1f).height(28.dp)
+                    modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(4.dp))
@@ -554,7 +550,12 @@ fun ShareCardSheetContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedButton(
+            AuralisActionButton(
+                text = stringResource(R.string.share_action_copy),
+                style = AuralisButtonStyle.TONAL,
+                leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp)) },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp),
                 onClick = {
                     val infoText = buildShareCopyText(
                         title = title,
@@ -567,31 +568,35 @@ fun ShareCardSheetContent(
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("AURALIS Song", infoText))
                     Toast.makeText(context, context.getString(R.string.share_copied_toast), Toast.LENGTH_SHORT).show()
-                },
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-            ) {
-                Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(stringResource(R.string.share_action_copy), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-            }
+                }
+            )
 
             if (nfcSupported) {
-                FilledTonalButton(
-                    onClick = { showNfcStudio = true },
+                AuralisActionButton(
+                    text = stringResource(R.string.nfc_share_btn),
+                    style = AuralisButtonStyle.TONAL,
+                    leadingIcon = { Icon(Icons.Filled.Nfc, null, Modifier.size(15.dp)) },
                     modifier = Modifier.weight(1.05f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                ) {
-                    Icon(Icons.Filled.Nfc, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(stringResource(R.string.nfc_share_btn), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                }
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    onClick = { showNfcStudio = true }
+                )
             }
 
-            Button(
+            AuralisActionButton(
+                text = stringResource(R.string.share_action_image),
+                style = AuralisButtonStyle.PRIMARY,
                 enabled = previewBitmap != null && !isExporting,
+                leadingIcon = {
+                    if (isExporting) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Filled.Share, null, Modifier.size(16.dp))
+                    }
+                },
+                modifier = Modifier.weight(1.25f),
+                contentPadding = PaddingValues(horizontal = 8.dp),
                 onClick = {
-                    val bmp = previewBitmap ?: return@Button
+                    val bmp = previewBitmap ?: return@AuralisActionButton
                     isExporting = true
                     scope.launch {
                         val sharedUri = withContext(Dispatchers.IO) {
@@ -628,17 +633,8 @@ fun ShareCardSheetContent(
                             ).show()
                         }
                     }
-                },
-                modifier = Modifier.weight(1.25f)
-            ) {
-                if (isExporting) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Filled.Share, null, Modifier.size(16.dp))
                 }
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.share_action_image), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-            }
+            )
         }
     }
 
@@ -880,99 +876,46 @@ private fun NfcShareStudioDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(26.dp),
             color = glass.fill,
-            border = BorderStroke(0.9.dp, glass.border),
+            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             ApplyDialogBlur()
             Box(modifier = Modifier.fillMaxWidth()) {
-                // Subtle top obsidian/aurora glow unified with theme accent (never screaming red/green)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(210.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    auroraColor.copy(alpha = 0.22f),
-                                    themeAccent.copy(alpha = 0.08f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Header row: title + sticker mode toggle + close
+                    // Header row: unified AuralisSheetHeader + sticker mode chip
+                    AuralisSheetHeader(
+                        title = stringResource(
+                            if (writeStickerMode) R.string.nfc_mode_sticker else R.string.nfc_panel_title
+                        ),
+                        onClose = onDismiss
+                    )
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.Start
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = themeAccent.copy(alpha = 0.16f),
-                                border = BorderStroke(0.6.dp, platinumSilver.copy(alpha = 0.28f))
-                            ) {
-                                Icon(
-                                    Icons.Filled.Nfc,
-                                    contentDescription = null,
-                                    tint = platinumSilver,
-                                    modifier = Modifier.padding(6.dp).size(15.dp)
-                                )
+                        AuralisChip(
+                            label = stringResource(R.string.nfc_sticker_pill),
+                            selected = writeStickerMode,
+                            onClick = {
+                                haptics.tap()
+                                statusBanner = null
+                                peerDelivered = false
+                                nfcEnabled = NfcSongShareManager.isNfcEnabled(context)
+                                writeStickerMode = !writeStickerMode
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.Style, contentDescription = null, modifier = Modifier.size(14.dp))
                             }
-                            Text(
-                                text = stringResource(
-                                    if (writeStickerMode) R.string.nfc_mode_sticker else R.string.nfc_panel_title
-                                ),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            FilterChip(
-                                selected = writeStickerMode,
-                                onClick = {
-                                    haptics.tap()
-                                    statusBanner = null
-                                    peerDelivered = false
-                                    nfcEnabled = NfcSongShareManager.isNfcEnabled(context)
-                                    writeStickerMode = !writeStickerMode
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Outlined.Style,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        stringResource(R.string.nfc_sticker_pill),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            )
-                            IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.action_close),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+                        )
                     }
 
                     Spacer(Modifier.height(14.dp))
@@ -1086,7 +1029,7 @@ private fun NfcShareStudioDialog(
                             shape = CircleShape,
                             color = activeRingColor.copy(alpha = 0.22f),
                             border = BorderStroke(1.2.dp, activeRingColor.copy(alpha = 0.65f)),
-                            shadowElevation = 10.dp,
+                            shadowElevation = 0.dp,
                             modifier = Modifier.size(64.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -1133,30 +1076,14 @@ private fun NfcShareStudioDialog(
                     ) {
                         ShareQrPlatform.entries.forEach { platform ->
                             val isChosen = selectedPlatform == platform
-                            Surface(
+                            AuralisChip(
+                                label = stringResource(platform.labelRes),
+                                selected = isChosen,
                                 onClick = {
                                     haptics.tap()
                                     onSelectPlatform(platform)
-                                },
-                                shape = CircleShape,
-                                color = if (isChosen) themeAccent.copy(alpha = 0.18f)
-                                else Color.White.copy(alpha = 0.05f),
-                                border = BorderStroke(
-                                    width = if (isChosen) 1.1.dp else 0.7.dp,
-                                    color = if (isChosen) platinumSilver.copy(alpha = 0.72f)
-                                    else Color.White.copy(alpha = 0.12f)
-                                )
-                            ) {
-                                Text(
-                                    text = stringResource(platform.labelRes),
-                                    fontSize = 11.sp,
-                                    fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isChosen) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
+                                }
+                            )
                         }
                     }
 
@@ -1187,11 +1114,11 @@ private fun NfcShareStudioDialog(
                         Spacer(Modifier.height(12.dp))
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = if (ok) Color(0xFF00C853).copy(alpha = 0.16f)
+                            color = if (ok) Color(0xFF4ADE80).copy(alpha = 0.16f)
                             else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
                             border = BorderStroke(
                                 0.7.dp,
-                                if (ok) Color(0xFF00E676).copy(alpha = 0.40f) else Color.Transparent
+                                if (ok) Color(0xFF4ADE80).copy(alpha = 0.40f) else Color.Transparent
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -1199,7 +1126,7 @@ private fun NfcShareStudioDialog(
                                 msg,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
-                                color = if (ok) Color(0xFF69F0AE) else MaterialTheme.colorScheme.onErrorContainer,
+                                color = if (ok) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 textAlign = TextAlign.Center
                             )

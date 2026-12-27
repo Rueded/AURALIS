@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -227,6 +228,7 @@ fun EqDialog(onDismiss: () -> Unit) {
     if (isBitPerfect || isOffload) {
         AlertDialog(
             onDismissRequest = onDismiss,
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = glassFill,
             tonalElevation = 0.dp,
@@ -260,6 +262,7 @@ fun EqDialog(onDismiss: () -> Unit) {
     if (audioSessionId == 0) {
         AlertDialog(
             onDismissRequest = onDismiss,
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = glassFill,
             tonalElevation = 0.dp,
@@ -282,6 +285,19 @@ fun EqDialog(onDismiss: () -> Unit) {
     var eqEnabled by remember { mutableStateOf(ParametricEqEngine.isEnabled(context)) }
     var shelfEndsEnabled by remember {
         mutableStateOf(context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE).getBoolean("peq_shelf_ends", true))
+    }
+    var exactFilters by remember { mutableStateOf(ParametricEqEngine.readExactFilters(context)) }
+    var balanceDb by remember {
+        mutableFloatStateOf(
+            context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+                .getFloat(ParametricEqEngine.KEY_CHANNEL_BALANCE_DB, 0f).coerceIn(-12f, 12f)
+        )
+    }
+    var monoMix by remember {
+        mutableStateOf(
+            context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+                .getBoolean(ParametricEqEngine.KEY_MONO_MIX, false)
+        )
     }
     var crossfeedEnabled by remember { mutableStateOf(CrossfeedEngine.enabled) }
     var crossfeedPreset by remember { mutableStateOf(CrossfeedEngine.preset) }
@@ -328,6 +344,13 @@ fun EqDialog(onDismiss: () -> Unit) {
                     bandLevels[i] = imported.bandGainsDb.getOrElse(i) { 0f }
                 }
                 preampDb = imported.preampDb
+                if (imported.exactFilters.isNotEmpty()) {
+                    exactFilters = imported.exactFilters
+                    ParametricEqEngine.saveExactFilters(context, imported.exactFilters)
+                } else {
+                    exactFilters = emptyList()
+                    ParametricEqEngine.clearExactFilters(context)
+                }
                 syncEngine(true)
                 val encoded = "PEQ10:${String.format(java.util.Locale.US, "%.2f", preampDb)}|" +
                     bandLevels.joinToString(",") { String.format(java.util.Locale.US, "%.2f", it) }
@@ -346,6 +369,7 @@ fun EqDialog(onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.auralisGlassDialogBorder(),
         shape = RoundedCornerShape(24.dp),
         containerColor = glassFill,
         tonalElevation = 0.dp,
@@ -357,41 +381,14 @@ fun EqDialog(onDismiss: () -> Unit) {
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
-                // Segmented capsule switcher instead of boxy FilterChips
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(
-                            0 to stringResource(R.string.eq_tab_peq),
-                            1 to stringResource(R.string.eq_tab_crossfeed)
-                        ).forEach { (idx, label) ->
-                            val selected = activeEqTab == idx
-                            Surface(
-                                onClick = { activeEqTab = idx },
-                                shape = CircleShape,
-                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 8.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                AuralisSegmentedTabs(
+                    items = listOf(
+                        stringResource(R.string.eq_tab_peq),
+                        stringResource(R.string.eq_tab_crossfeed)
+                    ),
+                    selectedIndex = activeEqTab,
+                    onSelect = { activeEqTab = it }
+                )
             }
         },
         text = {
@@ -413,11 +410,7 @@ fun EqDialog(onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // Dedicated Crossfeed Master Header Card (independent from EQ!)
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    AuralisModalGroup {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -435,7 +428,7 @@ fun EqDialog(onDismiss: () -> Unit) {
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
-                            Switch(
+                            AuralisSwitch(
                                 checked = crossfeedEnabled,
                                 onCheckedChange = { checked ->
                                     crossfeedEnabled = checked
@@ -446,13 +439,8 @@ fun EqDialog(onDismiss: () -> Unit) {
                         }
                     }
 
-                    // Live Top-Down Soundstage Visualizer (inspired by Tryptify CrossfeedScreen)
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f),
-                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    // Live Top-Down Soundstage Visualizer
+                    AuralisModalGroup {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -554,30 +542,16 @@ fun EqDialog(onDismiss: () -> Unit) {
                             ) {
                                 CrossfeedPreset.entries.forEach { presetItem ->
                                     val sel = crossfeedPreset == presetItem
-                                    Surface(
+                                    AuralisChip(
+                                        label = stringResource(presetItem.labelRes),
+                                        selected = sel,
                                         onClick = {
                                             crossfeedPreset = presetItem
                                             if (!crossfeedEnabled) crossfeedEnabled = true
                                             PlaybackService.instance?.applyCrossfeedConfig(true, presetItem, crossfeedAngleDeg)
                                                 ?: CrossfeedEngine.saveSettings(context, true, presetItem, crossfeedAngleDeg)
-                                        },
-                                        shape = CircleShape,
-                                        color = if (sel) stageAccent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-                                        border = BorderStroke(
-                                            width = 1.dp,
-                                            color = if (sel) stageAccent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
-                                        )
-                                    ) {
-                                        Text(
-                                            stringResource(presetItem.labelRes),
-                                            fontSize = 11.sp,
-                                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (sel) stageAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                        )
-                                    }
+                                        }
+                                    )
                                 }
                             }
 
@@ -597,11 +571,14 @@ fun EqDialog(onDismiss: () -> Unit) {
                                         modifier = Modifier.width(52.dp)
                                     )
                                 }
-                                Slider(
+                                AuralisSlider(
                                     value = crossfeedAngleDeg,
                                     onValueChange = { deg ->
                                         crossfeedAngleDeg = deg
-                                        CrossfeedEngine.saveSettings(context, crossfeedEnabled, crossfeedPreset, deg)
+                                        CrossfeedEngine.updateRuntime(crossfeedEnabled, crossfeedPreset, deg)
+                                    },
+                                    onValueChangeFinished = {
+                                        CrossfeedEngine.saveSettings(context, crossfeedEnabled, crossfeedPreset, crossfeedAngleDeg)
                                     },
                                     enabled = crossfeedEnabled,
                                     valueRange = 30f..180f,
@@ -640,11 +617,7 @@ fun EqDialog(onDismiss: () -> Unit) {
             } else {
             Column(modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                 // Dedicated 10-Band PEQ Master Control Card (separate from Crossfeed!)
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                ) {
+                AuralisModalGroup(modifier = Modifier.padding(bottom = 8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -658,32 +631,33 @@ fun EqDialog(onDismiss: () -> Unit) {
                         IconButton(onClick = { showSaveNameDialog = true }) {
                             Icon(Icons.Default.Save, stringResource(R.string.action_save_preset), tint = MaterialTheme.colorScheme.primary)
                         }
-                        Switch(
+                        AuralisSwitch(
                             checked = eqEnabled,
                             onCheckedChange = { syncEngine(it) }
                         )
                     }
                 }
                 // 当前输出路由徽章 + 按设备绑定 EQ 开关
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                ) {
+                AuralisModalGroup(modifier = Modifier.padding(bottom = 10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = stringResource(R.string.device_eq_active_badge, audioRoute.shortLabel(context)),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        FilterChip(
+                        AuralisChip(
+                            label = stringResource(
+                                if (deviceBoundProfile != null) R.string.device_eq_unbind
+                                else R.string.device_eq_bind_current
+                            ),
                             selected = deviceBoundProfile != null,
                             onClick = {
                                 if (deviceBoundProfile == null) {
@@ -705,17 +679,6 @@ fun EqDialog(onDismiss: () -> Unit) {
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
-                            },
-                            label = {
-                                Text(
-                                    text = stringResource(
-                                        if (deviceBoundProfile != null) R.string.device_eq_unbind
-                                        else R.string.device_eq_bind_current
-                                    ),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
                             }
                         )
                     }
@@ -726,16 +689,15 @@ fun EqDialog(onDismiss: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(stringResource(R.string.system_presets_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedButton(
-                        onClick = { autoEqLauncher.launch(arrayOf("text/plain", "*/*")) },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Icon(Icons.Filled.FileOpen, null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_import_autoeq), fontSize = 11.sp, maxLines = 1, softWrap = false)
-                    }
+                    AuralisActionButton(
+                        text = stringResource(R.string.action_import_autoeq),
+                        style = AuralisButtonStyle.TONAL,
+                        height = 30.dp,
+                        pill = true,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        leadingIcon = { Icon(Icons.Filled.FileOpen, null, modifier = Modifier.size(14.dp)) },
+                        onClick = { autoEqLauncher.launch(arrayOf("text/plain", "*/*")) }
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
 
@@ -745,7 +707,8 @@ fun EqDialog(onDismiss: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(customPresets) { preset ->
-                            FilterChip(
+                            AuralisChip(
+                                label = preset.name,
                                 selected = false,
                                 onClick = {
                                     val raw = preset.bandLevels.trim()
@@ -771,18 +734,19 @@ fun EqDialog(onDismiss: () -> Unit) {
                                         }
                                     }
                                     syncEngine(true)
-                                },
-                                label = { Text(preset.name, fontSize = 11.sp, maxLines = 1, softWrap = false) },
-                                trailingIcon = {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        null,
-                                        modifier = Modifier.size(14.dp).clickable {
-                                            scope.launch { db.eqPresetDao().deletePreset(preset.id) }
-                                        }
-                                    )
                                 }
                             )
+                            IconButton(
+                                onClick = { scope.launch { db.eqPresetDao().deletePreset(preset.id) } },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = Color.White.copy(alpha = 0.56f)
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -816,15 +780,15 @@ fun EqDialog(onDismiss: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(curatedPresets) { (name, vals) ->
-                        FilterChip(
+                        AuralisChip(
+                            label = name,
                             selected = false,
                             onClick = {
                                 for (i in 0 until bandCount) bandLevels[i] = vals[i]
                                 val maxBoost = vals.maxOrNull()?.coerceAtLeast(0f) ?: 0f
                                 preampDb = (-maxBoost * 0.8f).coerceIn(-12f, 0f)
                                 syncEngine(true)
-                            },
-                            label = { Text(name, fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                            }
                         )
                     }
                 }
@@ -839,8 +803,7 @@ fun EqDialog(onDismiss: () -> Unit) {
                         .fillMaxWidth()
                         .height(104.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f))
-                        .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
+                        .background(Color.White.copy(alpha = 0.055f))
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                         .pointerInput(bandCount) {
                             detectTapGestures { offset ->
@@ -870,6 +833,10 @@ fun EqDialog(onDismiss: () -> Unit) {
                                     .let { (it * 2f).roundToInt() / 2f }
                                 activeDragBand = idx
                                 bandLevels[idx] = gain
+                                if (exactFilters.isNotEmpty()) {
+                                    exactFilters = emptyList()
+                                    ParametricEqEngine.clearExactFilters(context)
+                                }
                                 ParametricEqEngine.applyLiveIfAttached(true, bandLevels.toList(), preampDb)
                             }
                         }
@@ -888,16 +855,19 @@ fun EqDialog(onDismiss: () -> Unit) {
                             val y = size.height * (1f - norm)
                             Offset(x, y)
                         }
-                        // Combined true biquad response curve overlay across log-spaced 31 Hz .. 16 kHz
-                        val currentLevels = bandLevels.toList()
+                        // 预计算 10 段 Biquad 系数后批量采样整条响应曲线（零拖动卡顿）
                         val biquadPath = Path()
                         val samples = 64
+                        val curveDb = ParametricEqEngine.evaluateCombinedResponseCurve(
+                            gainsDb = bandLevels,
+                            sampleCount = samples,
+                            shelfEnds = shelfEndsEnabled,
+                            exactFilters = exactFilters
+                        )
                         for (s in 0..samples) {
                             val t = s.toFloat() / samples
-                            val freqHz = (31.0 * (16000.0 / 31.0).pow(t.toDouble())).toFloat()
-                            val respDb = ParametricEqEngine.evaluateCombinedResponseDb(currentLevels, freqHz, shelfEnds = shelfEndsEnabled)
                             val x = t * size.width
-                            val norm = ((respDb - minDb) / (maxDb - minDb)).coerceIn(0f, 1f)
+                            val norm = ((curveDb[s] - minDb) / (maxDb - minDb)).coerceIn(0f, 1f)
                             val y = size.height * (1f - norm)
                             if (s == 0) biquadPath.moveTo(x, y) else biquadPath.lineTo(x, y)
                         }
@@ -961,14 +931,25 @@ fun EqDialog(onDismiss: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         modifier = Modifier.weight(1f)
                     )
-                    FilterChip(
-                        selected = shelfEndsEnabled,
-                        onClick = {
-                            shelfEndsEnabled = !shelfEndsEnabled
-                            ParametricEqEngine.setShelfEndsEnabled(context, shelfEndsEnabled)
-                        },
-                        label = { Text(stringResource(R.string.eq_shelf_ends_label), fontSize = 10.sp, maxLines = 1, softWrap = false) }
-                    )
+                    if (exactFilters.isNotEmpty()) {
+                        AuralisChip(
+                            label = stringResource(R.string.eq_exact_autoeq_badge, exactFilters.size) + " ×",
+                            selected = true,
+                            onClick = {
+                                exactFilters = emptyList()
+                                ParametricEqEngine.clearExactFilters(context)
+                            }
+                        )
+                    } else {
+                        AuralisChip(
+                            label = stringResource(R.string.eq_shelf_ends_label),
+                            selected = shelfEndsEnabled,
+                            onClick = {
+                                shelfEndsEnabled = !shelfEndsEnabled
+                                ParametricEqEngine.setShelfEndsEnabled(context, shelfEndsEnabled)
+                            }
+                        )
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
 
@@ -982,7 +963,7 @@ fun EqDialog(onDismiss: () -> Unit) {
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                Slider(
+                AuralisSlider(
                     value = preampDb,
                     onValueChange = {
                         preampDb = (it * 2f).roundToInt() / 2f
@@ -998,10 +979,14 @@ fun EqDialog(onDismiss: () -> Unit) {
                     val gainVal = bandLevels[bandIdx]
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
                         Text("${bandFreqs[bandIdx]}Hz", style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(46.dp), fontSize = 10.sp)
-                        Slider(
+                        AuralisSlider(
                             value = gainVal,
                             onValueChange = { newVal ->
                                 bandLevels[bandIdx] = (newVal * 2f).roundToInt() / 2f
+                                if (exactFilters.isNotEmpty()) {
+                                    exactFilters = emptyList()
+                                    ParametricEqEngine.clearExactFilters(context)
+                                }
                                 eqEnabled = true
                                 ParametricEqEngine.applyLiveIfAttached(true, bandLevels.toList(), preampDb)
                             },
@@ -1020,6 +1005,63 @@ fun EqDialog(onDismiss: () -> Unit) {
                                 gainVal > 0.05f -> MaterialTheme.colorScheme.primary
                                 gainVal < -0.05f -> MaterialTheme.colorScheme.error
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                // L/R Channel Balance & Mono Mix
+                AuralisModalGroup {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                stringResource(R.string.eq_balance_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = when {
+                                    balanceDb < -0.05f -> stringResource(R.string.eq_balance_left, -balanceDb)
+                                    balanceDb > 0.05f -> stringResource(R.string.eq_balance_right, balanceDb)
+                                    else -> stringResource(R.string.eq_balance_center)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable {
+                                    balanceDb = 0f
+                                    ParametricEqEngine.setChannelBalanceDb(context, 0f)
+                                }
+                            )
+                        }
+                        AuralisSlider(
+                            value = balanceDb,
+                            onValueChange = {
+                                val snapped = kotlin.math.round(it * 10f) / 10f
+                                balanceDb = snapped
+                                ParametricEqEngine.setChannelBalanceDb(context, snapped)
+                            },
+                            valueRange = -12f..12f
+                        )
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), thickness = 0.5.dp, color = Color.White.copy(alpha = 0.08f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.eq_mono_mix_title), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(stringResource(R.string.eq_mono_mix_subtitle), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        AuralisSwitch(
+                            checked = monoMix,
+                            onCheckedChange = {
+                                monoMix = it
+                                ParametricEqEngine.setMonoMix(context, it)
                             }
                         )
                     }
@@ -1048,34 +1090,44 @@ fun EqDialog(onDismiss: () -> Unit) {
     if (showSaveNameDialog) {
         AlertDialog(
             onDismissRequest = { showSaveNameDialog = false },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = glassFill,
             tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.action_save_preset)) },
             text = {
-                OutlinedTextField(
+                AuralisTextField(
                     value = saveNameText,
                     onValueChange = { saveNameText = it },
-                    label = { Text(stringResource(R.string.preset_name_label)) },
-                    singleLine = true,
+                    placeholder = stringResource(R.string.preset_name_label),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
                 ApplyDialogBlur()
-                Button(onClick = {
-                    if (saveNameText.isNotBlank()) {
-                        scope.launch {
-                            val encoded = "PEQ10:${String.format(java.util.Locale.US, "%.2f", preampDb)}|" +
-                                bandLevels.joinToString(",") { String.format(java.util.Locale.US, "%.2f", it) }
-                            db.eqPresetDao().insertPreset(EqPreset(name = saveNameText.trim(), bandLevels = encoded))
-                            showSaveNameDialog = false
-                            saveNameText = ""
+                AuralisActionButton(
+                    text = stringResource(R.string.action_save),
+                    style = AuralisButtonStyle.PRIMARY,
+                    onClick = {
+                        if (saveNameText.isNotBlank()) {
+                            scope.launch {
+                                val encoded = "PEQ10:${String.format(java.util.Locale.US, "%.2f", preampDb)}|" +
+                                    bandLevels.joinToString(",") { String.format(java.util.Locale.US, "%.2f", it) }
+                                db.eqPresetDao().insertPreset(EqPreset(name = saveNameText.trim(), bandLevels = encoded))
+                                showSaveNameDialog = false
+                                saveNameText = ""
+                            }
                         }
                     }
-                }) { Text(stringResource(R.string.action_save), maxLines = 1, softWrap = false) }
+                )
             },
-            dismissButton = { TextButton(onClick = { showSaveNameDialog = false }) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) } }
+            dismissButton = {
+                AuralisActionButton(
+                    text = stringResource(R.string.action_cancel),
+                    style = AuralisButtonStyle.GHOST,
+                    onClick = { showSaveNameDialog = false }
+                )
+            }
         )
     }
 }

@@ -109,6 +109,12 @@ object HomeTabPrefs {
         save(context, cur.copy(order = list))
     }
 
+    fun saveOrder(context: Context, order: List<HomeTabId>) {
+        val cur = load(context)
+        val normalized = (order.distinct() + HomeTabId.entries.filter { it !in order })
+        save(context, cur.copy(order = normalized))
+    }
+
     fun setHidden(context: Context, id: HomeTabId, hidden: Boolean) {
         if (!id.canHide) return
         val cur = load(context)
@@ -143,29 +149,38 @@ fun HomeNavigationRail(
     val availableOutputs by PlaybackService.availableOutputsState.collectAsState()
     val bitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
 
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val smartTopPadding = with(density) {
+        maxOf(
+            WindowInsets.statusBars.getTop(this),
+            WindowInsets.displayCutout.getTop(this)
+        ).toDp().coerceAtLeast(10.dp)
+    }
+
     Row(modifier = modifier.fillMaxHeight()) {
         Column(
             modifier = Modifier
-                .width(216.dp)
+                .width(220.dp)
                 .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.28f))
-                .padding(horizontal = 12.dp, vertical = 14.dp)
+                .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f))
+                .padding(top = smartTopPadding, start = 12.dp, end = 12.dp, bottom = 14.dp)
         ) {
-            // 顶部品牌 & 曲库计数 & 输出设备
+            // 顶部品牌 & 曲库计数 & 输出设备（与手机精工 AURALIS 眉标一致）
             Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Text(
                     "AURALIS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = primary,
-                    letterSpacing = 4.sp,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.92f),
+                    letterSpacing = 3.4.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         "$totalSongs",
                         style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Spacer(Modifier.width(6.dp))
@@ -178,36 +193,8 @@ fun HomeNavigationRail(
                         softWrap = false
                     )
                 }
-                if (audioRoute.routeType != AudioRouteType.SPEAKER || bitPerfectActive || availableOutputs.any { it.routeType != AudioRouteType.SPEAKER }) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = androidx.compose.foundation.shape.CircleShape,
-                        color = if (bitPerfectActive) androidx.compose.ui.graphics.Color(0xFF00C853).copy(alpha = 0.16f)
-                        else primary.copy(alpha = 0.14f),
-                        modifier = Modifier.clickable { onDeviceClick() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(androidx.compose.foundation.shape.CircleShape)
-                                    .background(if (bitPerfectActive) androidx.compose.ui.graphics.Color(0xFF00E676) else primary)
-                            )
-                            Text(
-                                text = audioRoute.shortLabel(context),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (bitPerfectActive) androidx.compose.ui.graphics.Color(0xFF00C853) else primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+                Spacer(Modifier.height(8.dp))
+                AudioOutputStatusPill(onClick = onDeviceClick)
             }
 
             Spacer(Modifier.height(14.dp))
@@ -356,16 +343,11 @@ fun BatchSelectionFloatingBar(
         exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
         modifier = modifier
     ) {
-        val glass = rememberGlassSurfaceStyle(strong = true)
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, glass.border),
-            tonalElevation = 8.dp,
-            shadowElevation = 6.dp
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .auralisLiquidGlass(shape = RoundedCornerShape(24.dp), tier = AuralisGlassTier.CLEAR)
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Row(
@@ -385,8 +367,8 @@ fun BatchSelectionFloatingBar(
                             fontSize = 12.sp
                         )
                     }
-                    TipIconButton(description = stringResource(R.string.action_close), onClick = onClose, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Filled.Close, stringResource(R.string.action_close), modifier = Modifier.size(18.dp))
+                    TipIconButton(description = stringResource(R.string.action_close), onClick = onClose, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Filled.Close, stringResource(R.string.action_close), modifier = Modifier.size(20.dp))
                     }
                 }
                 Row(

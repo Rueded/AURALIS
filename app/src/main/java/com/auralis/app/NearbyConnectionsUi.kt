@@ -1,6 +1,7 @@
 package com.auralis.app
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -29,12 +31,9 @@ fun NearbyConnectionsEntryCard(
     onSend: () -> Unit,
     onReceive: () -> Unit
 ) {
-    Card(
+    AuralisGroupCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-        )
+        shape = RoundedCornerShape(18.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -54,16 +53,18 @@ fun NearbyConnectionsEntryCard(
             )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = onSend, shape = RoundedCornerShape(12.dp)) {
-                    Icon(Icons.Filled.Send, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.nc_btn_send))
-                }
-                OutlinedButton(onClick = onReceive, shape = RoundedCornerShape(12.dp)) {
-                    Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.nc_btn_receive))
-                }
+                AuralisActionButton(
+                    text = stringResource(R.string.nc_btn_send),
+                    style = AuralisButtonStyle.PRIMARY,
+                    leadingIcon = { Icon(Icons.Filled.Send, null, modifier = Modifier.size(16.dp)) },
+                    onClick = onSend
+                )
+                AuralisActionButton(
+                    text = stringResource(R.string.nc_btn_receive),
+                    style = AuralisButtonStyle.TONAL,
+                    leadingIcon = { Icon(Icons.Filled.Download, null, modifier = Modifier.size(16.dp)) },
+                    onClick = onReceive
+                )
             }
         }
     }
@@ -89,11 +90,13 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
         onDismiss()
     }
 
+    val sheetGlass = rememberGlassSurfaceStyle(strong = true)
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+        containerColor = sheetGlass.fill,
+        scrimColor = Color.Black.copy(alpha = 0.22f),
         tonalElevation = 0.dp
     ) {
         ApplyDialogBlur()
@@ -136,6 +139,7 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
                                     headlineContent = { Text(ep.name, fontWeight = FontWeight.Medium) },
                                     supportingContent = { Text(stringResource(R.string.nc_tap_to_connect)) },
                                     leadingContent = { Icon(Icons.Filled.PhoneAndroid, null) },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { NearbyConnectionsTransport.connectTo(ep.id) }
@@ -215,13 +219,17 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             val finishedPhase = state.phase == Phase.DONE || state.phase == Phase.ERROR
             if (finishedPhase) {
-                Button(onClick = close, shape = RoundedCornerShape(12.dp)) {
-                    Text(stringResource(R.string.nc_close), maxLines = 1, softWrap = false)
-                }
+                AuralisActionButton(
+                    text = stringResource(R.string.nc_close),
+                    style = AuralisButtonStyle.PRIMARY,
+                    onClick = close
+                )
             } else {
-                TextButton(onClick = close) {
-                    Text(stringResource(android.R.string.cancel), maxLines = 1, softWrap = false)
-                }
+                AuralisActionButton(
+                    text = stringResource(android.R.string.cancel),
+                    style = AuralisButtonStyle.GHOST,
+                    onClick = close
+                )
             }
         }
     }
@@ -230,6 +238,7 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
     state.auth?.let { auth ->
         AlertDialog(
             onDismissRequest = { NearbyConnectionsTransport.rejectAuth() },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = rememberGlassSurfaceStyle(strong = true).fill,
             tonalElevation = 0.dp,
@@ -248,14 +257,19 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
                 }
             },
             confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
-
-                Button(onClick = { NearbyConnectionsTransport.acceptAuth() }) { Text(stringResource(R.string.nc_accept)) }
+                ApplyDialogBlur()
+                AuralisActionButton(
+                    text = stringResource(R.string.nc_accept),
+                    style = AuralisButtonStyle.PRIMARY,
+                    onClick = { NearbyConnectionsTransport.acceptAuth() }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { NearbyConnectionsTransport.rejectAuth() }) {
-                    Text(stringResource(R.string.nc_reject), maxLines = 1, softWrap = false)
-                }
+                AuralisActionButton(
+                    text = stringResource(R.string.nc_reject),
+                    style = AuralisButtonStyle.GHOST,
+                    onClick = { NearbyConnectionsTransport.rejectAuth() }
+                )
             }
         )
     }

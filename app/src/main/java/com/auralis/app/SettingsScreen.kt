@@ -8,10 +8,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,13 +36,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 // ── 设置项数据模型 & 页面枚举 ───────────────────────────────────────────────────
@@ -75,7 +96,6 @@ fun SettingsScreen(
     val prefs = remember { context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE) }
 
     var currentPage by rememberSaveable { mutableStateOf(SettingsPage.HUB) }
-    BackHandler(enabled = currentPage != SettingsPage.HUB) { currentPage = SettingsPage.HUB }
 
     val syncRestoreEpoch by DriveSyncManager.restoreEpoch.collectAsState()
     var enableOnlineLyrics by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("enable_online_lyrics", true)) }
@@ -100,286 +120,286 @@ fun SettingsScreen(
     val bitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
     val currentPreset by ThemeManager.preset.collectAsState()
     val homeTabConfig by HomeTabPrefs.observe(context).collectAsState()
-
-    val pageTitle = when (currentPage) {
-        SettingsPage.HUB -> stringResource(R.string.settings_title)
-        SettingsPage.AUDIO -> stringResource(R.string.settings_section_audio_quality)
-        SettingsPage.APPEARANCE -> stringResource(R.string.settings_section_appearance)
-        SettingsPage.TABS -> stringResource(R.string.settings_section_tabs)
-        SettingsPage.LYRICS -> stringResource(R.string.settings_section_lyrics)
-        SettingsPage.LIBRARY -> stringResource(R.string.settings_section_library)
-        SettingsPage.CONNECTIVITY -> stringResource(R.string.settings_section_connectivity)
-    }
-    val pageSubtitle = when (currentPage) {
-        SettingsPage.HUB -> stringResource(R.string.settings_subtitle)
-        SettingsPage.AUDIO -> stringResource(R.string.settings_hub_audio_sub)
-        SettingsPage.APPEARANCE -> "${presetDisplayName(currentPreset)} · ${backgroundModeDisplayName(bgMode)}"
-        SettingsPage.TABS -> stringResource(R.string.settings_hub_tabs_sub)
-        SettingsPage.LYRICS -> stringResource(R.string.settings_hub_lyrics_sub)
-        SettingsPage.LIBRARY -> stringResource(R.string.settings_hub_library_sub)
-        SettingsPage.CONNECTIVITY -> stringResource(R.string.settings_hub_connectivity_sub)
-    }
+    val artworkPalette by ThemeManager.artworkPalette.collectAsState()
+    val isTabletSmallestWidth = LocalConfiguration.current.smallestScreenWidthDp >= 600
 
     val accent = MaterialTheme.colorScheme.primary
     val mutedIcon = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Scaffold(
-        topBar = {
-            SettingsHeroTopBar(
-                onBack = {
-                    if (currentPage == SettingsPage.HUB) onBack() else currentPage = SettingsPage.HUB
-                },
-                title = pageTitle,
-                subtitle = pageSubtitle
-            )
+    val currentLang by LocalizationManager.language.collectAsState()
+    var showLanguageDialog by remember { mutableStateOf(false) }
+    var isDraggingTabOrder by remember { mutableStateOf(false) }
+    val settingsOverlayBackdropLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val settingsOverlayBackdropState = remember(settingsOverlayBackdropLayer) { AuralisBackdropState(settingsOverlayBackdropLayer) }
+    val langBlurRadius by animateFloatAsState(
+        targetValue = if (showLanguageDialog) 26f else 0f,
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
+        label = "settingsLangBlur"
+    )
+    val langBackdropScale by animateFloatAsState(
+        targetValue = if (showLanguageDialog) 0.985f else 1f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "settingsLangScale"
+    )
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isTwoPane = maxWidth >= 820.dp && maxWidth > maxHeight
+        val activeDetailPage = if (currentPage == SettingsPage.HUB) SettingsPage.AUDIO else currentPage
+        BackHandler(enabled = !isTwoPane && currentPage != SettingsPage.HUB) { currentPage = SettingsPage.HUB }
+
+        val effectiveTitlePage = if (isTwoPane) activeDetailPage else currentPage
+        val pageTitle = if (isTwoPane) {
+            stringResource(R.string.settings_title)
+        } else when (currentPage) {
+            SettingsPage.HUB -> stringResource(R.string.settings_title)
+            SettingsPage.AUDIO -> stringResource(R.string.settings_section_audio_quality)
+            SettingsPage.APPEARANCE -> stringResource(R.string.settings_section_appearance)
+            SettingsPage.TABS -> stringResource(R.string.settings_section_tabs)
+            SettingsPage.LYRICS -> stringResource(R.string.settings_section_lyrics)
+            SettingsPage.LIBRARY -> stringResource(R.string.settings_section_library)
+            SettingsPage.CONNECTIVITY -> stringResource(R.string.settings_section_connectivity)
         }
-    ) { padding ->
-        AnimatedContent(
-            targetState = currentPage,
-            modifier = Modifier.fillMaxSize().padding(padding),
-            transitionSpec = {
-                val forward = targetState != SettingsPage.HUB
-                val ease = FastOutSlowInEasing
-                if (forward) {
-                    (slideInHorizontally(tween(260, easing = ease)) { it / 4 } + fadeIn(tween(220))) togetherWith
-                        (slideOutHorizontally(tween(220, easing = ease)) { -it / 6 } + fadeOut(tween(140)))
-                } else {
-                    (slideInHorizontally(tween(260, easing = ease)) { -it / 4 } + fadeIn(tween(220))) togetherWith
-                        (slideOutHorizontally(tween(220, easing = ease)) { it / 6 } + fadeOut(tween(140)))
-                }
-            },
-            label = "settingsSubpage"
-        ) { page ->
-            val pageScroll = rememberScrollState()
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(pageScroll)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                when (page) {
-                    SettingsPage.HUB -> {
-                        // ── 顶部音质引擎状态概览卡片（直观突出主打包功能：Bit-Perfect / Offload） ──
-                        val engineBadgeTitle = when {
-                            bitPerfectActive -> stringResource(R.string.settings_audio_engine_badge_bp)
-                            enableBitPerfect -> stringResource(R.string.settings_audio_engine_badge_bp_standby)
-                            enableOffload -> stringResource(R.string.settings_audio_engine_badge_offload)
-                            else -> stringResource(R.string.settings_audio_engine_badge_std)
-                        }
-                        val boundEqCount = remember(currentPage, syncRestoreEpoch) {
-                            DeviceEqProfileStore.getAllProfiles(context).size
-                        }
-                        val eqSummary = if (boundEqCount > 0) {
-                            stringResource(R.string.settings_pill_eq_bound, boundEqCount)
-                        } else {
-                            stringResource(R.string.settings_pill_eq_standby)
-                        }
-                        val baseAudioSub = when {
-                            Build.VERSION.SDK_INT < 34 -> stringResource(R.string.settings_hub_audio_sub)
-                            bitPerfectActive -> stringResource(R.string.bitperfect_subtitle_active)
-                            enableBitPerfect -> stringResource(R.string.bitperfect_subtitle_needs_usb_dac)
-                            enableOffload -> stringResource(R.string.offload_subtitle_active)
-                            else -> stringResource(R.string.settings_hub_audio_sub)
-                        }
-                        val engineBadgeSub = "$baseAudioSub · $eqSummary"
-                        val engineHighlight = bitPerfectActive || enableBitPerfect || enableOffload
-                        Surface(
-                            onClick = { currentPage = SettingsPage.AUDIO },
-                            shape = RoundedCornerShape(22.dp),
-                            color = if (engineHighlight) accent.copy(alpha = 0.12f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (engineHighlight) accent.copy(alpha = 0.35f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(accent.copy(alpha = 0.16f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        if (enableBitPerfect || bitPerfectActive) Icons.Outlined.SettingsInputHdmi
-                                        else if (enableOffload) Icons.Outlined.Memory
-                                        else Icons.Outlined.GraphicEq,
-                                        null,
-                                        tint = accent,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                                Spacer(Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            stringResource(R.string.settings_section_audio_quality),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = accent.copy(alpha = 0.14f)
-                                        ) {
-                                            Text(
-                                                engineBadgeTitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = accent,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(
-                                        engineBadgeSub,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2
-                                    )
-                                }
-                                Icon(Icons.Default.ChevronRight, null, tint = accent.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
-                            }
-                        }
+        val pageSubtitle = when (effectiveTitlePage) {
+            SettingsPage.HUB -> stringResource(R.string.settings_subtitle)
+            SettingsPage.AUDIO -> stringResource(R.string.settings_hub_audio_sub)
+            SettingsPage.APPEARANCE -> "${presetDisplayName(currentPreset)} · ${backgroundModeDisplayName(bgMode)}"
+            SettingsPage.TABS -> stringResource(R.string.settings_hub_tabs_sub)
+            SettingsPage.LYRICS -> stringResource(R.string.settings_hub_lyrics_sub)
+            SettingsPage.LIBRARY -> stringResource(R.string.settings_hub_library_sub)
+            SettingsPage.CONNECTIVITY -> stringResource(R.string.settings_hub_connectivity_sub)
+        }
 
-                        // ── 一 外观、导航与歌词 ──
-                        val visibleTabNames = homeTabConfig.visible.take(3).joinToString(" · ") {
-                            context.getString(it.titleRes)
-                        }
-                        SettingsSection(stringResource(R.string.settings_group_experience), Icons.Outlined.Tune, accent) {
-                            SettingsClickRow(
-                                icon = Icons.Outlined.Palette,
-                                iconTint = mutedIcon,
-                                title = stringResource(R.string.settings_section_appearance),
-                                subtitle = "${presetDisplayName(currentPreset)} · ${backgroundModeDisplayName(bgMode)}",
-                                onClick = { currentPage = SettingsPage.APPEARANCE }
-                            )
-                            SettingsDivider()
-                            SettingsClickRow(
-                                icon = Icons.Outlined.ViewCarousel,
-                                iconTint = mutedIcon,
-                                title = stringResource(R.string.settings_section_tabs),
-                                subtitle = visibleTabNames,
-                                onClick = { currentPage = SettingsPage.TABS }
-                            )
-                            SettingsDivider()
-                            SettingsClickRow(
-                                icon = Icons.Outlined.Lyrics,
-                                iconTint = mutedIcon,
-                                title = stringResource(R.string.settings_section_lyrics),
-                                subtitle = stringResource(
-                                    if (enableOnlineLyrics) R.string.settings_pill_lyrics_on else R.string.settings_pill_lyrics_off
-                                ),
-                                onClick = { currentPage = SettingsPage.LYRICS }
-                            )
-                        }
-
-                        // ── 二 曲库与多端 ──
-                        SettingsSection(stringResource(R.string.settings_group_media_sync), Icons.Outlined.LibraryMusic, accent) {
-                            SettingsClickRow(
-                                icon = Icons.Outlined.FolderOpen,
-                                iconTint = mutedIcon,
-                                title = stringResource(R.string.settings_section_library),
-                                subtitle = if (allowedFolders.isEmpty()) stringResource(R.string.scan_all_music_label)
-                                else stringResource(R.string.settings_hub_library_sub),
-                                onClick = { currentPage = SettingsPage.LIBRARY }
-                            )
-                            SettingsDivider()
-                            SettingsClickRow(
-                                icon = Icons.Outlined.Wifi,
-                                iconTint = mutedIcon,
-                                title = stringResource(R.string.settings_section_connectivity),
-                                subtitle = stringResource(R.string.settings_hub_connectivity_sub),
-                                onClick = { currentPage = SettingsPage.CONNECTIVITY }
-                            )
-                        }
-
-                        // ── 三 通用 ──
-                        SettingsSection(stringResource(R.string.settings_section_other), Icons.Outlined.MoreHoriz, accent) {
-                            SettingsClickRow(
-                                icon = Icons.Outlined.Bedtime,
-                                iconTint = mutedIcon,
-                                title = stringResource(R.string.sleep_timer_title),
-                                subtitle = stringResource(R.string.sleep_timer_subtitle),
-                                onClick = onShowSleepTimer
-                            )
-                            SettingsDivider()
-                            val currentLang by LocalizationManager.language.collectAsState()
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.Language, null, tint = mutedIcon, modifier = Modifier.size(22.dp))
-                                    Spacer(Modifier.width(14.dp))
-                                    Column {
-                                        Text(stringResource(R.string.language_label), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                        Text(
-                                            stringResource(R.string.language_subtitle),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                FlowRow(
-                                    modifier = Modifier.padding(start = 36.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    AppLanguage.entries.forEach { lang ->
-                                        FilterChip(
-                                            selected = currentLang == lang,
-                                            onClick = {
-                                                LocalizationManager.setLanguage(context, lang)
-                                                activity.recreate()
-                                            },
-                                            label = { Text(stringResource(lang.labelRes), fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                                        )
-                                    }
-                                }
-                            }
-                            SettingsDivider()
-                            val updateState by UpdateManager.state.collectAsState()
-                            SettingsClickRow(
-                                icon = Icons.Outlined.SystemUpdate,
-                                iconTint = mutedIcon,
-                                title = stringResource(R.string.update_check_title),
-                                subtitle = when (val us = updateState) {
-                                    is UpdateManager.State.Checking -> stringResource(R.string.update_checking)
-                                    is UpdateManager.State.Available -> stringResource(R.string.update_available_sub, us.info.versionName)
-                                    is UpdateManager.State.Downloading -> {
-                                        val pct = if (us.total > 0) ((us.downloaded * 100L) / us.total).toInt().coerceIn(0, 100) else 0
-                                        stringResource(R.string.update_downloading_sub, us.info.versionName, pct)
-                                    }
-                                    is UpdateManager.State.Ready -> stringResource(R.string.update_ready_sub, us.info.versionName)
-                                    else -> stringResource(R.string.update_current_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
-                                },
-                                onClick = { UpdateManager.checkNow(context, manual = true) }
-                            )
-                            SettingsDivider()
-                            SettingsClickRow(
-                                icon = Icons.Outlined.Info,
-                                iconTint = mutedIcon,
-                                title = stringResource(R.string.about_title),
-                                subtitle = stringResource(R.string.about_subtitle),
-                                onClick = onAbout
-                            )
-                        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = langBackdropScale
+                    scaleY = langBackdropScale
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && langBlurRadius > 0.5f) {
+                        renderEffect = android.graphics.RenderEffect.createBlurEffect(
+                            langBlurRadius, langBlurRadius, android.graphics.Shader.TileMode.CLAMP
+                        ).asComposeRenderEffect()
                     }
+                }
+                .auralisBackdropSource(settingsOverlayBackdropState)
+        ) {
+        HomeAmbientBackground(
+            palette = if (currentPreset == AuralisPreset.DYNAMIC) artworkPalette else null
+        )
+
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                SettingsHeroTopBar(
+                    onBack = {
+                        if (isTwoPane || currentPage == SettingsPage.HUB) onBack() else currentPage = SettingsPage.HUB
+                    },
+                    title = pageTitle,
+                    subtitle = pageSubtitle
+                )
+            }
+        ) { padding ->
+            val renderHub: @Composable ColumnScope.(SettingsPage?) -> Unit = { selectedPage ->
+                val engineBadgeTitle = when {
+                    bitPerfectActive -> stringResource(R.string.settings_audio_engine_badge_bp)
+                    enableBitPerfect -> stringResource(R.string.settings_audio_engine_badge_bp_standby)
+                    enableOffload -> stringResource(R.string.settings_audio_engine_badge_offload)
+                    else -> stringResource(R.string.settings_audio_engine_badge_std)
+                }
+                val boundEqCount = remember(currentPage, syncRestoreEpoch) {
+                    DeviceEqProfileStore.getAllProfiles(context).size
+                }
+                val eqSummary = if (boundEqCount > 0) {
+                    stringResource(R.string.settings_pill_eq_bound, boundEqCount)
+                } else {
+                    stringResource(R.string.settings_pill_eq_standby)
+                }
+                val baseAudioSub = when {
+                    Build.VERSION.SDK_INT < 34 -> stringResource(R.string.settings_hub_audio_sub)
+                    bitPerfectActive -> stringResource(R.string.bitperfect_subtitle_active)
+                    enableBitPerfect -> stringResource(R.string.bitperfect_subtitle_needs_usb_dac)
+                    enableOffload -> stringResource(R.string.offload_subtitle_active)
+                    else -> stringResource(R.string.settings_hub_audio_sub)
+                }
+                val engineBadgeSub = "$baseAudioSub · $eqSummary"
+                val engineHighlight = selectedPage == SettingsPage.AUDIO
+                AuralisGroupCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    onClick = { currentPage = SettingsPage.AUDIO }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (engineHighlight) Modifier.background(accent.copy(alpha = 0.12f)) else Modifier
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (enableBitPerfect || bitPerfectActive) Icons.Outlined.SettingsInputHdmi
+                                else if (enableOffload) Icons.Outlined.Memory
+                                else Icons.Outlined.GraphicEq,
+                                null,
+                                tint = accent,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    stringResource(R.string.settings_section_audio_quality),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = accent.copy(alpha = 0.18f)
+                                ) {
+                                    Text(
+                                        engineBadgeTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                engineBadgeSub,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                        }
+                        Icon(Icons.Default.ChevronRight, null, tint = accent.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                // ── 一 外观、导航与歌词 ──
+                val visibleTabNames = homeTabConfig.visible.take(3).joinToString(" · ") {
+                    context.getString(it.titleRes)
+                }
+                SettingsSection(stringResource(R.string.settings_group_experience), Icons.Outlined.Tune, accent) {
+                    SettingsClickRow(
+                        icon = Icons.Outlined.Palette,
+                        iconTint = if (selectedPage == SettingsPage.APPEARANCE) accent else mutedIcon,
+                        title = stringResource(R.string.settings_section_appearance),
+                        subtitle = "${presetDisplayName(currentPreset)} · ${backgroundModeDisplayName(bgMode)}",
+                        selected = selectedPage == SettingsPage.APPEARANCE,
+                        onClick = { currentPage = SettingsPage.APPEARANCE }
+                    )
+                    SettingsDivider()
+                    SettingsClickRow(
+                        icon = Icons.Outlined.ViewCarousel,
+                        iconTint = if (selectedPage == SettingsPage.TABS) accent else mutedIcon,
+                        title = stringResource(R.string.settings_section_tabs),
+                        subtitle = visibleTabNames,
+                        selected = selectedPage == SettingsPage.TABS,
+                        onClick = { currentPage = SettingsPage.TABS }
+                    )
+                    SettingsDivider()
+                    SettingsClickRow(
+                        icon = Icons.Outlined.Lyrics,
+                        iconTint = if (selectedPage == SettingsPage.LYRICS) accent else mutedIcon,
+                        title = stringResource(R.string.settings_section_lyrics),
+                        subtitle = stringResource(
+                            if (enableOnlineLyrics) R.string.settings_pill_lyrics_on else R.string.settings_pill_lyrics_off
+                        ),
+                        selected = selectedPage == SettingsPage.LYRICS,
+                        onClick = { currentPage = SettingsPage.LYRICS }
+                    )
+                }
+
+                // ── 二 曲库与多端 ──
+                SettingsSection(stringResource(R.string.settings_group_media_sync), Icons.Outlined.LibraryMusic, accent) {
+                    SettingsClickRow(
+                        icon = Icons.Outlined.FolderOpen,
+                        iconTint = if (selectedPage == SettingsPage.LIBRARY) accent else mutedIcon,
+                        title = stringResource(R.string.settings_section_library),
+                        subtitle = if (allowedFolders.isEmpty()) stringResource(R.string.scan_all_music_label)
+                        else stringResource(R.string.settings_hub_library_sub),
+                        selected = selectedPage == SettingsPage.LIBRARY,
+                        onClick = { currentPage = SettingsPage.LIBRARY }
+                    )
+                    SettingsDivider()
+                    SettingsClickRow(
+                        icon = Icons.Outlined.Wifi,
+                        iconTint = if (selectedPage == SettingsPage.CONNECTIVITY) accent else mutedIcon,
+                        title = stringResource(R.string.settings_section_connectivity),
+                        subtitle = stringResource(R.string.settings_hub_connectivity_sub),
+                        selected = selectedPage == SettingsPage.CONNECTIVITY,
+                        onClick = { currentPage = SettingsPage.CONNECTIVITY }
+                    )
+                }
+
+                // ── 三 通用 ──
+                SettingsSection(stringResource(R.string.settings_section_other), Icons.Outlined.MoreHoriz, accent) {
+                    SettingsClickRow(
+                        icon = Icons.Outlined.Bedtime,
+                        iconTint = mutedIcon,
+                        title = stringResource(R.string.sleep_timer_title),
+                        subtitle = stringResource(R.string.sleep_timer_subtitle),
+                        onClick = onShowSleepTimer
+                    )
+                    SettingsDivider()
+                    SettingsClickRow(
+                        icon = Icons.Outlined.Language,
+                        iconTint = mutedIcon,
+                        title = stringResource(R.string.language_label),
+                        subtitle = stringResource(currentLang.labelRes),
+                        onClick = { showLanguageDialog = true }
+                    )
+                    SettingsDivider()
+                    val updateState by UpdateManager.state.collectAsState()
+                    SettingsClickRow(
+                        icon = Icons.Outlined.SystemUpdate,
+                        iconTint = mutedIcon,
+                        title = stringResource(R.string.update_check_title),
+                        subtitle = when (val us = updateState) {
+                            is UpdateManager.State.Checking -> stringResource(R.string.update_checking)
+                            is UpdateManager.State.Available -> stringResource(R.string.update_available_sub, us.info.versionName)
+                            is UpdateManager.State.Downloading -> {
+                                val pct = if (us.total > 0) ((us.downloaded * 100L) / us.total).toInt().coerceIn(0, 100) else 0
+                                stringResource(R.string.update_downloading_sub, us.info.versionName, pct)
+                            }
+                            is UpdateManager.State.Ready -> stringResource(R.string.update_ready_sub, us.info.versionName)
+                            else -> stringResource(R.string.update_current_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                        },
+                        onClick = { UpdateManager.checkNow(context, manual = true) }
+                    )
+                    SettingsDivider()
+                    SettingsClickRow(
+                        icon = Icons.Outlined.Info,
+                        iconTint = mutedIcon,
+                        title = stringResource(R.string.about_title),
+                        subtitle = stringResource(R.string.about_subtitle),
+                        onClick = onAbout
+                    )
+                }
+            }
+
+            val renderDetailPage: @Composable ColumnScope.(SettingsPage) -> Unit = { page ->
+                when (page) {
+                    SettingsPage.HUB -> renderHub(null)
 
                     SettingsPage.AUDIO -> {
-                        SettingsSection(stringResource(R.string.settings_section_audio_quality), Icons.Outlined.Headphones, accent) {
+                        // 1. 独占与输出
+                        SettingsSection(stringResource(R.string.settings_audio_card_direct), Icons.Outlined.Headphones, accent) {
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.SettingsInputHdmi,
@@ -408,6 +428,235 @@ fun SettingsScreen(
                                 )
                             )
                             SettingsDivider()
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
+                                var dsdModePref by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("dsd_output_mode", "auto") ?: "auto") }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(accent.copy(alpha = 0.08f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Outlined.GraphicEq, null, tint = accent, modifier = Modifier.size(17.dp))
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(stringResource(R.string.dsd_output_mode_title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                        Text(stringResource(R.string.dsd_output_mode_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f))
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(modifier = Modifier.padding(start = 40.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        "auto" to stringResource(R.string.dsd_mode_auto),
+                                        "pcm" to stringResource(R.string.dsd_mode_pcm),
+                                        "dop" to stringResource(R.string.dsd_mode_dop)
+                                    ).forEach { (key, label) ->
+                                        AuralisChip(
+                                            label = label,
+                                            selected = dsdModePref == key,
+                                            onClick = {
+                                                dsdModePref = key
+                                                prefs.edit().putString("dsd_output_mode", key).apply()
+                                                PlaybackService.instance?.applyDsdOutputMode(key)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            SettingsDivider()
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
+                                var pcmPrecPref by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("pcm_output_precision", "safe16") ?: "safe16") }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(accent.copy(alpha = 0.08f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Outlined.HighQuality, null, tint = accent, modifier = Modifier.size(17.dp))
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(stringResource(R.string.pcm_precision_title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                        Text(stringResource(R.string.pcm_precision_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f))
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(modifier = Modifier.padding(start = 40.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        "safe16" to stringResource(R.string.pcm_precision_safe16),
+                                        "auto" to stringResource(R.string.pcm_precision_auto),
+                                        "float32" to stringResource(R.string.pcm_precision_float32)
+                                    ).forEach { (key, label) ->
+                                        AuralisChip(
+                                            label = label,
+                                            selected = pcmPrecPref == key,
+                                            onClick = {
+                                                pcmPrecPref = key
+                                                prefs.edit().putString("pcm_output_precision", key).apply()
+                                                PlaybackService.instance?.applyPcmOutputPrecision(key)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            SettingsDivider()
+                            run {
+                                var diagExpanded by remember { mutableStateOf(false) }
+                                var diagTick by remember { mutableIntStateOf(0) }
+                                val dsdInfo by PlaybackService.dsdRenderInfo.collectAsState()
+                                val offloadHw by PlaybackService.offloadHardwareActive.collectAsState()
+                                val liveSink by PlaybackService.audioSinkState.collectAsState()
+                                val diag = remember(diagTick, bitPerfectActive, enableOffload, dsdInfo, offloadHw, liveSink) {
+                                    PlaybackService.instance?.inspectOutputDiagnostics()
+                                        ?: PlaybackService.OutputDiagnostics(
+                                            outputDeviceTypeLabel = "Speaker",
+                                            bitPerfectApiSupported = Build.VERSION.SDK_INT >= 34,
+                                            offloadRequested = enableOffload,
+                                            offloadHardwareActive = offloadHw
+                                        )
+                                }
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { diagExpanded = !diagExpanded }
+                                            .padding(horizontal = 16.dp, vertical = 13.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(accent.copy(alpha = 0.08f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Outlined.Tune, null, tint = accent, modifier = Modifier.size(17.dp))
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(stringResource(R.string.audio_diag_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "${diag.outputDeviceName.ifBlank { diag.outputDeviceTypeLabel }} · ${diag.supportedRatesSummary}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            if (diagExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    AnimatedVisibility(
+                                        visible = diagExpanded,
+                                        enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                                    ) {
+                                        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.End,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                TextButton(
+                                                    onClick = {
+                                                        val report = buildString {
+                                                            appendLine("AURALIS Audio Chain Diagnostics (v${BuildConfig.VERSION_NAME} / API ${Build.VERSION.SDK_INT})")
+                                                            appendLine("Device Model: ${Build.MANUFACTURER} ${Build.MODEL}")
+                                                            appendLine("Output: ${diag.outputDeviceName.ifBlank { diag.outputDeviceTypeLabel }} (${diag.outputDeviceTypeLabel})")
+                                                            appendLine("Hardware Caps: ${diag.supportedRatesSummary} · ${diag.supportedBitsSummary}")
+                                                            if (diag.sinkSampleRate > 0) appendLine("AudioSink: ${diag.sinkSampleRate / 1000.0}kHz / ${diag.sinkEncodingLabel}")
+                                                            appendLine("USB Bit-Perfect: active=$bitPerfectActive, apiSupported=${diag.bitPerfectApiSupported}, profiles=[${diag.usbBitPerfectProfilesSummary}]")
+                                                            appendLine("Offload: requested=${enableOffload || diag.offloadRequested}, hwActive=${offloadHw || diag.offloadHardwareActive}, codecOk=${diag.offloadCodecSupported}")
+                                                            if (dsdInfo.active) appendLine("DSD Path: ${dsdInfo.dsdLabel} -> ${if (dsdInfo.isDop) "DoP v1.1" else "FIR ${dsdInfo.outputBitDepth}bit"} @ ${dsdInfo.outputSampleRate / 1000.0}kHz")
+                                                        }.trim()
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("AURALIS Audio Diagnostics", report))
+                                                        Toast.makeText(context, context.getString(R.string.audio_diag_copied), Toast.LENGTH_SHORT).show()
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(stringResource(R.string.audio_diag_copy), fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                                }
+                                                TextButton(onClick = { diagTick++ }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                                    Text(stringResource(R.string.audio_diag_refresh), fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = Color.Black.copy(alpha = 0.24f),
+                                                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.10f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Text(
+                                                        stringResource(R.string.audio_diag_device, diag.outputDeviceName.ifBlank { diag.outputDeviceTypeLabel }, diag.outputDeviceTypeLabel),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                    Text(
+                                                        stringResource(R.string.audio_diag_caps, diag.supportedRatesSummary, diag.supportedBitsSummary),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    if (diag.sinkSampleRate > 0) {
+                                                        Text(
+                                                            stringResource(R.string.audio_diag_sink, "${diag.sinkSampleRate / 1000.0}kHz", diag.sinkEncodingLabel),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = accent
+                                                        )
+                                                    }
+                                                    Text(
+                                                        when {
+                                                            offloadHw || diag.offloadHardwareActive -> stringResource(R.string.audio_diag_offload_hw)
+                                                            (enableOffload || diag.offloadRequested) && diag.offloadCodecSupported == false ->
+                                                                stringResource(R.string.audio_diag_offload_route_unsupported)
+                                                            enableOffload || diag.offloadRequested -> stringResource(R.string.audio_diag_offload_fallback)
+                                                            else -> stringResource(R.string.audio_diag_offload_off)
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (offloadHw || diag.offloadHardwareActive) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Text(
+                                                        when {
+                                                            diag.hasUsbDac && diag.bitPerfectApiSupported && diag.usbBitPerfectProfilesSummary.isNotBlank() ->
+                                                                stringResource(R.string.audio_diag_dac_ok, diag.usbBitPerfectProfilesSummary)
+                                                            diag.hasUsbDac && diag.bitPerfectApiSupported ->
+                                                                stringResource(R.string.audio_diag_dac_no_bp)
+                                                            diag.bitPerfectApiSupported -> stringResource(R.string.audio_diag_dac_wait)
+                                                            else -> stringResource(R.string.audio_diag_dac_old)
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (diag.hasUsbDac && diag.usbBitPerfectProfilesSummary.isNotBlank()) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    if (dsdInfo.active) {
+                                                        Text(
+                                                            text = if (dsdInfo.isDop) {
+                                                                stringResource(R.string.dsd_signal_path_dop, dsdInfo.dsdLabel, "${dsdInfo.outputSampleRate / 1000.0}")
+                                                            } else {
+                                                                stringResource(R.string.dsd_signal_path_fir, dsdInfo.dsdLabel, dsdInfo.outputBitDepth, "${dsdInfo.outputSampleRate / 1000.0}")
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Color(0xFFFF5A26),
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. 响度与设备
+                        SettingsSection(stringResource(R.string.settings_audio_card_loudness), Icons.Outlined.Headset, accent) {
                             SettingToggleRow(
                                 item = SettingToggleItem(
                                     icon = Icons.Outlined.Equalizer,
@@ -419,7 +668,7 @@ fun SettingsScreen(
                                 )
                             )
                             AnimatedVisibility(visible = enableReplayGain, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
-                                Column(modifier = Modifier.padding(start = 52.dp, end = 16.dp, bottom = 10.dp)) {
+                                Column(modifier = Modifier.padding(start = 56.dp, end = 16.dp, bottom = 12.dp)) {
                                     var rgMode by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("replay_gain_mode", "track") ?: "track") }
                                     Text(stringResource(R.string.replaygain_mode_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(Modifier.height(6.dp))
@@ -428,184 +677,81 @@ fun SettingsScreen(
                                             "track" to stringResource(R.string.replaygain_mode_track),
                                             "album" to stringResource(R.string.replaygain_mode_album)
                                         ).forEach { (key, label) ->
-                                            FilterChip(
+                                            AuralisChip(
+                                                label = label,
                                                 selected = rgMode == key,
-                                                onClick = { rgMode = key; prefs.edit().putString("replay_gain_mode", key).apply() },
-                                                label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                                onClick = { rgMode = key; prefs.edit().putString("replay_gain_mode", key).apply() }
                                             )
                                         }
                                     }
                                 }
                             }
                             SettingsDivider()
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                                var dsdModePref by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("dsd_output_mode", "auto") ?: "auto") }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.GraphicEq, null, tint = accent, modifier = Modifier.size(22.dp))
-                                    Spacer(Modifier.width(14.dp))
-                                    Column {
-                                        Text(stringResource(R.string.dsd_output_mode_title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                        Text(stringResource(R.string.dsd_output_mode_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                Row(modifier = Modifier.padding(start = 36.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(
-                                        "auto" to stringResource(R.string.dsd_mode_auto),
-                                        "pcm" to stringResource(R.string.dsd_mode_pcm),
-                                        "dop" to stringResource(R.string.dsd_mode_dop)
-                                    ).forEach { (key, label) ->
-                                        FilterChip(
-                                            selected = dsdModePref == key,
-                                            onClick = {
-                                                dsdModePref = key
-                                                prefs.edit().putString("dsd_output_mode", key).apply()
-                                                PlaybackService.instance?.applyDsdOutputMode(key)
-                                            },
-                                            label = { Text(label, fontSize = 12.sp) }
-                                        )
-                                    }
-                                }
+                            var autoDeviceEq by remember(syncRestoreEpoch) {
+                                mutableStateOf(DeviceEqProfileStore.isAutoSwitchEnabled(context))
                             }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.Headset,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.device_eq_auto_switch_title),
+                                    subtitle = stringResource(R.string.device_eq_auto_switch_subtitle),
+                                    checked = autoDeviceEq,
+                                    onToggle = {
+                                        autoDeviceEq = it
+                                        DeviceEqProfileStore.setAutoSwitchEnabled(context, it)
+                                    }
+                                )
+                            )
                             SettingsDivider()
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                                var pcmPrecPref by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("pcm_output_precision", "safe16") ?: "safe16") }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.HighQuality, null, tint = accent, modifier = Modifier.size(22.dp))
-                                    Spacer(Modifier.width(14.dp))
-                                    Column {
-                                        Text(stringResource(R.string.pcm_precision_title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                        Text(stringResource(R.string.pcm_precision_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            var microFadeOn by remember(syncRestoreEpoch) { mutableStateOf(DeviceEqProfileStore.isMicroFadeEnabled(context)) }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.GraphicEq,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.micro_fade_title),
+                                    subtitle = stringResource(R.string.micro_fade_subtitle),
+                                    checked = microFadeOn,
+                                    onToggle = {
+                                        microFadeOn = it
+                                        DeviceEqProfileStore.setMicroFadeEnabled(context, it)
                                     }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                Row(modifier = Modifier.padding(start = 36.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(
-                                        "safe16" to stringResource(R.string.pcm_precision_safe16),
-                                        "auto" to stringResource(R.string.pcm_precision_auto),
-                                        "float32" to stringResource(R.string.pcm_precision_float32)
-                                    ).forEach { (key, label) ->
-                                        FilterChip(
-                                            selected = pcmPrecPref == key,
-                                            onClick = {
-                                                pcmPrecPref = key
-                                                prefs.edit().putString("pcm_output_precision", key).apply()
-                                                PlaybackService.instance?.applyPcmOutputPrecision(key)
-                                            },
-                                            label = { Text(label, fontSize = 12.sp) }
-                                        )
-                                    }
-                                }
-                            }
+                                )
+                            )
                             SettingsDivider()
-                            run {
-                                var diagTick by remember { mutableIntStateOf(0) }
-                                val dsdInfo by PlaybackService.dsdRenderInfo.collectAsState()
-                                val offloadHw by PlaybackService.offloadHardwareActive.collectAsState()
-                                val diag = remember(diagTick, bitPerfectActive, enableOffload, dsdInfo, offloadHw) {
-                                    PlaybackService.instance?.inspectOutputDiagnostics()
-                                        ?: PlaybackService.OutputDiagnostics(
-                                            outputDeviceTypeLabel = "Speaker",
-                                            bitPerfectApiSupported = Build.VERSION.SDK_INT >= 34,
-                                            offloadRequested = enableOffload,
-                                            offloadHardwareActive = offloadHw
-                                        )
-                                }
-                                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                        Icon(Icons.Outlined.Tune, null, tint = accent, modifier = Modifier.size(20.dp))
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(stringResource(R.string.audio_diag_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                        TextButton(
-                                            onClick = {
-                                                val report = buildString {
-                                                    appendLine("AURALIS Audio Chain Diagnostics (v${BuildConfig.VERSION_NAME} / API ${Build.VERSION.SDK_INT})")
-                                                    appendLine("Device Model: ${Build.MANUFACTURER} ${Build.MODEL}")
-                                                    appendLine("Output: ${diag.outputDeviceName.ifBlank { diag.outputDeviceTypeLabel }} (${diag.outputDeviceTypeLabel})")
-                                                    appendLine("Hardware Caps: ${diag.supportedRatesSummary} · ${diag.supportedBitsSummary}")
-                                                    if (diag.sinkSampleRate > 0) appendLine("AudioSink: ${diag.sinkSampleRate / 1000.0}kHz / ${diag.sinkEncodingLabel}")
-                                                    appendLine("USB Bit-Perfect: active=$bitPerfectActive, apiSupported=${diag.bitPerfectApiSupported}, profiles=[${diag.usbBitPerfectProfilesSummary}]")
-                                                    appendLine("Offload: requested=${enableOffload || diag.offloadRequested}, hwActive=${offloadHw || diag.offloadHardwareActive}, codecOk=${diag.offloadCodecSupported}")
-                                                    if (dsdInfo.active) appendLine("DSD Path: ${dsdInfo.dsdLabel} -> ${if (dsdInfo.isDop) "DoP v1.1" else "FIR ${dsdInfo.outputBitDepth}bit"} @ ${dsdInfo.outputSampleRate / 1000.0}kHz")
-                                                }.trim()
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                                cm.setPrimaryClip(android.content.ClipData.newPlainText("AURALIS Audio Diagnostics", report))
-                                                Toast.makeText(context, context.getString(R.string.audio_diag_copied), Toast.LENGTH_SHORT).show()
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(stringResource(R.string.audio_diag_copy), fontSize = 12.sp, maxLines = 1, softWrap = false)
-                                        }
-                                        TextButton(onClick = { diagTick++ }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                            Text(stringResource(R.string.audio_diag_refresh), fontSize = 12.sp, maxLines = 1, softWrap = false)
-                                        }
+                            var volMemOn by remember(syncRestoreEpoch) { mutableStateOf(DeviceEqProfileStore.isVolumeMemoryEnabled(context)) }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.VolumeUp,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.device_volume_memory_title),
+                                    subtitle = stringResource(R.string.device_volume_memory_subtitle),
+                                    checked = volMemOn,
+                                    onToggle = {
+                                        volMemOn = it
+                                        DeviceEqProfileStore.setVolumeMemoryEnabled(context, it)
                                     }
-                                    Spacer(Modifier.height(6.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(
-                                                stringResource(R.string.audio_diag_device, diag.outputDeviceName.ifBlank { diag.outputDeviceTypeLabel }, diag.outputDeviceTypeLabel),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                            Text(
-                                                stringResource(R.string.audio_diag_caps, diag.supportedRatesSummary, diag.supportedBitsSummary),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            if (diag.sinkSampleRate > 0) {
-                                                Text(
-                                                    stringResource(R.string.audio_diag_sink, "${diag.sinkSampleRate / 1000.0}kHz", diag.sinkEncodingLabel),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = accent
-                                                )
-                                            }
-                                            Text(
-                                                when {
-                                                    offloadHw || diag.offloadHardwareActive -> stringResource(R.string.audio_diag_offload_hw)
-                                                    (enableOffload || diag.offloadRequested) && diag.offloadCodecSupported == false ->
-                                                        stringResource(R.string.audio_diag_offload_route_unsupported)
-                                                    enableOffload || diag.offloadRequested -> stringResource(R.string.audio_diag_offload_fallback)
-                                                    else -> stringResource(R.string.audio_diag_offload_off)
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (offloadHw || diag.offloadHardwareActive) accent else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                when {
-                                                    diag.hasUsbDac && diag.bitPerfectApiSupported && diag.usbBitPerfectProfilesSummary.isNotBlank() ->
-                                                        stringResource(R.string.audio_diag_dac_ok, diag.usbBitPerfectProfilesSummary)
-                                                    diag.hasUsbDac && diag.bitPerfectApiSupported ->
-                                                        stringResource(R.string.audio_diag_dac_no_bp)
-                                                    diag.bitPerfectApiSupported -> stringResource(R.string.audio_diag_dac_wait)
-                                                    else -> stringResource(R.string.audio_diag_dac_old)
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (diag.hasUsbDac && diag.usbBitPerfectProfilesSummary.isNotBlank()) accent else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            if (dsdInfo.active) {
-                                                Text(
-                                                    text = if (dsdInfo.isDop) {
-                                                        stringResource(R.string.dsd_signal_path_dop, dsdInfo.dsdLabel, "${dsdInfo.outputSampleRate / 1000.0}")
-                                                    } else {
-                                                        stringResource(R.string.dsd_signal_path_fir, dsdInfo.dsdLabel, dsdInfo.outputBitDepth, "${dsdInfo.outputSampleRate / 1000.0}")
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color(0xFFE64A19),
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                            }
-                                        }
+                                )
+                            )
+                            SettingsDivider()
+                            var autoResumeOn by remember(syncRestoreEpoch) { mutableStateOf(DeviceEqProfileStore.isAutoResumeOnConnectEnabled(context)) }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.PlayCircleOutline,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.auto_resume_connect_title),
+                                    subtitle = stringResource(R.string.auto_resume_connect_subtitle),
+                                    checked = autoResumeOn,
+                                    onToggle = {
+                                        autoResumeOn = it
+                                        DeviceEqProfileStore.setAutoResumeOnConnectEnabled(context, it)
                                     }
-                                }
-                            }
+                                )
+                            )
                         }
 
-                        SettingsSection(stringResource(R.string.crossfade_title), Icons.Outlined.CompareArrows, accent) {
+                        // 3. 无缝与淡入淡出
+                        SettingsSection(stringResource(R.string.settings_audio_card_transitions), Icons.Outlined.CompareArrows, accent) {
                             var gaplessOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("enable_gapless", false)) }
                             var crossfadeSecs by remember(syncRestoreEpoch) { mutableFloatStateOf(prefs.getFloat("crossfade_duration", 0f)) }
                             var smartCutOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("smart_cut_enabled", false)) }
@@ -631,18 +777,27 @@ fun SettingsScreen(
                                 )
                             )
                             SettingsDivider()
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Outlined.CompareArrows, null, tint = if (crossfadeSecs > 0f && !gaplessOn) accent else mutedIcon, modifier = Modifier.size(22.dp))
-                                        Spacer(Modifier.width(14.dp))
+                                        val cfTint = if (crossfadeSecs > 0f && !gaplessOn) accent else mutedIcon
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(cfTint.copy(alpha = if (crossfadeSecs > 0f && !gaplessOn) 0.16f else 0.08f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Outlined.CompareArrows, null, tint = cfTint, modifier = Modifier.size(17.dp))
+                                        }
+                                        Spacer(Modifier.width(10.dp))
                                         Text(stringResource(R.string.crossfade_title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                     }
                                     Text(if (crossfadeSecs > 0 && !gaplessOn) "${crossfadeSecs.toInt()}s" else stringResource(R.string.state_off), style = MaterialTheme.typography.bodySmall, color = accent, fontWeight = FontWeight.Bold)
                                 }
                                 Spacer(Modifier.height(4.dp))
-                                Text(stringResource(R.string.crossfade_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 36.dp))
-                                Slider(
+                                Text(stringResource(R.string.crossfade_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f), modifier = Modifier.padding(start = 40.dp))
+                                AuralisSlider(
                                     value = crossfadeSecs,
                                     onValueChange = {
                                         crossfadeSecs = it
@@ -653,8 +808,7 @@ fun SettingsScreen(
                                     },
                                     onValueChangeFinished = { prefs.edit().putFloat("crossfade_duration", crossfadeSecs).apply() },
                                     valueRange = 0f..10f,
-                                    steps = 9,
-                                    modifier = Modifier.fillMaxWidth().padding(start = 28.dp)
+                                    modifier = Modifier.fillMaxWidth().padding(start = 40.dp)
                                 )
                             }
                             SettingsDivider()
@@ -676,23 +830,6 @@ fun SettingsScreen(
                                     }
                                 )
                             )
-                            SettingsDivider()
-                            var autoDeviceEq by remember(syncRestoreEpoch) {
-                                mutableStateOf(DeviceEqProfileStore.isAutoSwitchEnabled(context))
-                            }
-                            SettingToggleRow(
-                                item = SettingToggleItem(
-                                    icon = Icons.Outlined.Headset,
-                                    iconTint = accent,
-                                    title = stringResource(R.string.device_eq_auto_switch_title),
-                                    subtitle = stringResource(R.string.device_eq_auto_switch_subtitle),
-                                    checked = autoDeviceEq,
-                                    onToggle = {
-                                        autoDeviceEq = it
-                                        DeviceEqProfileStore.setAutoSwitchEnabled(context, it)
-                                    }
-                                )
-                            )
                             AnimatedVisibility(visible = smartCutOn && !gaplessOn, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                                     var thresholdSel by remember(syncRestoreEpoch) { mutableFloatStateOf(prefs.getFloat("smart_cut_threshold_db", -60f)) }
@@ -700,10 +837,10 @@ fun SettingsScreen(
                                     Spacer(Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         listOf(-50f, -60f, -70f).forEach { db ->
-                                            FilterChip(
+                                            AuralisChip(
+                                                label = "${db.toInt()} dB",
                                                 selected = thresholdSel == db,
-                                                onClick = { thresholdSel = db; prefs.edit().putFloat("smart_cut_threshold_db", db).apply() },
-                                                label = { Text("${db.toInt()} dB", fontSize = 12.sp) }
+                                                onClick = { thresholdSel = db; prefs.edit().putFloat("smart_cut_threshold_db", db).apply() }
                                             )
                                         }
                                     }
@@ -713,10 +850,10 @@ fun SettingsScreen(
                                     Spacer(Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         listOf(1000, 1500, 3000).forEach { ms ->
-                                            FilterChip(
+                                            AuralisChip(
+                                                label = "${ms / 1000.0}s",
                                                 selected = minSilenceSel == ms,
-                                                onClick = { minSilenceSel = ms; prefs.edit().putInt("smart_cut_min_silence_ms", ms).apply() },
-                                                label = { Text("${ms / 1000.0}s", fontSize = 12.sp) }
+                                                onClick = { minSilenceSel = ms; prefs.edit().putInt("smart_cut_min_silence_ms", ms).apply() }
                                             )
                                         }
                                     }
@@ -792,10 +929,10 @@ fun SettingsScreen(
                                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                                 ) {
                                     BackgroundMode.entries.forEach { mode ->
-                                        FilterChip(
+                                        AuralisChip(
+                                            label = backgroundModeDisplayName(mode),
                                             selected = bgMode == mode,
-                                            onClick = { bgMode = mode; prefs.edit().putString("bg_mode", mode.name).apply() },
-                                            label = { Text(backgroundModeDisplayName(mode), fontSize = 12.sp) }
+                                            onClick = { bgMode = mode; prefs.edit().putString("bg_mode", mode.name).apply() }
                                         )
                                     }
                                 }
@@ -809,7 +946,7 @@ fun SettingsScreen(
                                             Text(stringResource(R.string.visualizer_sensitivity_label), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Text(String.format("%.1fx", sensitivity), style = MaterialTheme.typography.bodySmall, color = accent, fontWeight = FontWeight.Bold)
                                         }
-                                        Slider(
+                                        AuralisSlider(
                                             value = sensitivity,
                                             onValueChange = { sensitivity = it },
                                             onValueChangeFinished = { prefs.edit().putFloat("reactive_sensitivity", sensitivity).apply() },
@@ -832,10 +969,10 @@ fun SettingsScreen(
                                         "vinyl" to stringResource(R.string.cover_style_vinyl),
                                         "fade" to stringResource(R.string.cover_style_fade)
                                     ).forEach { (key, label) ->
-                                        FilterChip(
+                                        AuralisChip(
+                                            label = label,
                                             selected = coverStyleSel == key,
-                                            onClick = { coverStyleSel = key; prefs.edit().putString("cover_style", key).apply() },
-                                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                            onClick = { coverStyleSel = key; prefs.edit().putString("cover_style", key).apply() }
                                         )
                                     }
                                 }
@@ -862,7 +999,7 @@ fun SettingsScreen(
                                             )
                                         }
                                         Spacer(Modifier.width(8.dp))
-                                        Switch(
+                                        AuralisSwitch(
                                             checked = vinylTouchScrub,
                                             onCheckedChange = { checked ->
                                                 vinylTouchScrub = checked
@@ -872,39 +1009,61 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                Spacer(Modifier.height(10.dp))
-                                var tabletPanelSel by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("tablet_side_panel", "minimal") ?: "minimal") }
-                                Text(stringResource(R.string.tablet_side_panel_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                                ) {
-                                    listOf(
-                                        "minimal" to stringResource(R.string.tablet_panel_minimal),
-                                        "queue" to stringResource(R.string.tablet_panel_queue),
-                                        "full" to stringResource(R.string.tablet_panel_full)
-                                    ).forEach { (key, label) ->
-                                        FilterChip(
-                                            selected = tabletPanelSel == key,
-                                            onClick = { tabletPanelSel = key; prefs.edit().putString("tablet_side_panel", key).apply() },
-                                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
-                                        )
+                                if (isTabletSmallestWidth) {
+                                    Spacer(Modifier.height(10.dp))
+                                    var tabletPanelSel by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("tablet_side_panel", "minimal") ?: "minimal") }
+                                    Text(stringResource(R.string.tablet_side_panel_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                    ) {
+                                        listOf(
+                                            "minimal" to stringResource(R.string.tablet_panel_minimal),
+                                            "queue" to stringResource(R.string.tablet_panel_queue),
+                                            "full" to stringResource(R.string.tablet_panel_full)
+                                        ).forEach { (key, label) ->
+                                            AuralisChip(
+                                                label = label,
+                                                selected = tabletPanelSel == key,
+                                                onClick = { tabletPanelSel = key; prefs.edit().putString("tablet_side_panel", key).apply() }
+                                            )
+                                        }
                                     }
                                 }
                             }
                             SettingsDivider()
-                            var rhythmBarOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("rhythm_bar_enabled", true)) }
-                            SettingToggleRow(
-                                item = SettingToggleItem(
-                                    icon = Icons.Outlined.Equalizer,
-                                    iconTint = accent,
-                                    title = stringResource(R.string.rhythm_bar_title),
-                                    subtitle = stringResource(R.string.rhythm_bar_subtitle),
-                                    checked = rhythmBarOn,
-                                    onToggle = { rhythmBarOn = it; prefs.edit().putBoolean("rhythm_bar_enabled", it).apply() }
+                            var progressStyle by remember(syncRestoreEpoch) {
+                                val legacy = prefs.getBoolean("rhythm_bar_enabled", true)
+                                mutableStateOf(prefs.getString("progress_bar_style", if (legacy) "rhythm" else "classic") ?: "rhythm")
+                            }
+                            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                                Text(
+                                    stringResource(R.string.progress_style_label),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
                                 )
-                            )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        "waveform" to stringResource(R.string.progress_style_waveform),
+                                        "rhythm" to stringResource(R.string.progress_style_rhythm),
+                                        "classic" to stringResource(R.string.progress_style_classic)
+                                    ).forEach { (key, label) ->
+                                        AuralisChip(
+                                            label = label,
+                                            selected = progressStyle == key,
+                                            onClick = {
+                                                progressStyle = key
+                                                prefs.edit()
+                                                    .putString("progress_bar_style", key)
+                                                    .putBoolean("rhythm_bar_enabled", key != "classic")
+                                                    .apply()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                             SettingsDivider()
                             var tutorialReset by remember { mutableStateOf(false) }
                             Row(
@@ -917,11 +1076,19 @@ fun SettingsScreen(
                                             .apply()
                                         tutorialReset = true
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.HelpOutline, null, tint = mutedIcon, modifier = Modifier.size(22.dp))
-                                Spacer(Modifier.width(14.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(mutedIcon.copy(alpha = 0.08f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Outlined.HelpOutline, null, tint = mutedIcon, modifier = Modifier.size(17.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
                                 Text(
                                     stringResource(if (tutorialReset) R.string.tutorial_reset_done else R.string.tutorial_reset),
                                     style = MaterialTheme.typography.bodyLarge,
@@ -932,10 +1099,8 @@ fun SettingsScreen(
                     }
 
                     SettingsPage.TABS -> {
-                        Surface(
+                        AuralisGroupCard(
                             shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -943,85 +1108,182 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(
-                                    text = stringResource(R.string.settings_hub_tabs_sub),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                FilledTonalButton(
-                                    onClick = { HomeTabPrefs.resetDefault(context) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        stringResource(R.string.tabs_reset_default),
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        softWrap = false
+                                        text = stringResource(R.string.settings_hub_tabs_sub),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.tabs_drag_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent.copy(alpha = 0.85f)
                                     )
                                 }
+                                AuralisActionButton(
+                                    text = stringResource(R.string.tabs_reset_default),
+                                    style = AuralisButtonStyle.TONAL,
+                                    pill = true,
+                                    height = 34.dp,
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    onClick = { HomeTabPrefs.resetDefault(context) }
+                                )
                             }
                         }
 
+                        val density = LocalDensity.current
+                        val haptic = LocalHapticFeedback.current
+                        val defaultRowHeightPx = with(density) { 64.dp.toPx() }
+                        var measuredRowHeightPx by remember { mutableFloatStateOf(defaultRowHeightPx) }
+                        var localOrder by remember { mutableStateOf(homeTabConfig.order) }
+                        var draggingTabId by remember { mutableStateOf<HomeTabId?>(null) }
+                        var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                        LaunchedEffect(homeTabConfig.order) {
+                            if (draggingTabId == null) {
+                                localOrder = homeTabConfig.order
+                            }
+                        }
+                        DisposableEffect(Unit) {
+                            onDispose { isDraggingTabOrder = false }
+                        }
+
                         SettingsSection(stringResource(R.string.settings_section_tabs), Icons.Outlined.ViewCarousel, accent) {
-                            homeTabConfig.order.forEachIndexed { idx, tabId ->
-                                if (idx > 0) SettingsDivider()
-                                val isHidden = tabId.canHide && tabId in homeTabConfig.hidden
-                                val visiblePos = homeTabConfig.visible.indexOf(tabId)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = tabId.activeIcon,
-                                        contentDescription = null,
-                                        tint = if (isHidden) mutedIcon.copy(alpha = 0.45f) else accent,
-                                        modifier = Modifier.size(21.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = stringResource(tabId.titleRes),
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (isHidden) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                                            else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = when {
-                                                !tabId.canHide && visiblePos >= 0 -> "${stringResource(R.string.tabs_position_label, visiblePos + 1)} · ${stringResource(R.string.tabs_pinned_badge)}"
-                                                visiblePos >= 0 -> stringResource(R.string.tabs_position_label, visiblePos + 1)
-                                                else -> stringResource(R.string.state_off)
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    IconButton(
-                                        enabled = idx > 0,
-                                        onClick = { HomeTabPrefs.move(context, tabId, -1) },
-                                        modifier = Modifier.size(34.dp)
+                            localOrder.forEachIndexed { idx, tabId ->
+                                key(tabId) {
+                                    if (idx > 0) SettingsDivider()
+                                    val isHidden = tabId.canHide && tabId in homeTabConfig.hidden
+                                    val visiblePos = homeTabConfig.visible.indexOf(tabId)
+                                    val isDragged = draggingTabId == tabId
+                                    val currentOrder by rememberUpdatedState(localOrder)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onSizeChanged { sz ->
+                                                if (sz.height > 0) measuredRowHeightPx = sz.height.toFloat()
+                                            }
+                                            .zIndex(if (isDragged) 2f else 0f)
+                                            .graphicsLayer {
+                                                translationY = if (isDragged) dragOffsetY else 0f
+                                                scaleX = if (isDragged) 1.02f else 1f
+                                                scaleY = if (isDragged) 1.02f else 1f
+                                            }
+                                            .background(if (isDragged) accent.copy(alpha = 0.14f) else Color.Transparent)
+                                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Icon(Icons.Filled.KeyboardArrowUp, null, modifier = Modifier.size(20.dp))
-                                    }
-                                    IconButton(
-                                        enabled = idx < homeTabConfig.order.lastIndex,
-                                        onClick = { HomeTabPrefs.move(context, tabId, 1) },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(Icons.Filled.KeyboardArrowDown, null, modifier = Modifier.size(20.dp))
-                                    }
-                                    Switch(
-                                        checked = !isHidden,
-                                        enabled = tabId.canHide,
-                                        onCheckedChange = { visible ->
-                                            HomeTabPrefs.setHidden(context, tabId, !visible)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background((if (isHidden) mutedIcon else accent).copy(alpha = if (isHidden) 0.06f else 0.12f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = tabId.activeIcon,
+                                                contentDescription = null,
+                                                tint = if (isHidden) mutedIcon.copy(alpha = 0.45f) else accent,
+                                                modifier = Modifier.size(17.dp)
+                                            )
                                         }
-                                    )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(tabId.titleRes),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (isHidden) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                                else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = when {
+                                                    !tabId.canHide && visiblePos >= 0 -> "${stringResource(R.string.tabs_position_label, visiblePos + 1)} · ${stringResource(R.string.tabs_pinned_badge)}"
+                                                    visiblePos >= 0 -> stringResource(R.string.tabs_position_label, visiblePos + 1)
+                                                    else -> stringResource(R.string.state_off)
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        AuralisSwitch(
+                                            checked = !isHidden,
+                                            enabled = tabId.canHide,
+                                            onCheckedChange = { visible ->
+                                                HomeTabPrefs.setHidden(context, tabId, !visible)
+                                            }
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .pointerInput(tabId) {
+                                                    awaitEachGesture {
+                                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                                        down.consume()
+                                                        draggingTabId = tabId
+                                                        isDraggingTabOrder = true
+                                                        dragOffsetY = 0f
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        var cancelled = false
+                                                        try {
+                                                            while (true) {
+                                                                val event = awaitPointerEvent()
+                                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                                    ?: event.changes.firstOrNull()
+                                                                    ?: break
+                                                                if (!change.pressed) {
+                                                                    change.consume()
+                                                                    break
+                                                                }
+                                                                val dy = change.positionChange().y
+                                                                if (dy != 0f) {
+                                                                    change.consume()
+                                                                    dragOffsetY += dy
+                                                                    val stepPx = measuredRowHeightPx.coerceAtLeast(1f)
+                                                                    val list = currentOrder.toMutableList()
+                                                                    val from = list.indexOf(tabId)
+                                                                    if (from >= 0 && dragOffsetY > stepPx * 0.62f && from < list.lastIndex) {
+                                                                        val item = list.removeAt(from)
+                                                                        list.add(from + 1, item)
+                                                                        localOrder = list
+                                                                        dragOffsetY -= stepPx
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    } else if (from >= 0 && dragOffsetY < -stepPx * 0.62f && from > 0) {
+                                                                        val item = list.removeAt(from)
+                                                                        list.add(from - 1, item)
+                                                                        localOrder = list
+                                                                        dragOffsetY += stepPx
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    }
+                                                                }
+                                                            }
+                                                        } catch (ce: CancellationException) {
+                                                            cancelled = true
+                                                            throw ce
+                                                        } finally {
+                                                            val finalOrder = currentOrder
+                                                            draggingTabId = null
+                                                            isDraggingTabOrder = false
+                                                            dragOffsetY = 0f
+                                                            if (cancelled) {
+                                                                localOrder = homeTabConfig.order
+                                                            } else {
+                                                                HomeTabPrefs.saveOrder(context, finalOrder)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DragHandle,
+                                                contentDescription = stringResource(R.string.tabs_drag_hint),
+                                                tint = if (isDragged) accent else Color.White.copy(alpha = 0.52f),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1108,7 +1370,12 @@ fun SettingsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                         modifier = Modifier.weight(1f)
                                     )
-                                    OutlinedButton(
+                                    AuralisActionButton(
+                                        text = stringResource(R.string.status_bar_lyrics_test_btn),
+                                        style = AuralisButtonStyle.TONAL,
+                                        pill = true,
+                                        height = 32.dp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp),
                                         onClick = {
                                             StatusBarLyricsHelper.sendTestBroadcast(context)
                                             android.widget.Toast.makeText(
@@ -1116,11 +1383,8 @@ fun SettingsScreen(
                                                 context.getString(R.string.status_bar_lyrics_test_sent),
                                                 android.widget.Toast.LENGTH_SHORT
                                             ).show()
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(stringResource(R.string.status_bar_lyrics_test_btn), maxLines = 1, softWrap = false)
-                                    }
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -1136,6 +1400,116 @@ fun SettingsScreen(
                                     onToggle = { enableOnlineLyrics = it; prefs.edit().putBoolean("enable_online_lyrics", it).apply() }
                                 )
                             )
+                            SettingsDivider()
+                            var enableOnlineMeta by remember(syncRestoreEpoch) {
+                                mutableStateOf(prefs.getBoolean("enable_online_metadata", enableOnlineLyrics))
+                            }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.AutoAwesome,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.online_metadata_title),
+                                    subtitle = stringResource(R.string.online_metadata_subtitle),
+                                    checked = enableOnlineMeta,
+                                    onToggle = {
+                                        enableOnlineMeta = it
+                                        prefs.edit().putBoolean("enable_online_metadata", it).apply()
+                                    }
+                                )
+                            )
+                            SettingsDivider()
+                            var metadataRegionMode by remember(syncRestoreEpoch) {
+                                mutableStateOf(
+                                    prefs.getString(
+                                        NeteaseMetadataRepository.PREF_METADATA_REGION_MODE,
+                                        MetadataRegionMode.AUTO.prefValue
+                                    ) ?: MetadataRegionMode.AUTO.prefValue
+                                )
+                            }
+                            val effectiveGlobal = remember(context, metadataRegionMode) {
+                                NeteaseMetadataRepository.isGlobalRegion(context)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.metadata_region_title),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = stringResource(
+                                        if (effectiveGlobal) R.string.metadata_region_active_global
+                                        else R.string.metadata_region_active_cn
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        MetadataRegionMode.AUTO to R.string.metadata_region_auto,
+                                        MetadataRegionMode.GLOBAL to R.string.metadata_region_global,
+                                        MetadataRegionMode.CN to R.string.metadata_region_cn
+                                    ).forEach { (mode, labelRes) ->
+                                        AuralisChip(
+                                            label = stringResource(labelRes),
+                                            selected = metadataRegionMode == mode.prefValue,
+                                            onClick = {
+                                                metadataRegionMode = mode.prefValue
+                                                prefs.edit()
+                                                    .putString(NeteaseMetadataRepository.PREF_METADATA_REGION_MODE, mode.prefValue)
+                                                    .apply()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            SettingsDivider()
+                            var metaCacheBytes by remember(syncRestoreEpoch) { mutableLongStateOf(0L) }
+                            LaunchedEffect(Unit) {
+                                metaCacheBytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    NeteaseMetadataRepository.getCacheSizeBytes(context)
+                                }
+                            }
+                            val cacheSizeText = remember(metaCacheBytes) {
+                                when {
+                                    metaCacheBytes >= 1024L * 1024L -> String.format(java.util.Locale.ROOT, "%.1f MB", metaCacheBytes / (1024f * 1024f))
+                                    metaCacheBytes >= 1024L -> "${metaCacheBytes / 1024L} KB"
+                                    else -> "0 KB"
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        NeteaseMetadataRepository.clearAllCache(context)
+                                        metaCacheBytes = 0L
+                                        Toast.makeText(context, context.getString(R.string.clear_online_metadata_done), Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Outlined.DeleteSweep, null, tint = accent, modifier = Modifier.size(22.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.clear_online_metadata_title),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.clear_online_metadata_subtitle, cacheSizeText),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             SettingsDivider()
                             var instrumentalOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("instrumental_as_no_lyrics", true)) }
                             SettingToggleRow(
@@ -1160,20 +1534,20 @@ fun SettingsScreen(
                                     onToggle = { bilingualOn = it; prefs.edit().putBoolean("bilingual_lyrics_enabled", it).apply() }
                                 )
                             )
+                            SettingsDivider()
+                            var wordLyricsOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("word_lyrics_enabled", true)) }
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.GraphicEq,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.word_lyrics_title),
+                                    subtitle = stringResource(R.string.word_lyrics_subtitle),
+                                    checked = wordLyricsOn,
+                                    onToggle = { wordLyricsOn = it; prefs.edit().putBoolean("word_lyrics_enabled", it).apply() }
+                                )
+                            )
                             AnimatedVisibility(visible = enableOnlineLyrics, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
                                 Column {
-                                    SettingsDivider()
-                                    var wordLyricsOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean("word_lyrics_enabled", true)) }
-                                    SettingToggleRow(
-                                        item = SettingToggleItem(
-                                            icon = Icons.Outlined.GraphicEq,
-                                            iconTint = accent,
-                                            title = stringResource(R.string.word_lyrics_title),
-                                            subtitle = stringResource(R.string.word_lyrics_subtitle),
-                                            checked = wordLyricsOn,
-                                            onToggle = { wordLyricsOn = it; prefs.edit().putBoolean("word_lyrics_enabled", it).apply() }
-                                        )
-                                    )
                                     SettingsDivider()
                                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                         Text(stringResource(R.string.lyrics_source_priority_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1189,13 +1563,13 @@ fun SettingsScreen(
                                                 "kugou" to stringResource(R.string.source_kugou),
                                                 "lrclib" to "LrcLib"
                                             ).forEach { (key, label) ->
-                                                FilterChip(
+                                                AuralisChip(
+                                                    label = label,
                                                     selected = onlineLyricsSource == key,
                                                     onClick = {
                                                         onlineLyricsSource = key
                                                         prefs.edit().putString("online_lyrics_source", key).apply()
-                                                    },
-                                                    label = { Text(label, fontSize = 12.sp) }
+                                                    }
                                                 )
                                             }
                                         }
@@ -1204,7 +1578,7 @@ fun SettingsScreen(
                             }
                             SettingsDivider()
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                var blurMode by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("lyrics_blur_mode", "next") ?: "next") }
+                                var blurMode by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("lyrics_blur_mode", "focus") ?: "focus") }
                                 Text(stringResource(R.string.lyric_blur_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(8.dp))
                                 Row(
@@ -1216,13 +1590,13 @@ fun SettingsScreen(
                                         "next" to stringResource(R.string.lyric_blur_next),
                                         "focus" to stringResource(R.string.lyric_blur_focus)
                                     ).forEach { (key, label) ->
-                                        FilterChip(
+                                        AuralisChip(
+                                            label = label,
                                             selected = blurMode == key,
                                             onClick = {
                                                 blurMode = key
                                                 prefs.edit().putString("lyrics_blur_mode", key).apply()
-                                            },
-                                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                            }
                                         )
                                     }
                                 }
@@ -1342,6 +1716,7 @@ fun SettingsScreen(
                             run {
                                 var isScanningRg by remember { mutableStateOf(false) }
                                 var rgProgress by remember { mutableStateOf<LocalReplayGainScanner.ScanProgress?>(null) }
+                                var rgScanJob by remember { mutableStateOf<Job?>(null) }
                                 SettingsClickRow(
                                     icon = Icons.Outlined.GraphicEq,
                                     iconTint = accent,
@@ -1359,18 +1734,79 @@ fun SettingsScreen(
                                     onClick = {
                                         if (isScanningRg) return@SettingsClickRow
                                         isScanningRg = true
-                                        scope.launch {
-                                            val dao = AppDatabase.getDatabase(context).songDao()
-                                            val res = LocalReplayGainScanner.scanMissingLibraryGain(context, dao) { p ->
-                                                rgProgress = p
+                                        rgProgress = null
+                                        rgScanJob = scope.launch {
+                                            try {
+                                                val dao = AppDatabase.getDatabase(context).songDao()
+                                                val res = LocalReplayGainScanner.scanMissingLibraryGain(context, dao) { p ->
+                                                    rgProgress = p
+                                                }
+                                                val msg = if (res.total == 0) context.getString(R.string.local_rg_scan_none)
+                                                else context.getString(R.string.local_rg_scan_done, res.updated)
+                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            } catch (_: CancellationException) {
+                                            } finally {
+                                                isScanningRg = false
+                                                rgScanJob = null
                                             }
-                                            isScanningRg = false
-                                            val msg = if (res.total == 0) context.getString(R.string.local_rg_scan_none)
-                                            else context.getString(R.string.local_rg_scan_done, res.updated)
-                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 )
+                                AnimatedVisibility(
+                                    visible = isScanningRg,
+                                    enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                                    exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                                ) {
+                                    val p = rgProgress
+                                    val frac = if (p != null && p.total > 0) {
+                                        (p.processed.toFloat() / p.total.toFloat()).coerceIn(0f, 1f)
+                                    } else 0f
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 56.dp, end = 16.dp, bottom = 12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            if (p != null && p.total > 0) {
+                                                LinearProgressIndicator(
+                                                    progress = { frac },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(6.dp)
+                                                        .clip(RoundedCornerShape(3.dp))
+                                                )
+                                                Text(
+                                                    text = "${p.processed}/${p.total}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = accent,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(6.dp)
+                                                        .clip(RoundedCornerShape(3.dp))
+                                                )
+                                            }
+                                            AuralisActionButton(
+                                                text = stringResource(R.string.action_cancel),
+                                                style = AuralisButtonStyle.GHOST,
+                                                height = 30.dp,
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                onClick = {
+                                                    rgScanJob?.cancel()
+                                                    rgScanJob = null
+                                                    isScanningRg = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             SettingsDivider()
                             SettingsClickRow(
@@ -1406,14 +1842,12 @@ fun SettingsScreen(
                             )
                             SettingsDivider()
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                OutlinedTextField(
+                                AuralisTextField(
                                     value = pcServerIp,
                                     onValueChange = onPcServerIpChange,
-                                    label = { Text(stringResource(R.string.pc_lan_ip_label)) },
-                                    leadingIcon = { Icon(Icons.Outlined.Computer, null, modifier = Modifier.size(20.dp)) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp)
+                                    placeholder = stringResource(R.string.pc_lan_ip_label),
+                                    leadingIcon = { Icon(Icons.Outlined.Computer, null, modifier = Modifier.size(18.dp)) },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                             SettingsDivider()
@@ -1501,6 +1935,7 @@ fun SettingsScreen(
 
                         // 3. 网易云 Cookie
                         var customCookie by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString("netease_custom_cookie", "") ?: "") }
+                        var showCookie by remember { mutableStateOf(false) }
                         SettingsSection(stringResource(R.string.netease_cookie_auth_title), Icons.Outlined.Key, accent) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
@@ -1509,7 +1944,7 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(Modifier.height(12.dp))
-                                OutlinedTextField(
+                                AuralisTextField(
                                     value = customCookie,
                                     onValueChange = {
                                         customCookie = it
@@ -1518,11 +1953,18 @@ fun SettingsScreen(
                                             .putLong("netease_cookie_updated_at", System.currentTimeMillis())
                                             .apply()
                                     },
-                                    label = { Text(stringResource(R.string.custom_cookie_label)) },
-                                    placeholder = { Text("MUSIC_U=xxx; __csrf=yyy...") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp)
+                                    placeholder = "MUSIC_U=xxx; __csrf=yyy...",
+                                    visualTransformation = if (showCookie) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showCookie = !showCookie }, modifier = Modifier.size(32.dp)) {
+                                            Icon(
+                                                if (showCookie) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
@@ -1549,15 +1991,13 @@ fun SettingsScreen(
                                 Spacer(Modifier.height(14.dp))
 
                                 if (driveAccount == null) {
-                                    Button(
-                                        onClick = { signInLauncher.launch(DriveSyncManager.buildSignInIntent(context)) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Outlined.CloudDownload, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(stringResource(R.string.action_sign_in_google))
-                                    }
+                                    AuralisActionButton(
+                                        text = stringResource(R.string.action_sign_in_google),
+                                        style = AuralisButtonStyle.PRIMARY,
+                                        leadingIcon = { Icon(Icons.Outlined.CloudDownload, null, modifier = Modifier.size(18.dp)) },
+                                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                                        onClick = { signInLauncher.launch(DriveSyncManager.buildSignInIntent(context)) }
+                                    )
                                 } else {
                                     Text(
                                         stringResource(R.string.signed_in_as, driveAccount?.email ?: driveAccount?.displayName ?: ""),
@@ -1581,7 +2021,7 @@ fun SettingsScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        Switch(
+                                        AuralisSwitch(
                                             checked = autoBackupEnabled,
                                             onCheckedChange = { checked ->
                                                 autoBackupEnabled = checked
@@ -1624,7 +2064,12 @@ fun SettingsScreen(
                                     }
                                     Spacer(Modifier.height(12.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        FilledTonalButton(
+                                        AuralisActionButton(
+                                            text = if (isWorking) stringResource(R.string.backup_in_progress) else stringResource(R.string.action_backup_now),
+                                            style = AuralisButtonStyle.PRIMARY,
+                                            enabled = !isWorking,
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
                                             onClick = {
                                                 isWorking = true
                                                 scope.launch {
@@ -1637,33 +2082,16 @@ fun SettingsScreen(
                                                         Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
                                                     }
                                                 }
-                                            },
+                                            }
+                                        )
+                                        AuralisActionButton(
+                                            text = stringResource(R.string.action_restore_backup),
+                                            style = AuralisButtonStyle.TONAL,
                                             enabled = !isWorking,
                                             modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                                        ) {
-                                            Text(
-                                                if (isWorking) stringResource(R.string.backup_in_progress) else stringResource(R.string.action_backup_now),
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = { showRestoreConfirm = true },
-                                            enabled = !isWorking,
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                                        ) {
-                                            Text(
-                                                stringResource(R.string.action_restore_backup),
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                            onClick = { showRestoreConfirm = true }
+                                        )
                                     }
                                     Spacer(Modifier.height(8.dp))
                                     TextButton(onClick = { DriveSyncManager.signOut(context) { driveAccount = null } }) {
@@ -1675,6 +2103,7 @@ fun SettingsScreen(
                             if (showRestoreConfirm) {
                                 AlertDialog(
                                     onDismissRequest = { showRestoreConfirm = false },
+                                    modifier = Modifier.auralisGlassDialogBorder(),
                                     shape = RoundedCornerShape(24.dp),
                                     containerColor = rememberGlassSurfaceStyle(strong = true).fill,
                                     tonalElevation = 0.dp,
@@ -1757,25 +2186,23 @@ fun SettingsScreen(
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    FilledTonalButton(
+                                    AuralisActionButton(
+                                        text = stringResource(R.string.action_export_local_backup),
+                                        style = AuralisButtonStyle.PRIMARY,
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
                                         onClick = {
                                             val tag = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
                                             localExportLauncher.launch("auralis_backup_$tag.json")
-                                        },
+                                        }
+                                    )
+                                    AuralisActionButton(
+                                        text = stringResource(R.string.action_import_local_backup),
+                                        style = AuralisButtonStyle.TONAL,
                                         modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(stringResource(R.string.action_export_local_backup), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { localImportLauncher.launch(arrayOf("application/json", "*/*")) },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(stringResource(R.string.action_import_local_backup), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                    }
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                        onClick = { localImportLauncher.launch(arrayOf("application/json", "*/*")) }
+                                    )
                                 }
                             }
                         }
@@ -1798,16 +2225,25 @@ fun SettingsScreen(
                                 )
                             )
                             AnimatedVisibility(visible = scrobbleOn, enter = expandVertically(tween(200)), exit = shrinkVertically(tween(200))) {
+                                var showToken by remember { mutableStateOf(false) }
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                    OutlinedTextField(
+                                    AuralisTextField(
                                         value = scrobbleToken,
                                         onValueChange = {
                                             scrobbleToken = it
                                             prefs.edit().putString(ScrobbleManager.KEY_TOKEN, it).apply()
                                         },
-                                        label = { Text(stringResource(R.string.scrobble_token_label)) },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(12.dp),
+                                        placeholder = stringResource(R.string.scrobble_token_label),
+                                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showToken = !showToken }, modifier = Modifier.size(32.dp)) {
+                                                Icon(
+                                                    if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        },
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
@@ -1816,6 +2252,168 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(24.dp))
+            }
+
+            // Continuous single-HUB spatial layout (ZERO duplicate Hub on rotation!):
+            // Brief 80ms post-rotation settle + deliberate spatial spring so Hub rail & Detail pane visibly glide
+            // into place AFTER Android's WindowManager rotation transition reveals the screen.
+            var visualTwoPane by remember { mutableStateOf(isTwoPane) }
+            LaunchedEffect(isTwoPane) {
+                if (visualTwoPane != isTwoPane) {
+                    kotlinx.coroutines.delay(80)
+                    visualTwoPane = isTwoPane
+                }
+            }
+            val spatialSpring = spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.88f, stiffness = 190f)
+            val spatialSizeSpring = spring<androidx.compose.ui.unit.IntSize>(dampingRatio = 0.88f, stiffness = 190f)
+            val detailHorizontalPad by animateDpAsState(
+                targetValue = if (visualTwoPane) 24.dp else 16.dp,
+                animationSpec = spatialSpring,
+                label = "settingsDetailPad"
+            )
+            val hubScroll = rememberScrollState()
+            val showHubPane = visualTwoPane || currentPage == SettingsPage.HUB
+            val showDetailPane = visualTwoPane || currentPage != SettingsPage.HUB
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            ) {
+                val availW = maxWidth
+                val hubWidth by animateDpAsState(
+                    targetValue = if (visualTwoPane) 324.dp else availW,
+                    animationSpec = spatialSpring,
+                    label = "settingsHubPaneWidth"
+                )
+                Row(modifier = Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = showHubPane,
+                        enter = expandHorizontally(
+                            animationSpec = spatialSizeSpring,
+                            expandFrom = Alignment.Start
+                        ) + fadeIn(tween(260, easing = FastOutSlowInEasing)),
+                        exit = shrinkHorizontally(
+                            animationSpec = spatialSizeSpring,
+                            shrinkTowards = Alignment.Start
+                        ) + fadeOut(tween(190, easing = FastOutSlowInEasing))
+                    ) {
+                        Row(modifier = Modifier.width(hubWidth).fillMaxHeight()) {
+                            Box(
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 760.dp)
+                                        .verticalScroll(hubScroll)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    renderHub(if (visualTwoPane) activeDetailPage else null)
+                                    Spacer(Modifier.height(24.dp))
+                                }
+                            }
+                            if (visualTwoPane) {
+                                VerticalDivider(
+                                    thickness = 0.75.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showDetailPane,
+                        enter = expandHorizontally(
+                            animationSpec = spatialSizeSpring,
+                            expandFrom = Alignment.End
+                        ) + fadeIn(tween(260, easing = FastOutSlowInEasing)),
+                        exit = shrinkHorizontally(
+                            animationSpec = spatialSizeSpring,
+                            shrinkTowards = Alignment.End
+                        ) + fadeOut(tween(190, easing = FastOutSlowInEasing)),
+                        modifier = Modifier.weight(1f, fill = true).fillMaxHeight()
+                    ) {
+                        AnimatedContent(
+                            targetState = activeDetailPage,
+                            modifier = Modifier.fillMaxSize(),
+                            transitionSpec = {
+                                fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(150))
+                            },
+                            label = "settingsSubpage"
+                        ) { page ->
+                            val pageScroll = rememberScrollState()
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 760.dp)
+                                        .verticalScroll(pageScroll, enabled = !isDraggingTabOrder)
+                                        .padding(horizontal = detailHorizontalPad, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                                ) {
+                                    renderDetailPage(page)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+
+        BackHandler(enabled = showLanguageDialog) { showLanguageDialog = false }
+        CompositionLocalProvider(LocalAuralisBackdrop provides settingsOverlayBackdropState) {
+            InlineOverlayCard(
+                visible = showLanguageDialog,
+                onDismiss = { showLanguageDialog = false }
+            ) {
+                AuralisSheetHeader(
+                    title = stringResource(R.string.language_label),
+                    onClose = { showLanguageDialog = false }
+                )
+                Spacer(Modifier.height(10.dp))
+                AuralisModalGroup {
+                    AppLanguage.entries.forEachIndexed { idx, lang ->
+                        val isCur = currentLang == lang
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showLanguageDialog = false
+                                    if (currentLang != lang) {
+                                        LocalizationManager.setLanguage(context, lang)
+                                        activity.recreate()
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(lang.labelRes),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isCur) accent else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isCur) {
+                                Icon(Icons.Default.Check, null, tint = accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (idx < AppLanguage.entries.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                thickness = 0.5.dp,
+                                color = Color.White.copy(alpha = 0.08f)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1839,6 +2437,7 @@ fun ThemePickerGrid(context: Context) {
         add(Triple(AuralisPreset.MIDNIGHT, Color(0xFF7EB8F7), stringResource(R.string.theme_midnight)))
         add(Triple(AuralisPreset.AMBER, Color(0xFFFFB74D), stringResource(R.string.theme_amber)))
         add(Triple(AuralisPreset.ROSE, Color(0xFFF48FB1), stringResource(R.string.theme_rose)))
+        add(Triple(AuralisPreset.JADE, Color(0xFF4ADE80), stringResource(R.string.theme_jade)))
         add(Triple(AuralisPreset.AURORA, Color(0xFF69F0AE), stringResource(R.string.theme_aurora)))
         add(Triple(AuralisPreset.VIOLET, Color(0xFFCE93D8), stringResource(R.string.theme_violet)))
         add(Triple(AuralisPreset.SOLAR, Color(0xFFFFF176), stringResource(R.string.theme_solar)))
@@ -1870,6 +2469,7 @@ fun ThemePickerGrid(context: Context) {
 @Composable
 private fun backgroundModeDisplayName(mode: BackgroundMode): String = when (mode) {
     BackgroundMode.FLUID_AURORA -> stringResource(R.string.bgmode_fluid_aurora)
+    BackgroundMode.ALBUM_MESH   -> stringResource(R.string.bgmode_album_mesh)
     BackgroundMode.HORIZON      -> stringResource(R.string.bgmode_horizon)
     BackgroundMode.STARDUST     -> stringResource(R.string.bgmode_stardust)
     BackgroundMode.OLED_MINIMAL -> stringResource(R.string.bgmode_oled_minimal)
@@ -1903,11 +2503,11 @@ private fun ThemePresetCard(
     previewContext: Context? = null
 ) {
     val borderColor by animateColorAsState(
-        targetValue = if (isSelected) accentColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
+        targetValue = if (isSelected) accentColor else Color.White.copy(alpha = 0.14f),
         label = "border"
     )
     val bgColor by animateColorAsState(
-        targetValue = if (isSelected) accentColor.copy(alpha = 0.08f) else Color.Transparent,
+        targetValue = if (isSelected) accentColor.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.05f),
         label = "bg"
     )
 
@@ -1921,7 +2521,9 @@ private fun ThemePresetCard(
         Column(modifier = Modifier.padding(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(accentColor))
-                val bgPreview = ThemeManager.buildScheme(preset, artworkPrimary, customHue, previewContext).background
+                val bgPreview = remember(preset, artworkPrimary, customHue) {
+                    ThemeManager.buildScheme(preset, artworkPrimary, customHue, previewContext).background
+                }
                 Box(modifier = Modifier.weight(1f).height(22.dp).clip(RoundedCornerShape(4.dp)).background(bgPreview))
                 if (isSelected) { Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp), tint = accentColor) }
             }
@@ -1947,20 +2549,19 @@ private fun ThemePresetCard(
 @Composable
 private fun SettingsSection(title: String, icon: ImageVector, iconTint: Color, content: @Composable ColumnScope.() -> Unit) {
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)) {
-            Box(
-                modifier = Modifier.size(28.dp).clip(CircleShape).background(iconTint.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) { Icon(icon, null, tint = iconTint, modifier = Modifier.size(16.dp)) }
-            Spacer(Modifier.width(8.dp))
-            Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-            modifier = Modifier.fillMaxWidth()
-        ) { Column(content = content) }
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.6.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.76f),
+            modifier = Modifier.padding(start = 16.dp, bottom = 7.dp)
+        )
+        AuralisGroupCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            content = content
+        )
     }
 }
 
@@ -1968,69 +2569,107 @@ private fun SettingsSection(title: String, icon: ImageVector, iconTint: Color, c
 private fun SettingToggleRow(item: SettingToggleItem) {
     val primary = MaterialTheme.colorScheme.primary
     val targetTint = if (item.enabled && item.checked) primary
-    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (item.enabled) 0.72f else 0.35f)
+    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (item.enabled) 0.78f else 0.35f)
     val iconTint by animateColorAsState(targetTint, tween(220), label = "iconTint")
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = item.enabled) { item.onToggle(!item.checked) }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(item.icon, null, tint = iconTint, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(14.dp))
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(iconTint.copy(alpha = if (item.enabled && item.checked) 0.16f else 0.08f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(item.icon, null, tint = iconTint, modifier = Modifier.size(17.dp))
+        }
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 item.title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
-                color = if (item.enabled) Color.Unspecified else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                color = if (item.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
             )
             Text(
                 item.subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (item.enabled) 1f else 0.4f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (item.enabled) 0.80f else 0.4f),
                 lineHeight = 16.sp
             )
         }
-        Spacer(Modifier.width(8.dp))
-        Switch(
+        Spacer(Modifier.width(10.dp))
+        AuralisSwitch(
             checked = item.checked,
             onCheckedChange = { item.onToggle(it) },
-            enabled = item.enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = primary,
-                checkedBorderColor = primary,
-                uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                uncheckedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-            )
+            enabled = item.enabled
         )
     }
 }
 
 @Composable
-private fun SettingsClickRow(icon: ImageVector, iconTint: Color, title: String, subtitle: String, onClick: () -> Unit) {
+private fun SettingsClickRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    selected: Boolean = false,
+    onClick: () -> Unit
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val bg = if (selected) primary.copy(alpha = 0.12f) else Color.Transparent
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = iconTint, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background((if (selected) primary else iconTint).copy(alpha = if (selected) 0.18f else 0.08f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, null, tint = if (selected) primary else iconTint, modifier = Modifier.size(17.dp))
         }
-        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) primary else MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            Icons.Default.ChevronRight,
+            null,
+            tint = if (selected) primary else Color.White.copy(alpha = 0.34f),
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 
 @Composable
 private fun SettingsDivider() {
-    HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 56.dp, end = 16.dp),
+        thickness = 0.5.dp,
+        color = Color.White.copy(alpha = 0.08f)
+    )
 }

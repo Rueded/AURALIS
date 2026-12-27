@@ -23,8 +23,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MusicNote
@@ -86,25 +88,29 @@ fun AboutScreen(onBack: () -> Unit) {
 
     val versionName = BuildConfig.VERSION_NAME
     val versionCode = BuildConfig.VERSION_CODE.toLong()
-    val displayVersion = remember(versionName) { versionName.ifBlank { "13.1" } }
+    val displayVersion = remember(versionName) { versionName.ifBlank { "16.0" } }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.about_title), fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
-                    }
-                }
+            SettingsHeroTopBar(
+                onBack = onBack,
+                title = stringResource(R.string.about_title)
             )
         }
     ) { padding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 720.dp)
+                .fillMaxHeight(),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -156,7 +162,7 @@ fun AboutScreen(onBack: () -> Unit) {
                             shape = RoundedCornerShape(26.dp),
                             color = Color(0xFF070B14),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                            shadowElevation = 12.dp
+                            shadowElevation = 0.dp
                         ) {
                             Image(
                                 painter = painterResource(R.drawable.auralis_logo),
@@ -287,35 +293,59 @@ fun AboutScreen(onBack: () -> Unit) {
                         lineHeight = 21.sp
                     )
                     Spacer(Modifier.height(12.dp))
-                    FilledTonalButton(
-                        onClick = {
-                            runCatching { uriHandler.openUri(repoUrl) }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.StarOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            stringResource(R.string.about_github_star_cta),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            Icons.Outlined.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
+                    AuralisActionButton(
+                        text = stringResource(R.string.about_github_star_cta),
+                        style = AuralisButtonStyle.TONAL,
+                        leadingIcon = { Icon(Icons.Outlined.StarOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        onClick = { runCatching { uriHandler.openUri(repoUrl) } }
+                    )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         repoUrl,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                        fontFamily = FontFamily.Monospace,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // ── Ko-fi 赞助支持 ───────────────────────────────────
+            item {
+                val uriHandler = LocalUriHandler.current
+                val kofiUrl = "https://ko-fi.com/renshyan"
+                AboutGlassCard(
+                    title = stringResource(R.string.about_kofi_title),
+                    icon = Icons.Outlined.FavoriteBorder
+                ) {
+                    Text(
+                        stringResource(R.string.about_kofi_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 21.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    AuralisActionButton(
+                        text = stringResource(R.string.about_kofi_cta),
+                        style = AuralisButtonStyle.TONAL,
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.FavoriteBorder,
+                                contentDescription = null,
+                                tint = AuralisFavoriteRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        onClick = { runCatching { uriHandler.openUri(kofiUrl) } }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        kofiUrl,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AuralisFavoriteRed.copy(alpha = 0.85f),
                         fontFamily = FontFamily.Monospace,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
@@ -399,32 +429,6 @@ fun AboutScreen(onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 22.sp
                     )
-                    Spacer(Modifier.height(12.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF00C853).copy(alpha = 0.12f),
-                        border = BorderStroke(0.7.dp, Color(0xFF00E676).copy(alpha = 0.28f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.VerifiedUser,
-                                contentDescription = null,
-                                tint = Color(0xFF00E676),
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Text(
-                                stringResource(R.string.perm_no_mic_badge),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF69F0AE),
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
                     Spacer(Modifier.height(10.dp))
                     Text(
                         stringResource(R.string.about_permissions_desc),
@@ -433,24 +437,20 @@ fun AboutScreen(onBack: () -> Unit) {
                         lineHeight = 19.sp
                     )
                     Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = { showPermissionsDetail = !showPermissionsDetail },
+                    AuralisActionButton(
+                        text = if (showPermissionsDetail) stringResource(R.string.about_permissions_collapse)
+                        else stringResource(R.string.about_permissions_expand, permissionItems.size),
+                        style = AuralisButtonStyle.TONAL,
+                        leadingIcon = {
+                            Icon(
+                                if (showPermissionsDetail) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(
-                            if (showPermissionsDetail) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (showPermissionsDetail) stringResource(R.string.about_permissions_collapse)
-                            else stringResource(R.string.about_permissions_expand, permissionItems.size),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                        onClick = { showPermissionsDetail = !showPermissionsDetail }
+                    )
                     AnimatedVisibility(
                         visible = showPermissionsDetail,
                         enter = fadeIn() + expandVertically(),
@@ -485,14 +485,14 @@ fun AboutScreen(onBack: () -> Unit) {
                                             Spacer(Modifier.width(8.dp))
                                             Surface(
                                                 shape = CircleShape,
-                                                color = if (isGrantedStatus) Color(0xFF00C853).copy(alpha = 0.16f)
+                                                color = if (isGrantedStatus) Color(0xFF4ADE80).copy(alpha = 0.16f)
                                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                                             ) {
                                                 Text(
                                                     stringResource(statusRes),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontSize = 10.sp,
-                                                    color = if (isGrantedStatus) Color(0xFF69F0AE)
+                                                    color = if (isGrantedStatus) Color(0xFF4ADE80)
                                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                                 )
@@ -520,13 +520,11 @@ fun AboutScreen(onBack: () -> Unit) {
                     icon = Icons.Outlined.Devices
                 ) {
                     if (editingName) {
-                        OutlinedTextField(
+                        AuralisTextField(
                             value = nameField,
                             onValueChange = { nameField = it },
-                            label = { Text(stringResource(R.string.device_nickname_label)) },
-                            singleLine = true,
+                            placeholder = stringResource(R.string.device_nickname_label),
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
                             trailingIcon = {
                                 TextButton(onClick = {
                                     AuralisDeviceId.setName(
@@ -595,6 +593,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 )
                 Spacer(Modifier.height(32.dp))
             }
+        }
         }
     }
 
@@ -665,11 +664,13 @@ private fun AcousticArchiveDialog(onDismiss: () -> Unit) {
                 .widthIn(max = 460.dp),
             shape = RoundedCornerShape(26.dp),
             color = glass.fill,
-            border = BorderStroke(1.dp, glass.border),
-            shadowElevation = 20.dp
+            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
         ) {
             Column(
                 modifier = Modifier
+                    .verticalScroll(rememberScrollState())
                     .background(
                         Brush.verticalGradient(
                             listOf(accent.copy(alpha = 0.14f), Color.Transparent),
@@ -850,9 +851,12 @@ private fun AcousticArchiveDialog(onDismiss: () -> Unit) {
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.acoustic_archive_close))
-                }
+                AuralisActionButton(
+                    text = stringResource(R.string.acoustic_archive_close),
+                    style = AuralisButtonStyle.PRIMARY,
+                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                    onClick = onDismiss
+                )
             }
         }
     }
@@ -896,14 +900,11 @@ private fun AboutGlassCard(
     icon: ImageVector,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val glass = rememberGlassSurfaceStyle(strong = true)
-    Surface(
+    AuralisGroupCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = glass.fill,
-        border = BorderStroke(0.9.dp, glass.border)
+        shape = RoundedCornerShape(18.dp)
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
+        Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     icon,
@@ -974,7 +975,7 @@ private fun AboutFeatureRow(
 private fun CreditRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -985,7 +986,11 @@ private fun CreditRow(label: String, value: String) {
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f)
         )
     }
 }

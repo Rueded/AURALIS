@@ -37,7 +37,8 @@ data class LyricCandidate(
     val album: String,
     val durationSec: Int,
     val score: Double = 0.0,
-    val previewLrc: String = ""
+    val previewLrc: String = "",
+    val artistId: Long = 0L
 )
 
 object OnlineLyricsRepository {
@@ -59,7 +60,7 @@ object OnlineLyricsRepository {
     // 歌词放在 filesDir/lyrics_v1（不是 cacheDir）：系统清理缓存、用户点"清除缓存"都不会丢，
     // 联网拿到的歌词只拿一次，手动选过的也一直保留。键用路径 MD5（以前是 hashCode，会撞）。
 
-    private const val NEGATIVE_TTL_MS = 12L * 3600 * 1000     // "查过没有歌词"的记录保留 12 小时
+    private const val NEGATIVE_TTL_MS = 7L * 24 * 3600 * 1000 // "查过没有歌词"的记录保留 7 天
 
     private fun storeDir(context: Context): File =
         File(context.applicationContext.filesDir, "lyrics_v1").also { it.mkdirs() }
@@ -72,6 +73,16 @@ object OnlineLyricsRepository {
 
     private fun noneMarker(audioPath: String, context: Context) =
         File(storeDir(context), "${CoverArtCache.pathToKey(audioPath)}.none")
+
+    private fun manualMarker(audioPath: String, context: Context) =
+        File(storeDir(context), "${CoverArtCache.pathToKey(audioPath)}.manual")
+
+    fun hasManualOverride(audioPath: String, context: Context): Boolean =
+        manualMarker(audioPath, context).exists()
+
+    fun clearManualOverride(audioPath: String, context: Context) {
+        try { manualMarker(audioPath, context).delete() } catch (_: Exception) {}
+    }
 
     /** 旧版（cacheDir/lyrics_cache_v3，以 hashCode 为名）里的歌词，第一次用到时搬过来，手动选过的也不会丢。 */
     private fun migrateLegacy(audioPath: String, target: File, context: Context) {
@@ -92,7 +103,12 @@ object OnlineLyricsRepository {
         try { noneMarker(audioPath, context).writeText("none") } catch (_: Exception) {}
     }
 
-    private fun readDiskCache(audioPath: String, context: Context): LyricsResult? {
+    fun peekMemory(audioPath: String): LyricsResult? = memoryCache[audioPath]
+
+    fun hasDiskCache(audioPath: String, context: Context): Boolean =
+        audioPath.isNotBlank() && runCatching { diskCacheFile(audioPath, context).exists() }.getOrDefault(false)
+
+    internal fun readDiskCache(audioPath: String, context: Context): LyricsResult? {
         return try {
             val file = diskCacheFile(audioPath, context)
             if (!file.exists()) return null
@@ -117,6 +133,7 @@ object OnlineLyricsRepository {
             val file = diskCacheFile(audioPath, context)
             file.writeText("${result.source.name}\n${result.rawLrc}")
             noneMarker(audioPath, context).delete()
+            LyricsSearchIndex.indexSongLyrics(audioPath, result.lines)
         } catch (e: Exception) {
             Log.w(TAG, "写磁盘歌词缓存失败：${e.message}")
         }
@@ -182,6 +199,19 @@ object OnlineLyricsRepository {
         durationMs: Long = 0L
     ): LyricsResult = withContext(Dispatchers.IO) {
 
+        // Manual override chosen from "Select Lyrics" ALWAYS beats local sidecar / embedded lyrics!
+        if (!forceOnline && hasManualOverride(audioPath, context)) {
+            memoryCache[audioPath]?.takeIf { it.lines.isNotEmpty() && it.source != LyricsSource.NONE }?.let {
+                Log.d(TAG, "使用手动选择的歌词（内存）：$audioPath")
+                return@withContext it
+            }
+            readDiskCache(audioPath, context)?.takeIf { it.lines.isNotEmpty() }?.let { manual ->
+                memoryCache[audioPath] = manual
+                Log.d(TAG, "使用手动选择的歌词（磁盘）：$audioPath")
+                return@withContext manual
+            }
+        }
+
         if (!forceOnline) {
             val local = LrcParser.parse(audioPath)
             if (local.isNotEmpty()) {
@@ -201,13 +231,14 @@ object OnlineLyricsRepository {
                 var res: LyricsResult = disk
                 // 旧缓存里的逐行歌词：每首歌只试一次，看看网易云有没有逐字版本（试过的会记下时间）
                 val wordOn = context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE).getBoolean("word_lyrics_enabled", true)
+                val isGlobal = NeteaseMetadataRepository.isGlobalRegion(context)
                 val meta = SongMetaStore.peek(context, audioPath)
-                if (wordOn && disk.lines.none { it.words != null } && disk.source != LyricsSource.NETEASE && (meta == null || meta.lyricsCheckedAt == 0L)) {
+                if (wordOn && !isGlobal && disk.lines.none { it.words != null } && disk.source != LyricsSource.NETEASE && (meta == null || meta.lyricsCheckedAt == 0L)) {
                     val kw = buildKeyword(title, artist, context)
                     val unknown = context.getString(R.string.unknown_artist)
                     val hasArt = artist.isNotBlank() && artist.trim() != unknown
                     val kws = if (hasArt) listOf(kw, title.trim()).distinct() else listOf(kw)
-                    val (up, st) = tryNeteaseWordLevel(kws, LyricsQuery(title.trim(), artist.trim(), (durationMs / 1000L).toInt()), durationMs, context)
+                    val (up, st) = tryNeteaseWordLevel(audioPath, kws, LyricsQuery(title.trim(), artist.trim(), (durationMs / 1000L).toInt()), durationMs, context)
                     res = up ?: disk.copy(wordInfo = st)
                     if (up != null) writeDiskCache(audioPath, up, context)
                     try {
@@ -243,13 +274,18 @@ object OnlineLyricsRepository {
 
         val prefs = context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
         val sourcePref = prefs.getString("online_lyrics_source", "auto") ?: "auto"
+        val isGlobal = NeteaseMetadataRepository.isGlobalRegion(context)
 
         val searchOrder = when (sourcePref) {
             "163" -> listOf(LyricsSource.NETEASE, LyricsSource.QQ, LyricsSource.KUGOU, LyricsSource.LRCLIB)
             "qq" -> listOf(LyricsSource.QQ, LyricsSource.NETEASE, LyricsSource.KUGOU, LyricsSource.LRCLIB)
             "kugou" -> listOf(LyricsSource.KUGOU, LyricsSource.NETEASE, LyricsSource.QQ, LyricsSource.LRCLIB)
             "lrclib" -> listOf(LyricsSource.LRCLIB, LyricsSource.NETEASE, LyricsSource.QQ, LyricsSource.KUGOU)
-            else -> listOf(LyricsSource.NETEASE, LyricsSource.QQ, LyricsSource.KUGOU, LyricsSource.LRCLIB)
+            else -> if (isGlobal) {
+                listOf(LyricsSource.LRCLIB, LyricsSource.NETEASE, LyricsSource.QQ, LyricsSource.KUGOU)
+            } else {
+                listOf(LyricsSource.NETEASE, LyricsSource.QQ, LyricsSource.KUGOU, LyricsSource.LRCLIB)
+            }
         }
 
         // 先用"歌手 标题"搜；没有合格结果再退回"只搜标题"（歌手名写法不一致时很常见）
@@ -259,7 +295,7 @@ object OnlineLyricsRepository {
         outer@ for (src in searchOrder) {
             for (kw in keywords) {
                 result = when (src) {
-                    LyricsSource.NETEASE -> fetchNeteaseLyrics(kw, query, durationMs, context)
+                    LyricsSource.NETEASE -> fetchNeteaseLyrics(audioPath, kw, query, durationMs, context)
                     LyricsSource.QQ -> fetchQQLyrics(kw, query, durationMs, context)
                     LyricsSource.KUGOU -> fetchKugouLyrics(kw, query, durationMs, context)
                     LyricsSource.LRCLIB -> fetchLrcLibLyrics(kw, query, durationMs, context)
@@ -271,16 +307,16 @@ object OnlineLyricsRepository {
 
         var finalResult = result ?: LyricsResult(emptyList(), LyricsSource.NONE)
 
-        // 逐字歌词：不论用户选的是哪个平台，只要当前歌词是逐行的，就再去网易云试着补一份逐字版本。
-        // （以前只有"网易云排第一"的时候才会尝试逐字，换了平台就全部失效了。）
+        // 逐字歌词：中文模式下无论哪个平台返回逐行歌词，都会再试网易云补逐字；国际模式下命中 LRCLIB 则直接返回，避免无谓跨区请求。
         if (finalResult.lines.isNotEmpty()) {
             val wordLevel = prefs.getBoolean("word_lyrics_enabled", true)
             finalResult = when {
                 !wordLevel -> finalResult.copy(wordInfo = "OFF")
                 finalResult.lines.any { it.words != null } -> finalResult.copy(wordInfo = "HIT")
                 finalResult.source == LyricsSource.NETEASE -> finalResult.copy(wordInfo = "NO_YRC")
+                isGlobal && finalResult.source == LyricsSource.LRCLIB -> finalResult.copy(wordInfo = "GLOBAL_LRC")
                 else -> {
-                    val (upgraded, status) = tryNeteaseWordLevel(keywords, query, durationMs, context)
+                    val (upgraded, status) = tryNeteaseWordLevel(audioPath, keywords, query, durationMs, context)
                     upgraded ?: finalResult.copy(wordInfo = status)
                 }
             }
@@ -312,15 +348,24 @@ object OnlineLyricsRepository {
         try {
             diskCacheFile(audioPath, context).delete()
             noneMarker(audioPath, context).delete()
+            manualMarker(audioPath, context).delete()
             Log.d(TAG, "已清除歌词缓存：$audioPath")
         } catch (e: Exception) {
             Log.w(TAG, "清除磁盘歌词缓存失败：${e.message}")
         }
     }
 
-    fun updateCacheMemoryAndDisk(audioPath: String, result: LyricsResult, context: Context) {
+    fun updateCacheMemoryAndDisk(
+        audioPath: String,
+        result: LyricsResult,
+        context: Context,
+        markManual: Boolean = false
+    ) {
         memoryCache[audioPath] = result
         writeDiskCache(audioPath, result, context)
+        if (markManual && result.source != LyricsSource.NONE && result.rawLrc.isNotBlank()) {
+            try { manualMarker(audioPath, context).writeText("1") } catch (_: Exception) {}
+        }
     }
 
     // ── 各平台：按分数取前 3 个达标候选，依次尝试，不再盲取第一条 ─────────────────────
@@ -334,6 +379,7 @@ object OnlineLyricsRepository {
         durationMs: Long,
         context: Context,
         fetchEnhanced: ((LyricCandidate) -> String?)? = null,
+        onMatchSuccess: ((LyricCandidate) -> Unit)? = null,
         fetchRaw: (LyricCandidate) -> String?
     ): LyricsResult? {
         val wordLevel = context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
@@ -347,6 +393,7 @@ object OnlineLyricsRepository {
                     if (eLines.isNotEmpty() && eLines.any { it.words != null } &&
                         LyricsMatcher.lrcFitsDuration(eLines, durationMs) && !isBanned(source, enhanced, context)) {
                         Log.d(TAG, "$platformName 逐字歌词获取成功：「${cand.title}」${eLines.size} 行")
+                        onMatchSuccess?.invoke(cand)
                         return LyricsResult(eLines, source, enhanced)
                     }
                 }
@@ -360,16 +407,24 @@ object OnlineLyricsRepository {
                 continue
             }
             Log.d(TAG, "$platformName 歌词获取成功：「${cand.title} - ${cand.artist}」${lines.size} 行（得分 ${"%.2f".format(cand.score)}）")
+            onMatchSuccess?.invoke(cand)
             return LyricsResult(lines, source, raw)
         }
         return null
     }
 
-    private fun fetchNeteaseLyrics(keyword: String, q: LyricsQuery, durationMs: Long, context: Context): LyricsResult? {
+    private fun fetchNeteaseLyrics(audioPath: String, keyword: String, q: LyricsQuery, durationMs: Long, context: Context): LyricsResult? {
         return try {
             val ranked = LyricsMatcher.rank(q, NeteaseLyricsFetcher.searchCandidates(context, keyword, 0), context.getString(R.string.unknown_artist))
-            tryRanked("网易云", LyricsSource.NETEASE, ranked, durationMs, context,
-                fetchEnhanced = { NeteaseLyricsFetcher.fetchEnhancedLyric(context, it.id) }) { NeteaseLyricsFetcher.fetchLyric(context, it.id) }
+            tryRanked(
+                "网易云", LyricsSource.NETEASE, ranked, durationMs, context,
+                fetchEnhanced = { NeteaseLyricsFetcher.fetchEnhancedLyric(context, it.id) },
+                onMatchSuccess = { cand ->
+                    cand.id.toLongOrNull()?.let { id ->
+                        NeteaseMetadataRepository.saveMatchedIds(context, audioPath, id, cand.artistId)
+                    }
+                }
+            ) { NeteaseLyricsFetcher.fetchLyric(context, it.id) }
         } catch (e: Exception) {
             Log.w(TAG, "网易云歌词失败：${e.message}"); null
         }
@@ -406,7 +461,7 @@ object OnlineLyricsRepository {
 
     /** 去网易云找这首歌的逐字版本。返回 (结果, 状态)：状态见 [LyricsResult.wordInfo]。 */
     private fun tryNeteaseWordLevel(
-        keywords: List<String>, q: LyricsQuery, durationMs: Long, context: Context
+        audioPath: String, keywords: List<String>, q: LyricsQuery, durationMs: Long, context: Context
     ): Pair<LyricsResult?, String> {
         var sawCandidate = false
         var error = false
@@ -422,6 +477,9 @@ object OnlineLyricsRepository {
                 if (lines.isNotEmpty() && lines.any { it.words != null } &&
                     LyricsMatcher.lrcFitsDuration(lines, durationMs) && !isBanned(LyricsSource.NETEASE, enhanced, context)) {
                     Log.d(TAG, "逐字歌词（网易云）获取成功：「${cand.title}」${lines.size} 行")
+                    cand.id.toLongOrNull()?.let { id ->
+                        NeteaseMetadataRepository.saveMatchedIds(context, audioPath, id, cand.artistId)
+                    }
                     return LyricsResult(lines, LyricsSource.NETEASE, enhanced, "HIT") to "HIT"
                 }
             }

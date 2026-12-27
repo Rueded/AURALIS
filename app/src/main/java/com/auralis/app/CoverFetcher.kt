@@ -125,123 +125,142 @@ object CoverFetcher {
     suspend fun fetchHighResCover(context: Context, title: String, artist: String): Bitmap? =
         withContext(Dispatchers.IO) {
             val keyword = buildKeyword(title, artist)
+            val isGlobal = NeteaseMetadataRepository.isGlobalRegion(context)
 
-            // 第一优先：网易云
-            try {
-                val searchUrl = "https://music.163.com/api/search/get?s=${URLEncoder.encode(keyword, "UTF-8")}&type=1&limit=10"
-                val body = makeNeteaseRequest(context, searchUrl)
-                if (body != null) {
-                    val songs = JSONObject(body).optJSONObject("result")?.optJSONArray("songs")
-                    if (songs != null) {
-                        for (i in 0 until songs.length()) {
-                            val song = songs.getJSONObject(i)
-                            val trackName = song.optString("name")
-                            val artistsArr = song.optJSONArray("artists")
-                            val artistName = if (artistsArr != null && artistsArr.length() > 0) {
-                                artistsArr.optJSONObject(0)?.optString("name") ?: ""
-                            } else ""
+            fun tryNetease(): Bitmap? {
+                return try {
+                    val searchUrl = "https://music.163.com/api/search/get?s=${URLEncoder.encode(keyword, "UTF-8")}&type=1&limit=10"
+                    val body = makeNeteaseRequest(context, searchUrl)
+                    if (body != null) {
+                        val songs = JSONObject(body).optJSONObject("result")?.optJSONArray("songs")
+                        if (songs != null) {
+                            for (i in 0 until songs.length()) {
+                                val song = songs.getJSONObject(i)
+                                val trackName = song.optString("name")
+                                val artistsArr = song.optJSONArray("artists")
+                                val artistName = if (artistsArr != null && artistsArr.length() > 0) {
+                                    artistsArr.optJSONObject(0)?.optString("name") ?: ""
+                                } else ""
 
-                            if (isMatch(title, artist, trackName, artistName)) {
-                                val songId = song.optLong("id")
-                                val albumObj = song.optJSONObject("album")
-                                var picUrl = albumObj?.optString("picUrl")
+                                if (isMatch(title, artist, trackName, artistName)) {
+                                    val songId = song.optLong("id")
+                                    val albumObj = song.optJSONObject("album")
+                                    var picUrl = albumObj?.optString("picUrl")
 
-                                if (!picUrl.isNullOrEmpty()) {
-                                    if (picUrl.startsWith("http://")) picUrl = picUrl.replace("http://", "https://")
-                                    picUrl = if (picUrl.contains("?")) "$picUrl&param=800y800" else "$picUrl?param=800y800"
-                                    val bitmap = downloadBitmap(picUrl)
-                                    if (bitmap != null) return@withContext bitmap
-                                }
+                                    if (!picUrl.isNullOrEmpty()) {
+                                        if (picUrl.startsWith("http://")) picUrl = picUrl.replace("http://", "https://")
+                                        picUrl = if (picUrl.contains("?")) "$picUrl&param=800y800" else "$picUrl?param=800y800"
+                                        val bitmap = downloadBitmap(picUrl)
+                                        if (bitmap != null) return bitmap
+                                    }
 
-                                if (songId > 0) {
-                                    val detailUrl = fetchNeteaseAlbumCoverById(context, songId)
-                                    if (detailUrl != null) {
-                                        val bitmap = downloadBitmap(detailUrl)
-                                        if (bitmap != null) return@withContext bitmap
+                                    if (songId > 0) {
+                                        val detailUrl = fetchNeteaseAlbumCoverById(context, songId)
+                                        if (detailUrl != null) {
+                                            val bitmap = downloadBitmap(detailUrl)
+                                            if (bitmap != null) return bitmap
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    null
+                } catch (e: Exception) {
+                    Log.w(TAG, "网易云封面检索异常: ${e.message}")
+                    null
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "网易云封面检索异常: ${e.message}")
             }
 
-            // 第二优先：QQ音乐
-            try {
-                val qqUrl = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=${URLEncoder.encode(keyword, "UTF-8")}&p=1&n=5&format=json"
-                val req = Request.Builder()
-                    .url(qqUrl)
-                    .addHeader("User-Agent", PC_UA)
-                    .addHeader("Cookie", "pgv_pvi=22038528; pgv_si=s3156287488; os_name=windows;")
-                    .build()
-                val body = client.newCall(req).execute().body?.string()
-                if (body != null) {
-                    val list = JSONObject(body).optJSONObject("data")?.optJSONObject("song")?.optJSONArray("list")
-                    if (list != null) {
-                        for (i in 0 until list.length()) {
-                            val song = list.getJSONObject(i)
-                            val trackName = song.optString("songname")
-                            val artistName = song.optJSONArray("singer")?.optJSONObject(0)?.optString("name") ?: ""
-                            if (isMatch(title, artist, trackName, artistName)) {
-                                val albumId = song.optString("albummid")
-                                if (albumId.isNotEmpty()) {
-                                    val imgUrl = "https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumId.jpg"
-                                    val bitmap = downloadBitmap(imgUrl)
-                                    if (bitmap != null) return@withContext bitmap
+            fun tryQQ(): Bitmap? {
+                return try {
+                    val qqUrl = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=${URLEncoder.encode(keyword, "UTF-8")}&p=1&n=5&format=json"
+                    val req = Request.Builder()
+                        .url(qqUrl)
+                        .addHeader("User-Agent", PC_UA)
+                        .addHeader("Cookie", "pgv_pvi=22038528; pgv_si=s3156287488; os_name=windows;")
+                        .build()
+                    val body = client.newCall(req).execute().use { it.body?.string() }
+                    if (body != null) {
+                        val list = JSONObject(body).optJSONObject("data")?.optJSONObject("song")?.optJSONArray("list")
+                        if (list != null) {
+                            for (i in 0 until list.length()) {
+                                val song = list.getJSONObject(i)
+                                val trackName = song.optString("songname")
+                                val artistName = song.optJSONArray("singer")?.optJSONObject(0)?.optString("name") ?: ""
+                                if (isMatch(title, artist, trackName, artistName)) {
+                                    val albumId = song.optString("albummid")
+                                    if (albumId.isNotEmpty()) {
+                                        val imgUrl = "https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumId.jpg"
+                                        val bitmap = downloadBitmap(imgUrl)
+                                        if (bitmap != null) return bitmap
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            } catch (e: Exception) {}
+                    null
+                } catch (_: Exception) { null }
+            }
 
-            // 第三：iTunes
-            try {
-                val itunesUrl = "https://itunes.apple.com/search?term=${URLEncoder.encode(keyword, "UTF-8")}&media=music&entity=song&limit=5"
-                val req = Request.Builder().url(itunesUrl).build()
-                val body = client.newCall(req).execute().body?.string()
-                if (body != null) {
-                    val results = JSONObject(body).optJSONArray("results")
-                    if (results != null) {
-                        for (i in 0 until results.length()) {
-                            val item = results.getJSONObject(i)
-                            val trackName = item.optString("trackName")
-                            val artistName = item.optString("artistName")
-                            if (isMatch(title, artist, trackName, artistName)) {
-                                val artwork100 = item.optString("artworkUrl100")
-                                if (artwork100.isNotEmpty()) {
-                                    val bitmap = downloadBitmap(artwork100.replace("100x100bb", "800x800bb"))
-                                    if (bitmap != null) return@withContext bitmap
+            fun tryItunes(): Bitmap? {
+                return try {
+                    val itunesUrl = "https://itunes.apple.com/search?term=${URLEncoder.encode(keyword, "UTF-8")}&media=music&entity=song&limit=5"
+                    val req = Request.Builder().url(itunesUrl).build()
+                    val body = client.newCall(req).execute().use { it.body?.string() }
+                    if (body != null) {
+                        val results = JSONObject(body).optJSONArray("results")
+                        if (results != null) {
+                            for (i in 0 until results.length()) {
+                                val item = results.getJSONObject(i)
+                                val trackName = item.optString("trackName")
+                                val artistName = item.optString("artistName")
+                                if (isMatch(title, artist, trackName, artistName)) {
+                                    val artwork100 = item.optString("artworkUrl100")
+                                    if (artwork100.isNotEmpty()) {
+                                        val bitmap = downloadBitmap(artwork100.replace("100x100bb", "800x800bb"))
+                                        if (bitmap != null) return bitmap
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            } catch (e: Exception) {}
+                    null
+                } catch (_: Exception) { null }
+            }
 
-            // 第四：Deezer
-            try {
-                val deezerUrl = "https://api.deezer.com/search?q=${URLEncoder.encode(keyword, "UTF-8")}&limit=5"
-                val req = Request.Builder().url(deezerUrl).build()
-                val body = client.newCall(req).execute().body?.string()
-                if (body != null) {
-                    val data = JSONObject(body).optJSONArray("data")
-                    if (data != null) {
-                        for (i in 0 until data.length()) {
-                            val item = data.getJSONObject(i)
-                            if (isMatch(title, artist, item.optString("title"), item.optJSONObject("artist")?.optString("name") ?: "")) {
-                                val coverXl = item.optJSONObject("album")?.optString("cover_xl")
-                                if (!coverXl.isNullOrEmpty()) {
-                                    val bitmap = downloadBitmap(coverXl)
-                                    if (bitmap != null) return@withContext bitmap
+            fun tryDeezer(): Bitmap? {
+                return try {
+                    val deezerUrl = "https://api.deezer.com/search?q=${URLEncoder.encode(keyword, "UTF-8")}&limit=5"
+                    val req = Request.Builder().url(deezerUrl).build()
+                    val body = client.newCall(req).execute().use { it.body?.string() }
+                    if (body != null) {
+                        val data = JSONObject(body).optJSONArray("data")
+                        if (data != null) {
+                            for (i in 0 until data.length()) {
+                                val item = data.getJSONObject(i)
+                                if (isMatch(title, artist, item.optString("title"), item.optJSONObject("artist")?.optString("name") ?: "")) {
+                                    val coverXl = item.optJSONObject("album")?.optString("cover_xl")
+                                    if (!coverXl.isNullOrEmpty()) {
+                                        val bitmap = downloadBitmap(coverXl)
+                                        if (bitmap != null) return bitmap
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            } catch (e: Exception) {}
+                    null
+                } catch (_: Exception) { null }
+            }
+
+            val providers: List<() -> Bitmap?> = if (isGlobal) {
+                listOf(::tryItunes, ::tryDeezer, ::tryNetease, ::tryQQ)
+            } else {
+                listOf(::tryNetease, ::tryQQ, ::tryItunes, ::tryDeezer)
+            }
+            for (provider in providers) {
+                provider()?.let { return@withContext it }
+            }
 
             null
         }

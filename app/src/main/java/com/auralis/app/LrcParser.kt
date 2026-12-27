@@ -7,7 +7,13 @@ import java.util.Locale
 data class LrcWord(val startMs: Long, val endMs: Long, val text: String)
 
 /** [words] 为空 = 普通逐行歌词；不为空 = 逐字歌词（text 是去掉时间标签后的整行文字）。 */
-data class LrcLine(val timeMs: Long, val text: String, val words: List<LrcWord>? = null, val translation: String? = null)
+data class LrcLine(
+    val timeMs: Long,
+    val text: String,
+    val words: List<LrcWord>? = null,
+    val translation: String? = null,
+    val romanization: String? = null
+)
 
 object LrcParser {
 
@@ -32,8 +38,30 @@ object LrcParser {
     fun parseRaw(raw: String): List<LrcLine> {
         if (raw.isBlank()) return emptyList()
         val explicitOrigFirst = raw.contains(ORIG_FIRST_MARKER)
-        val lines = raw.lines().mapNotNull(::parseSingleLine)
-        return mergeBilingual(lines.sortedBy { it.timeMs }, explicitOrigFirst)
+        val romaEntries = ArrayList<Pair<Long, String>>()
+        val regularLines = ArrayList<LrcLine>()
+        raw.lines().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.contains(ROMA_MARKER)) {
+                val m = STANDARD_RE.find(trimmed)
+                if (m != null) {
+                    val (min, sec, ms, body) = m.destructured
+                    val tMs = min.toLong() * 60_000 + sec.toLong() * 1_000 + ms.padEnd(3, '0').toLong()
+                    val romaText = body.replace(ROMA_MARKER, "").trim()
+                    if (romaText.isNotBlank()) romaEntries.add(tMs to romaText)
+                }
+            } else {
+                parseSingleLine(line)?.let { regularLines.add(it) }
+            }
+        }
+        val merged = mergeBilingual(regularLines.sortedBy { it.timeMs }, explicitOrigFirst)
+        if (romaEntries.isEmpty()) return merged
+        return merged.map { line ->
+            val match = romaEntries.minByOrNull { kotlin.math.abs(it.first - line.timeMs) }
+            if (match != null && kotlin.math.abs(match.first - line.timeMs) <= 50L) {
+                line.copy(romanization = match.second)
+            } else line
+        }
     }
 
     private fun parseSingleLine(line: String): LrcLine? {
@@ -124,6 +152,7 @@ object LrcParser {
     }
 
     private const val ORIG_FIRST_MARKER = "[x-auralis-role:orig-first]"
+    private const val ROMA_MARKER = "[x-auralis-roma]"
 
     private val CREDIT_RE = Regex("""^\s*(作词|作曲|编曲|制作人?|词|曲|混音|母带|录音|监制|Lyrics?|Compos(?:er|ed)|Arrange(?:r|d)?|Produc(?:er|ed))\s*[:：]""", RegexOption.IGNORE_CASE)
 
@@ -315,6 +344,40 @@ object LrcParser {
             val tMs = matchedTimeByRawIdx[idx]
             if (tText != null && tMs != null) {
                 sb.append(ts(tMs)).append(tText).append('\n')
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Merges NetEase `romalrc` phonetic/romanization lines using [ROMA_MARKER] so [parseRaw]
+     * attaches them to matching [LrcLine.romanization] without disturbing bilingual translation pairing.
+     */
+    fun mergeRomanizationRaw(baseRaw: String, romaRaw: String): String {
+        val origEntries = baseRaw.lines().mapNotNull(::parseSingleLine)
+        if (origEntries.isEmpty()) return baseRaw
+        val romas = romaRaw.lines()
+            .mapNotNull(::parseSingleLine)
+            .filter { it.text.trim().let { s -> s.isNotEmpty() && s != "//" } }
+            .sortedBy { it.timeMs }
+        if (romas.isEmpty()) return baseRaw
+
+        fun ts(ms: Long): String =
+            String.format(Locale.US, "[%02d:%02d.%03d]", ms / 60000, (ms / 1000) % 60, ms % 1000)
+
+        val sb = StringBuilder(baseRaw.trimEnd()).append('\n')
+        val used = HashSet<Int>()
+        romas.forEach { r ->
+            var best = -1
+            var bestD = Long.MAX_VALUE
+            for (k in origEntries.indices) {
+                if (k in used) continue
+                val d = kotlin.math.abs(origEntries[k].timeMs - r.timeMs)
+                if (d < bestD) { bestD = d; best = k }
+            }
+            if (best >= 0 && bestD <= 400L) {
+                used.add(best)
+                sb.append(ts(origEntries[best].timeMs)).append(ROMA_MARKER).append(r.text.trim()).append('\n')
             }
         }
         return sb.toString()

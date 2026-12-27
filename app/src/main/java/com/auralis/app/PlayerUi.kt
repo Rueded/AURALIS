@@ -5,6 +5,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -31,7 +32,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Brush
@@ -77,10 +82,11 @@ fun Color.ensureReadableOnDark(minLightness: Float = 0.62f): Color {
         (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt(), hsl
     )
     val hue = hsl[0]
-    val boostedMin = if (hue in 195f..280f) minLightness + 0.08f else minLightness
+    val isNeutral = hsl[1] < 0.08f
+    val boostedMin = if (!isNeutral && hue in 195f..280f) minLightness + 0.08f else minLightness
     if (hsl[2] < boostedMin) {
         hsl[2] = boostedMin
-        if (hsl[1] < 0.35f) hsl[1] = 0.35f // 亮度提上去了，饱和度太低的话顺手也提一点，避免发灰
+        if (!isNeutral && hsl[1] < 0.35f) hsl[1] = 0.35f
     }
     return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
 }
@@ -98,26 +104,36 @@ fun ThinProgressBar(
     onDragStart: () -> Unit,
     onDragChange: (Float) -> Unit,
     onDragEnd: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    chorusRange: ChorusRange? = null,
+    onChorusTap: ((Long) -> Unit)? = null
 ) {
     val display = (if (isDragging) dragProgress else progress).coerceIn(0f, 1f)
     val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
     val thickness by androidx.compose.animation.core.animateFloatAsState(if (isDragging) 4f else 2f, label = "thinTrack")
     val knob by androidx.compose.animation.core.animateFloatAsState(if (isDragging) 7f else 4f, label = "thinKnob")
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val chorusFrac = if (chorusRange != null && durationMs > 0L && chorusRange.startMs in 1L until durationMs) {
+        (chorusRange.startMs.toFloat() / durationMs).coerceIn(0.02f, 0.98f)
+    } else null
+    var snappedToChorus by remember(durationMs, chorusRange) { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth().height(42.dp)) {
         if (isDragging && durationMs > 0) {
+            val bubbleGlass = rememberGlassSurfaceStyle(strong = true)
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .offset(x = (display * (maxWidth.value - 56f)).coerceAtLeast(0f).dp),
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
-                tonalElevation = 4.dp
+                color = bubbleGlass.fill,
+                border = androidx.compose.foundation.BorderStroke(0.75.dp, bubbleGlass.border),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
             ) {
                 Text(
                     formatTime((dragProgress * durationMs).toLong()),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = accentColor
@@ -140,7 +156,44 @@ fun ThinProgressBar(
                         onDragEnd()
                     }
                 )
-                .androidx_pointerInput(onDragStart, onDragChange, onDragEnd)
+                .pointerInput(durationMs, chorusRange) {
+                    detectTapGestures(onTap = { off ->
+                        if (chorusRange != null && durationMs > 0L && chorusRange.startMs in 1L until durationMs && onChorusTap != null) {
+                            val cx = (chorusRange.startMs.toFloat() / durationMs).coerceIn(0.02f, 0.98f) * size.width
+                            if (kotlin.math.abs(off.x - cx) <= 16.dp.toPx()) {
+                                onChorusTap(chorusRange.startMs)
+                                return@detectTapGestures
+                            }
+                        }
+                        onDragStart(); onDragChange((off.x / size.width).coerceIn(0f, 1f)); onDragEnd()
+                    })
+                }
+                .pointerInput(durationMs, chorusFrac) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { off ->
+                            val raw = (off.x / size.width).coerceIn(0f, 1f)
+                            val (snapped, isSnapped) = snapToChorusFraction(raw, chorusFrac, false)
+                            if (isSnapped) {
+                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            }
+                            snappedToChorus = isSnapped
+                            onDragStart()
+                            onDragChange(snapped)
+                        },
+                        onDragEnd = { snappedToChorus = false; onDragEnd() },
+                        onDragCancel = { snappedToChorus = false; onDragEnd() },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val raw = (change.position.x / size.width).coerceIn(0f, 1f)
+                            val (snapped, isSnapped) = snapToChorusFraction(raw, chorusFrac, snappedToChorus)
+                            if (isSnapped && !snappedToChorus) {
+                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            }
+                            snappedToChorus = isSnapped
+                            onDragChange(snapped)
+                        }
+                    )
+                }
         ) {
             val y = size.height * 0.7f
             val knobR = knob.dp.toPx()
@@ -149,6 +202,13 @@ fun ThinProgressBar(
             val x = left + (right - left) * display
             drawLine(trackColor, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(right, y), thickness.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
             drawLine(accentColor, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(x, y), thickness.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
+            if (chorusFrac != null) {
+                val cStart = left + (right - left) * chorusFrac
+                val haloR = if (snappedToChorus) 8.dp.toPx() else 5.5.dp.toPx()
+                val dotR = if (snappedToChorus) 3.8.dp.toPx() else 2.6.dp.toPx()
+                drawCircle(Color.White.copy(alpha = if (snappedToChorus) 0.48f else 0.30f), haloR, Offset(cStart, y))
+                drawCircle(Color.White.copy(alpha = 0.98f), dotR, Offset(cStart, y))
+            }
             drawCircle(accentColor, knobR, androidx.compose.ui.geometry.Offset(x, y))
         }
     }
@@ -197,29 +257,30 @@ fun SidePanelCard(
     headerAction: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val glass = rememberGlassSurfaceStyle()
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(22.dp),
-        color = glass.fill,
-        border = androidx.compose.foundation.BorderStroke(1.dp, glass.border)
+    Box(
+        modifier = modifier.auralisLiquidGlass(
+            shape = RoundedCornerShape(24.dp),
+            tier = AuralisGlassTier.CLEAR
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(glass.highlight, Color.Transparent), endY = 180f))
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     title,
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.90f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 if (headerAction != null) {
                     Row(verticalAlignment = Alignment.CenterVertically, content = headerAction)
@@ -231,30 +292,208 @@ fun SidePanelCard(
     }
 }
 
-/** 右侧"歌曲信息"：每行等高，数量不够时靠 SpaceEvenly 撑满，和左侧队列面板等高对称。 */
+/** Borderless compact Audiophile Spec Dashboard body (safe to embed directly inside any glass container). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SongInfoPanel(spec: AudioSpec?, modifier: Modifier = Modifier) {
-    SidePanelCard(title = stringResource(R.string.song_details_title), modifier = modifier) {
-        if (spec == null) {
-            Text("—", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                verticalArrangement = Arrangement.SpaceEvenly
-            ) {
-                QualityDetailRow(stringResource(R.string.detail_quality), spec.level.label)
-                if (spec.format.isNotBlank()) QualityDetailRow(stringResource(R.string.detail_format), spec.format.uppercase())
-                QualityDetailRow(
-                    stringResource(R.string.detail_sample_rate),
-                    if (spec.sampleRate > 0) "${spec.sampleRate / 1000.0} kHz" else stringResource(R.string.unknown_value)
+fun SongInfoBody(
+    spec: AudioSpec?,
+    modifier: Modifier = Modifier,
+    songMeta: NeteaseTrackMeta? = null,
+    bpm: Int? = null,
+    onOpenReviewsAndSimilar: (() -> Unit)? = null,
+    onWikiTagClick: ((String) -> Unit)? = null
+) {
+    val primary = MaterialTheme.colorScheme.primary.ensureReadableOnDark()
+    if (spec == null) {
+        Text("—", color = Color.White.copy(alpha = 0.6f), modifier = modifier)
+        return
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 1) Hero Quality Badge
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(primary.copy(alpha = 0.16f))
+                .border(0.6.dp, primary.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = spec.level.label.uppercase(),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                maxLines = 1
+            )
+            if (spec.format.isNotBlank()) {
+                Text(
+                    text = spec.formatDisplayName.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.82f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                QualityDetailRow(
-                    stringResource(R.string.detail_bit_depth),
-                    if (spec.bitDepth > 0) "${spec.bitDepth} bit" else stringResource(R.string.bit_depth_unknown)
-                )
-                if (spec.bitRate > 0) QualityDetailRow(stringResource(R.string.detail_bitrate), "${spec.bitRate / 1000} kbps")
             }
         }
+
+        // 2) Compact 2×2 Spec Metric Tiles
+        val sampleStr = if (spec.sampleRate > 0) "${spec.sampleRate / 1000.0} kHz" else "—"
+        val depthStr = if (spec.bitDepth > 0) "${spec.bitDepth} bit" else "—"
+        val rateStr = if (spec.bitRate > 0) "${spec.bitRate / 1000} kbps" else "—"
+        val effectiveBpm = songMeta?.bpm?.takeIf { it > 0 } ?: bpm?.takeIf { it > 0 }
+        val chBpmLabel = if (effectiveBpm != null) "BPM" else stringResource(R.string.detail_channels)
+        val chBpmVal = if (effectiveBpm != null) "$effectiveBpm" else when (spec.channels) {
+            1 -> "Mono"
+            2 -> "Stereo"
+            else -> "${spec.channels} ch"
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AudiophileSpecTile(stringResource(R.string.detail_sample_rate), sampleStr, Modifier.weight(1f))
+            AudiophileSpecTile(stringResource(R.string.detail_bit_depth), depthStr, Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AudiophileSpecTile(stringResource(R.string.detail_bitrate), rateStr, Modifier.weight(1f))
+            AudiophileSpecTile(chBpmLabel, chBpmVal, Modifier.weight(1f))
+        }
+
+        // 3) NetEase Music Wiki & Release tags (shown only when cached/available)
+        val wikiTags = remember(songMeta) {
+            buildList {
+                songMeta?.genres?.forEach { add(it) }
+                songMeta?.moods?.forEach { add(it) }
+                songMeta?.languages?.forEach { add(it) }
+                songMeta?.era?.takeIf { it.isNotBlank() }?.let { add(it) }
+                songMeta?.instruments?.forEach { add(it) }
+                if (songMeta != null && songMeta.publishTimeMs > 0L) {
+                    val year = java.text.SimpleDateFormat("yyyy", java.util.Locale.ROOT)
+                        .format(java.util.Date(songMeta.publishTimeMs))
+                    if (none { it.contains(year) }) add(year)
+                }
+            }.distinct().take(8)
+        }
+        if (wikiTags.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.netease_wiki_title),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White.copy(alpha = 0.68f)
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                wikiTags.forEach { tag ->
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = if (onWikiTagClick != null) 0.11f else 0.09f))
+                            .border(
+                                0.5.dp,
+                                if (onWikiTagClick != null) primary.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.16f),
+                                CircleShape
+                            )
+                            .then(
+                                if (onWikiTagClick != null) Modifier.clickable { onWikiTagClick(tag) }
+                                else Modifier
+                            )
+                            .padding(
+                                start = 9.dp,
+                                end = if (onWikiTagClick != null) 6.dp else 9.dp,
+                                top = 4.dp,
+                                bottom = 4.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = tag,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.92f),
+                            maxLines = 1
+                        )
+                        if (onWikiTagClick != null) {
+                            Icon(
+                                imageVector = Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                tint = primary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (onOpenReviewsAndSimilar != null) {
+            Spacer(Modifier.height(2.dp))
+            AuralisActionButton(
+                text = stringResource(R.string.reviews_similar_title),
+                style = AuralisButtonStyle.TONAL,
+                pill = true,
+                leadingIcon = { Icon(Icons.Filled.Forum, null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.fillMaxWidth().height(38.dp),
+                onClick = onOpenReviewsAndSimilar
+            )
+        }
+    }
+}
+
+/** 右侧"歌曲信息"：紧凑发烧音频仪表盘（音质徽章 + 2×2 核心指标 + 网易云乐理百科标签）。 */
+@Composable
+fun SongInfoPanel(
+    spec: AudioSpec?,
+    modifier: Modifier = Modifier,
+    songMeta: NeteaseTrackMeta? = null,
+    bpm: Int? = null,
+    onOpenReviewsAndSimilar: (() -> Unit)? = null,
+    onWikiTagClick: ((String) -> Unit)? = null
+) {
+    SidePanelCard(title = stringResource(R.string.song_details_title), modifier = modifier) {
+        SongInfoBody(
+            spec = spec,
+            songMeta = songMeta,
+            bpm = bpm,
+            onOpenReviewsAndSimilar = onOpenReviewsAndSimilar,
+            onWikiTagClick = onWikiTagClick,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun AudiophileSpecTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.56f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White.copy(alpha = 0.94f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -269,7 +508,6 @@ fun InlineOverlayCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val glass = rememberGlassSurfaceStyle(strong = true)
     val hasSubDialog = GlassBackdropTracker.activeDialogCount.intValue > 0
     val subDialogBlur by animateFloatAsState(
         targetValue = if (hasSubDialog) 24f else 0f,
@@ -282,7 +520,7 @@ fun InlineOverlayCard(
         label = "inlineCardSubScale"
     )
     val scrimAlpha by animateFloatAsState(
-        targetValue = if (hasSubDialog) 0.48f else 0.34f,
+        targetValue = if (hasSubDialog) 0.42f else 0.28f,
         animationSpec = tween(220, easing = FastOutSlowInEasing),
         label = "inlineCardScrimAlpha"
     )
@@ -301,7 +539,7 @@ fun InlineOverlayCard(
                 ) { onDismiss() },
             contentAlignment = Alignment.BottomCenter
         ) {
-            Surface(
+            Box(
                 modifier = modifier
                     .animateEnterExit(
                         enter = slideInVertically(
@@ -333,21 +571,18 @@ fun InlineOverlayCard(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(12.dp)
+                    .auralisLiquidGlass(shape = RoundedCornerShape(28.dp), tier = AuralisGlassTier.REGULAR)
                     .clickable(
                         indication = null,
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                    ) { /* 吞掉点击，别穿透到遮罩 */ },
-                shape = RoundedCornerShape(26.dp),
-                color = glass.fill,
-                border = androidx.compose.foundation.BorderStroke(1.dp, glass.border),
-                shadowElevation = 16.dp
+                    ) { /* 吞掉点击，别穿透到遮罩 */ }
             ) {
-                Column(
-                    modifier = Modifier
-                        .background(Brush.verticalGradient(listOf(glass.highlight, Color.Transparent), endY = 240f))
-                        .padding(horizontal = 22.dp, vertical = 18.dp),
-                    content = content
-                )
+                CompositionLocalProvider(LocalContentColor provides Color.White.copy(alpha = 0.94f)) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp),
+                        content = content
+                    )
+                }
             }
         }
     }
@@ -446,7 +681,7 @@ fun TransportIconButton(
     if (description != null) {
         TooltipBox(
             positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-            tooltip = { PlainTooltip { Text(description) } },
+            tooltip = { AuralisGlassTooltip(description) },
             state = rememberTooltipState()
         ) { body() }
     } else body()
@@ -484,7 +719,7 @@ fun PlayerTutorialCard(
         Spacer(Modifier.height(10.dp))
         listOf(
             Icons.Filled.TouchApp to R.string.tutorial_cover,
-            Icons.Filled.SwapHoriz to R.string.tutorial_swipe_pages,
+            Icons.Filled.GraphicEq to R.string.tutorial_swipe_pages,
             Icons.Filled.Subtitles to R.string.tutorial_mini_lyric,
             Icons.Filled.Tune to R.string.tutorial_tools,
             Icons.Filled.ExpandMore to R.string.tutorial_close,
@@ -521,20 +756,26 @@ fun HomeTutorialOverlay(
     onFinish: () -> Unit
 ) {
     InlineOverlayCard(visible = visible, onDismiss = onSkip) {
-        val pagerState = rememberPagerState(pageCount = { 2 })
-        val scope = rememberCoroutineScope()
         val pages = listOf(
             listOf(
                 Triple(Icons.Filled.ViewCarousel, R.string.tutorial_home_tab_title, R.string.tutorial_home_tab_desc),
-                Triple(Icons.Filled.MyLocation, R.string.tutorial_home_jump_title, R.string.tutorial_home_jump_desc),
-                Triple(Icons.Filled.ManageSearch, R.string.tutorial_home_search_title, R.string.tutorial_home_search_desc)
+                Triple(Icons.Filled.ManageSearch, R.string.tutorial_home_search_title, R.string.tutorial_home_search_desc),
+                Triple(Icons.Filled.MyLocation, R.string.tutorial_home_jump_title, R.string.tutorial_home_jump_desc)
             ),
             listOf(
                 Triple(Icons.Filled.PlayCircle, R.string.tutorial_home_player_title, R.string.tutorial_home_player_desc),
+                Triple(Icons.Filled.Forum, R.string.tutorial_home_wiki_title, R.string.tutorial_home_wiki_desc),
+                Triple(Icons.Filled.Nfc, R.string.tutorial_home_nfc_title, R.string.tutorial_home_nfc_desc)
+            ),
+            listOf(
                 Triple(Icons.Filled.HighQuality, R.string.tutorial_home_audio_title, R.string.tutorial_home_audio_desc),
+                Triple(Icons.Filled.Subtitles, R.string.tutorial_home_lyrics_title, R.string.tutorial_home_lyrics_desc),
                 Triple(Icons.Filled.CloudSync, R.string.tutorial_home_sync_title, R.string.tutorial_home_sync_desc)
             )
         )
+        val pagerState = rememberPagerState(pageCount = { pages.size })
+        val scope = rememberCoroutineScope()
+        val lastPageIdx = pages.lastIndex
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -618,7 +859,7 @@ fun HomeTutorialOverlay(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                repeat(2) { idx ->
+                repeat(pages.size) { idx ->
                     val active = pagerState.currentPage == idx
                     Box(
                         modifier = Modifier
@@ -635,14 +876,14 @@ fun HomeTutorialOverlay(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (pagerState.currentPage > 0) {
-                    TextButton(onClick = { scope.launch { pagerState.animateScrollToPage(0) } }) {
+                    TextButton(onClick = { scope.launch { pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0)) } }) {
                         Text(stringResource(R.string.tutorial_prev))
                     }
                 }
                 Button(
                     onClick = {
-                        if (pagerState.currentPage < 1) {
-                            scope.launch { pagerState.animateScrollToPage(1) }
+                        if (pagerState.currentPage < lastPageIdx) {
+                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                         } else {
                             onFinish()
                         }
@@ -650,7 +891,7 @@ fun HomeTutorialOverlay(
                 ) {
                     Text(
                         stringResource(
-                            if (pagerState.currentPage < 1) R.string.tutorial_next
+                            if (pagerState.currentPage < lastPageIdx) R.string.tutorial_next
                             else R.string.tutorial_start
                         )
                     )
@@ -706,7 +947,7 @@ fun SleepTimerContent(
                     Text(stringResource(R.string.action_cancel_timer), maxLines = 1, softWrap = false)
                 }
             }
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), thickness = 0.5.dp, color = Color.White.copy(alpha = 0.08f))
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -714,9 +955,9 @@ fun SleepTimerContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(stringResource(R.string.sleep_finish_song), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            Switch(checked = finishSong, onCheckedChange = { finishSong = it; prefs.edit().putBoolean("sleep_finish_song", it).apply() })
+            AuralisSwitch(checked = finishSong, onCheckedChange = { finishSong = it; prefs.edit().putBoolean("sleep_finish_song", it).apply() })
         }
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), thickness = 0.5.dp, color = Color.White.copy(alpha = 0.08f))
         val presets = listOf(
             15 to stringResource(R.string.sleep_15min),
             30 to stringResource(R.string.sleep_30min),
@@ -731,31 +972,34 @@ fun SleepTimerContent(
         ) {
             presets.forEach { (minutes, label) ->
                 val isMatch = sleepTimerSeconds in ((minutes * 60L - 59)..(minutes * 60L))
-                PlayerToolChip(
+                AuralisChip(
                     label = label,
                     selected = isMatch,
                     onClick = { onSetSleepTimer(minutes * 60L); onClose() }
                 )
             }
         }
-        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), thickness = 0.5.dp, color = Color.White.copy(alpha = 0.08f))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
+            AuralisTextField(
                 value = customMinutes,
                 onValueChange = { if (it.isEmpty() || it.all { char -> char.isDigit() }) customMinutes = it },
-                label = { Text(stringResource(R.string.custom_minutes_label)) },
+                label = stringResource(R.string.custom_minutes_label),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                     keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
                 ),
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.weight(1f)
             )
-            Button(
+            AuralisActionButton(
+                text = stringResource(R.string.action_confirm),
+                style = AuralisButtonStyle.PRIMARY,
+                enabled = customMinutes.isNotEmpty(),
+                height = 50.dp,
                 onClick = {
                     val mins = customMinutes.toLongOrNull()
                     if (mins != null && mins > 0) {
@@ -764,12 +1008,8 @@ fun SleepTimerContent(
                     } else {
                         Toast.makeText(context, context.getString(R.string.invalid_minutes_input), Toast.LENGTH_SHORT).show()
                     }
-                },
-                enabled = customMinutes.isNotEmpty(),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text(stringResource(R.string.action_confirm))
-            }
+                }
+            )
         }
     }
 }
@@ -795,8 +1035,8 @@ private fun Modifier.coverStyled(corner: Dp, glowColor: Color): Modifier = compo
             .clip(RoundedCornerShape(corner))
 
         CoverStyle.VINYL -> {
-            // 黑胶：播放时匀速旋转（约 20 秒一圈）；拖动进度条仅在 graphicsLayer 绘制阶段读取搓盘角度，
-            // 完全不触发封面 Image/Shadow 重组或 RenderNode 重建，彻底杜绝拖动闪烁。
+            // 1A 旗舰经典微纹黑胶 + 极小透光晶孔：外缘 22% 烟熏微纹黑胶音轨环 + 完整居中圆形高清封面 +
+            // 精致拉丝钛金属细环与真镂空 5.5% 透光中孔（BlendMode.Clear 透出背后流动极光，绝不挡脸），并带电机惯性缓停。
             val scrub = LocalCoverScrubState.current
             val baseAngle = remember { Animatable(0f) }
             LaunchedEffect(playing, scrub) {
@@ -814,40 +1054,113 @@ private fun Modifier.coverStyled(corner: Dp, glowColor: Color): Modifier = compo
                                 lastDragDeg = 0f
                             }
                             if (playing) {
-                                while (isActive) baseAngle.animateTo(baseAngle.value + 360f, tween(20000, easing = LinearEasing))
+                                while (isActive) {
+                                    val normalized = ((baseAngle.value % 360f) + 360f) % 360f
+                                    baseAngle.snapTo(normalized)
+                                    baseAngle.animateTo(normalized + 360f, tween(20000, easing = LinearEasing))
+                                }
+                            } else {
+                                // 暂停时电机惯性柔滑收尾
+                                val cur = baseAngle.value
+                                baseAngle.animateTo(
+                                    cur + 9f,
+                                    tween(420, easing = FastOutSlowInEasing)
+                                )
                             }
                         }
                     }
             }
             Modifier
-                .shadow(22.dp, CircleShape, spotColor = glowColor.copy(alpha = 0.40f))
+                .shadow(24.dp, CircleShape, spotColor = glowColor.copy(alpha = 0.42f))
                 .clip(CircleShape)
-                .drawWithContent {
-                    drawContent()
-                    // 不随唱片转动的部分：一道固定的高光 + 中心标签 + 轴孔
-                    val r = size.minDimension / 2f
-                    drawCircle(
-                        brush = Brush.sweepGradient(
-                            listOf(Color.Transparent, Color.White.copy(alpha = 0.14f), Color.Transparent, Color.White.copy(alpha = 0.09f), Color.Transparent),
-                            center
-                        ),
-                        radius = r
-                    )
-                    drawCircle(Color.Black.copy(alpha = 0.88f), r * 0.13f)
-                    drawCircle(Color.White.copy(alpha = 0.45f), r * 0.13f, style = Stroke(width = 2f))
-                    drawCircle(Color.Black, r * 0.035f)
-                }
                 .graphicsLayer {
-                    val dragDeg = if (scrub.isDragging) scrub.dragDeltaProgress * 1800f else 0f
-                    rotationZ = (baseAngle.value + dragDeg) % 360f
+                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                 }
                 .drawWithContent {
-                    drawContent()
-                    // 跟着唱片转动的纹路
                     val r = size.minDimension / 2f
-                    listOf(0.32f, 0.44f, 0.56f, 0.68f, 0.80f, 0.92f).forEach { k ->
-                        drawCircle(Color.Black.copy(alpha = 0.10f), r * k, style = Stroke(width = 1.2f))
+                    val angleDeg = (baseAngle.value + if (scrub.isDragging) scrub.dragDeltaProgress * 1800f else 0f) % 360f
+
+                    // 1) 旋转层：黑胶深空基底 + 外缘微纹音轨 + 居中 78% 圆形高清封面
+                    rotate(degrees = angleDeg, pivot = center) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.0f to Color(0xFF141821),
+                                0.76f to Color(0xFF0A0C12),
+                                0.94f to Color(0xFF181D27),
+                                1.0f to Color(0xFF080A0E),
+                                center = center,
+                                radius = r
+                            ),
+                            radius = r
+                        )
+                        val grooveStroke = 0.65.dp.toPx()
+                        listOf(0.80f, 0.832f, 0.864f, 0.896f, 0.928f, 0.960f).forEach { k ->
+                            drawCircle(Color.White.copy(alpha = 0.075f), r * k, style = Stroke(width = grooveStroke))
+                        }
+                        val artR = r * 0.78f
+                        val artPath = androidx.compose.ui.graphics.Path().apply {
+                            addOval(
+                                androidx.compose.ui.geometry.Rect(
+                                    center.x - artR, center.y - artR,
+                                    center.x + artR, center.y + artR
+                                )
+                            )
+                        }
+                        clipPath(artPath) {
+                            scale(0.78f, 0.78f, pivot = center) {
+                                this@drawWithContent.drawContent()
+                            }
+                        }
+                        drawCircle(Color.White.copy(alpha = 0.22f), artR, style = Stroke(width = 0.9.dp.toPx()))
                     }
+
+                    // 2) 固定光学层：45° 对角摄影棚高光反光 + 外圈镜面细边 + 极小透光晶孔配拉丝钛金属细环
+                    rotate(degrees = -42f, pivot = center) {
+                        drawCircle(
+                            brush = Brush.sweepGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.16f),
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.11f),
+                                    Color.Transparent
+                                ),
+                                center = center
+                            ),
+                            radius = r
+                        )
+                    }
+                    drawCircle(
+                        brush = Brush.linearGradient(
+                            listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.06f)),
+                            start = Offset(0f, 0f),
+                            end = Offset(size.width, size.height)
+                        ),
+                        radius = r - 0.5.dp.toPx(),
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+
+                    // 中心拉丝钛金属微环（保留完整封面贯穿盘心，不挖空露单色底）
+                    val collarR = r * 0.075f
+                    val innerR = r * 0.032f
+                    drawCircle(
+                        brush = Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.62f),
+                                Color(0xFFB0BCCB).copy(alpha = 0.28f),
+                                Color.White.copy(alpha = 0.50f)
+                            ),
+                            start = Offset(center.x - collarR, center.y - collarR),
+                            end = Offset(center.x + collarR, center.y + collarR)
+                        ),
+                        radius = collarR,
+                        style = Stroke(width = 1.1.dp.toPx())
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.24f),
+                        radius = innerR,
+                        style = Stroke(width = 0.75.dp.toPx())
+                    )
                 }
         }
 
@@ -909,9 +1222,7 @@ fun CoverLyricsSegmentedControl(
         modifier = modifier
             .width(segW * 2 + 6.dp)
             .height(40.dp)
-            .clip(shape)
-            .background(c.container)
-            .border(1.dp, c.border, shape)
+            .auralisLiquidGlass(shape = shape, tier = AuralisGlassTier.CLEAR)
             .padding(3.dp)
     ) {
         Box(
@@ -1057,15 +1368,14 @@ fun LyricsSourceChip(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null
             ) { onDismiss() },
-        shape = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
         color = glass.fill,
-        border = androidx.compose.foundation.BorderStroke(1.dp, glass.border),
-        shadowElevation = 10.dp
+        border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier
-                .background(Brush.verticalGradient(listOf(glass.highlight, Color.Transparent), endY = 120f))
-                .padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -1079,21 +1389,27 @@ fun LyricsSourceChip(
                 Text(
                     stringResource(R.string.lyrics_source_label),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = Color.White.copy(alpha = 0.62f)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(platform, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(
+                        platform,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1
+                    )
                     Spacer(Modifier.width(8.dp))
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (wordLevel) primary.copy(alpha = 0.20f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                        color = if (wordLevel) primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f)
                     ) {
                         Text(
                             stringResource(if (wordLevel) R.string.lyrics_mode_word else R.string.lyrics_mode_line),
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (wordLevel) primary.ensureReadableOnDark() else MaterialTheme.colorScheme.onSurfaceVariant
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (wordLevel) primary.ensureReadableOnDark() else Color(0xFFD6DFEE)
                         )
                     }
                 }
@@ -1101,7 +1417,7 @@ fun LyricsSourceChip(
                     Text(
                         note,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                        color = Color.White.copy(alpha = 0.58f)
                     )
                 }
             }
@@ -1167,6 +1483,8 @@ fun LyricLineItem(
     activeColor: Color = Color.White,
     words: List<LrcWord>? = null,
     translation: String? = null,
+    romanization: String? = null,
+    showRomanization: Boolean = true,
     positionProvider: (() -> Long)? = null,
     showTime: Boolean = true,
     allowBlur: Boolean = true,
@@ -1174,27 +1492,40 @@ fun LyricLineItem(
     onSeek: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
+    val clampedDist = blurDistance.coerceAtLeast(0)
+    // Apple Music 级大光圈渐进景深（Live Lyrics DOF）：
+    // 当前行 1.06x 锐利亮白微辉光；非当前行随行距呈大光圈渐进虚化（2.4 -> 5.2 -> 8.4 -> 11.8dp）与纵深缩放；
+    // 手指滑动找词时瞬间全屏解焦变清晰。
+    val targetScale = when {
+        isCurrent -> 1.06f
+        isPausedForInteraction -> 0.97f
+        else -> (0.95f - clampedDist.coerceAtMost(4) * 0.022f).coerceAtLeast(0.86f)
+    }
     val scale by animateFloatAsState(
-        if (isCurrent) 1.07f else 0.97f,
-        spring(dampingRatio = 0.72f, stiffness = 360f),
+        targetScale,
+        spring(dampingRatio = 0.74f, stiffness = 340f),
         label = "lyricScale"
     )
-    val clampedDist = blurDistance.coerceAtLeast(0)
     val alpha by animateFloatAsState(
         when {
             isCurrent -> 1f
-            isPausedForInteraction -> 0.78f
-            !allowBlur -> (0.64f - clampedDist.coerceAtMost(4) * 0.055f).coerceAtLeast(0.36f)
-            clampedDist == 0 -> 0.72f
-            else -> (0.52f - (clampedDist - 1).coerceAtMost(4) * 0.07f).coerceAtLeast(0.22f)
+            isPausedForInteraction -> 0.84f
+            !allowBlur -> (0.64f - clampedDist.coerceAtMost(4) * 0.07f).coerceAtLeast(0.32f)
+            clampedDist == 0 -> 0.70f
+            clampedDist == 1 -> 0.48f
+            clampedDist == 2 -> 0.30f
+            clampedDist == 3 -> 0.18f
+            else -> 0.10f
         },
         tween(240),
         label = "lyricAlpha"
     )
-    val targetBlurDp = if (isCurrent || isPausedForInteraction || !allowBlur || clampedDist <= 0) {
-        0.dp
-    } else {
-        (0.85f + (clampedDist - 1).coerceAtMost(4) * 0.90f).dp
+    val targetBlurDp = when {
+        isCurrent || isPausedForInteraction || !allowBlur || clampedDist <= 0 -> 0.dp
+        clampedDist == 1 -> 2.4.dp
+        clampedDist == 2 -> 5.2.dp
+        clampedDist == 3 -> 8.4.dp
+        else -> 11.8.dp
     }
     val inactiveBlur by animateDpAsState(
         targetValue = targetBlurDp,
@@ -1252,7 +1583,24 @@ fun LyricLineItem(
                         else Modifier
                     )
             ) {
-            if (isCurrent && words != null && positionProvider != null) {
+                if (showRomanization && !romanization.isNullOrBlank()) {
+                    Text(
+                        text = romanization,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                        fontSize = (fontSizeSp * 0.62f).coerceIn(10f, 14f).sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = (fontSizeSp * 0.62f + 4).sp,
+                        style = androidx.compose.ui.text.TextStyle(
+                            color = Color.White.copy(alpha = if (isCurrent) 0.72f else alpha * 0.68f),
+                            shadow = androidx.compose.ui.graphics.Shadow(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                offset = androidx.compose.ui.geometry.Offset(0f, 1f),
+                                blurRadius = 4f
+                            )
+                        )
+                    )
+                }
+                if (isCurrent && words != null && positionProvider != null) {
                 // 逐字歌词：当前行按演唱进度逐字点亮（已唱完的字最亮，正在唱的字渐亮，没唱到的字偏暗）
                 WordSyncText(
                     words = words,
@@ -1335,17 +1683,15 @@ private fun AudioBadgePill(
     onClick: (() -> Unit)?
 ) {
     val c = controlColors()
-    val dotColor = accentColor.ensureReadableOnDark(minLightness = 0.68f)
-    val borderColor = c.selectedBorder.takeIf { it.alpha > 0f } ?: c.border
+    val dotColor = accentColor
+    val pillShape = RoundedCornerShape(9.dp)
 
-    Surface(
+    Box(
         modifier = Modifier
             .height(PLAYER_CHIP_HEIGHT)
-            .clip(RoundedCornerShape(8.dp))
+            .auralisLiquidGlass(shape = pillShape, tier = AuralisGlassTier.CLEAR)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
-        shape = RoundedCornerShape(8.dp),
-        color = Color.Transparent,
-        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor)
+        contentAlignment = Alignment.Center
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -1369,75 +1715,22 @@ private fun AudioBadgePill(
     }
 }
 
-/** 倍速芯片：优先使用播放器内磨砂玻璃底板（由调用方提供 onOpenSheet），不再弹出系统级白/黑块弹窗 */
+/** 倍速芯片：点击打开播放器内统一 Liquid Glass 倍速调节底板。 */
 @Composable
 fun SpeedControlChip(
     playbackSpeed: Float,
-    onSpeedSelected: (Float) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSpeedSelected: (Float) -> Unit,
     modifier: Modifier = Modifier,
     onOpenSheet: (() -> Unit)? = null
 ) {
-    var showDialog by remember { mutableStateOf(false) }
     val label = if (playbackSpeed == 1.0f) "1.0x" else String.format("%.2fx", playbackSpeed)
 
     Box(modifier = modifier) {
         PlayerToolChip(
             label = label,
             selected = playbackSpeed != 1.0f,
-            onClick = { if (onOpenSheet != null) onOpenSheet() else showDialog = true }
+            onClick = { onOpenSheet?.invoke() }
         )
-
-        if (showDialog) {
-            var tempSpeed by remember { mutableFloatStateOf(playbackSpeed) }
-
-            AlertDialog(
-                onDismissRequest = { showDialog = false },
-                shape = RoundedCornerShape(24.dp),
-                containerColor = rememberGlassSurfaceStyle(strong = true).fill,
-                tonalElevation = 0.dp,
-                title = { Text(stringResource(R.string.playback_speed_title), fontWeight = FontWeight.Bold) },
-                text = {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            stringResource(R.string.current_speed_label, String.format("%.2fx", tempSpeed)),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        val speedSliderLabel = stringResource(R.string.a11y_playback_speed_slider)
-                        Slider(
-                            value = tempSpeed,
-                            onValueChange = {
-                                tempSpeed = it
-                                onSpeedSelected(it) // 实时反馈调节
-                            },
-                            valueRange = 0.5f..2.0f,
-                            modifier = Modifier.semantics {
-                                contentDescription = speedSliderLabel
-                                stateDescription = String.format("%.2fx", tempSpeed)
-                            }
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            stringResource(R.string.natural_speed_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
-
-                    TextButton(onClick = { showDialog = false }) { Text(stringResource(R.string.action_done), maxLines = 1, softWrap = false) }
-                },
-                dismissButton = {
-                    TextButton(onClick = {
-                        tempSpeed = 1.0f
-                        onSpeedSelected(1.0f)
-                    }) { Text(stringResource(R.string.action_reset_1x), maxLines = 1, softWrap = false) }
-                }
-            )
-        }
     }
 }
 
@@ -1488,7 +1781,7 @@ fun ArtistChips(
                 name,
                 modifier = Modifier.widthIn(max = maxChipWidth),
                 style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                color = if (LocalControlStyle.current == ControlStyle.SOLID) c.content else c.selectedContent.copy(alpha = 0.88f),
+                color = c.selectedContent.copy(alpha = 0.88f),
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -1496,7 +1789,7 @@ fun ArtistChips(
             Text(
                 " ›",
                 style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                color = (if (LocalControlStyle.current == ControlStyle.SOLID) c.content else c.selectedContent).copy(alpha = 0.55f)
+                color = c.selectedContent.copy(alpha = 0.55f)
             )
         }
     }
@@ -1522,7 +1815,7 @@ fun ArtistChips(
  * 纯图标的工具按钮（圆形）：长按显示功能说明（Material 3 自带的 Tooltip），选中时用主题色高亮。
  * 全屏播放器里不再用"收藏 / 更多"这种带文字的胶囊，省空间，也和切换条的新风格一致。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ToolIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1533,32 +1826,44 @@ fun ToolIconButton(
     tint: Color? = null
 ) {
     val c = controlColors()
+    val tooltipState = rememberTooltipState()
+    val scope = rememberCoroutineScope()
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(description) } },
-        state = rememberTooltipState()
+        tooltip = { AuralisGlassTooltip(description) },
+        state = tooltipState,
+        focusable = false,
+        enableUserInput = false
     ) {
-        Surface(
-            onClick = onClick,
-            modifier = modifier.size(40.dp),
-            shape = CircleShape,
-            color = if (selected) c.selectedContainer else c.container,
-            border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) c.selectedBorder else c.border)
+        Box(
+            modifier = modifier
+                .size(44.dp)
+                .auralisLiquidGlass(shape = CircleShape, tier = AuralisGlassTier.CLEAR, selected = selected)
+                .semantics {
+                    contentDescription = description
+                    role = androidx.compose.ui.semantics.Role.Button
+                }
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = ripple(bounded = true),
+                    onClick = onClick,
+                    onLongClick = { scope.launch { tooltipState.show() } }
+                ),
+            contentAlignment = Alignment.Center
         ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                Icon(
-                    icon,
-                    contentDescription = description,
-                    modifier = Modifier.size(20.dp),
-                    tint = tint ?: if (selected) c.selectedContent else c.content
-                )
-            }
+            Icon(
+                icon,
+                contentDescription = description,
+                modifier = Modifier.size(20.dp),
+                tint = tint ?: if (selected) c.selectedContent else c.content
+            )
         }
     }
 }
 
-/** 带长按说明的普通图标按钮：右上角 "<" 展开区里所有没有文字的按钮都用它。 */
-@OptIn(ExperimentalMaterial3Api::class)
+/** 带长按说明的图标按钮：禁用 TooltipBox 抢占短按手势，确保 48dp 热区短按零延迟直达，长按弹出统一毛玻璃气泡。 */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun TipIconButton(
     description: String,
@@ -1566,12 +1871,34 @@ fun TipIconButton(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val tooltipState = rememberTooltipState()
+    val scope = rememberCoroutineScope()
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(description) } },
-        state = rememberTooltipState()
+        tooltip = { AuralisGlassTooltip(description) },
+        state = tooltipState,
+        focusable = false,
+        enableUserInput = false
     ) {
-        IconButton(onClick = onClick, modifier = modifier, content = content)
+        Box(
+            modifier = modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(CircleShape)
+                .semantics {
+                    contentDescription = description
+                    role = androidx.compose.ui.semantics.Role.Button
+                }
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = ripple(bounded = false, radius = 22.dp),
+                    onClick = onClick,
+                    onLongClick = { scope.launch { tooltipState.show() } }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            content()
+        }
     }
 }
 
@@ -1617,12 +1944,11 @@ fun CollapsibleToolsHost(
                 shrinkTowards = Alignment.End
             )
         ) {
-            val maxW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 140).coerceAtLeast(150).dp
-            Surface(
-                shape = CircleShape,
-                color = glass.fill,
-                border = androidx.compose.foundation.BorderStroke(1.dp, glass.border),
-                modifier = Modifier.padding(end = 4.dp)
+            val maxW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 196).coerceAtLeast(136).dp
+            Box(
+                modifier = Modifier
+                    .padding(end = 4.dp)
+                    .auralisLiquidGlass(shape = CircleShape, tier = AuralisGlassTier.CLEAR)
             ) {
                 Row(
                     modifier = Modifier
@@ -1714,7 +2040,6 @@ fun PlayerTitleSection(
 }
 
 /** 播放器底部工具芯片 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerToolChip(
     label: String,
@@ -1724,15 +2049,15 @@ fun PlayerToolChip(
     icon: @Composable (() -> Unit)? = null
 ) {
     val c = controlColors()
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(40.dp),
-        shape = RoundedCornerShape(20.dp),
-        color = if (selected) c.selectedContainer else c.container,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) c.selectedBorder else c.border)
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .auralisLiquidGlass(shape = RoundedCornerShape(20.dp), tier = AuralisGlassTier.CLEAR, selected = selected)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp),
+        contentAlignment = Alignment.Center
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -1763,13 +2088,13 @@ fun NoLyricsEmptyState(
                 Icons.Filled.Subtitles,
                 null,
                 modifier = Modifier.size(48.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(0.5f)
+                tint = Color.White.copy(0.45f)
             )
             Spacer(Modifier.height(12.dp))
-            Text(message, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            Text(message, style = MaterialTheme.typography.titleMedium, color = Color.White.copy(0.84f), textAlign = TextAlign.Center)
             if (hint != null) {
                 Spacer(Modifier.height(6.dp))
-                Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f), textAlign = TextAlign.Center)
+                Text(hint, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.58f), textAlign = TextAlign.Center)
             }
         }
     }
@@ -1828,22 +2153,24 @@ fun PlaylistQueueRow(
     title: String,
     artist: String?,
     isPlaying: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPlaybackActive: Boolean = isPlaying
 ) {
     val cc = controlColors()
+    val primary = MaterialTheme.colorScheme.primary
     val highlightColor = Color.White
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        color = if (isPlaying) Color.Black.copy(alpha = 0.24f) else Color.Transparent,
-        border = if (isPlaying) androidx.compose.foundation.BorderStroke(1.dp, highlightColor.copy(alpha = 0.34f)) else null
+        color = if (isPlaying) primary.copy(alpha = 0.16f) else Color.Transparent,
+        border = if (isPlaying) androidx.compose.foundation.BorderStroke(0.5.dp, primary.copy(alpha = 0.36f)) else null
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isPlaying) {
-                AnimatedEqIcon(isPlaying = true, tint = highlightColor, modifier = Modifier.width(24.dp))
+                AnimatedEqIcon(isPlaying = isPlaybackActive, tint = highlightColor, modifier = Modifier.width(24.dp))
             } else {
                 Text(
                     "$index",
@@ -1968,21 +2295,25 @@ fun CollapsibleOutputDevicePill(
 
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(labelText) } },
+        tooltip = { AuralisGlassTooltip(labelText) },
         state = rememberTooltipState()
     ) {
-        Surface(
-            onClick = {
-                reExpandTick++
-                onOpenDeviceSheet()
-            },
-            shape = CircleShape,
-            color = if (bpStatus.active) Color(0xFF0E2419).copy(alpha = 0.84f) else cc.container,
-            border = androidx.compose.foundation.BorderStroke(
-                width = if (bpStatus.active) 1.1.dp else 1.dp,
-                color = if (bpStatus.active) emeraldLive.copy(alpha = 0.55f) else cc.border
-            ),
-            modifier = modifier.height(34.dp)
+        Box(
+            modifier = modifier
+                .height(34.dp)
+                .auralisLiquidGlass(
+                    shape = CircleShape,
+                    tier = AuralisGlassTier.CLEAR,
+                    tintOverride = if (bpStatus.active) Color(0xFF0E2B1E).copy(alpha = 0.72f) else null
+                )
+                .then(
+                    if (bpStatus.active) Modifier.border(0.9.dp, emeraldLive.copy(alpha = 0.50f), CircleShape) else Modifier
+                )
+                .clickable {
+                    reExpandTick++
+                    onOpenDeviceSheet()
+                },
+            contentAlignment = Alignment.Center
         ) {
             Row(
                 modifier = Modifier
@@ -2099,78 +2430,32 @@ fun OutputDeviceSheetContent(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        AuralisSheetHeader(
+            title = stringResource(R.string.output_device_label),
+            subtitle = audioRoute.shortLabel(context),
+            onClose = onDismiss
+        )
+        if (bpStatus.active) {
+            Spacer(Modifier.height(6.dp))
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                modifier = Modifier.size(42.dp)
+                color = Color(0xFF0E2B1C),
+                border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFF4ADE80).copy(alpha = 0.50f))
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = activeIcon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.output_device_label),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "DIRECT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF4ADE80),
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                 )
-                Text(
-                    text = audioRoute.shortLabel(context),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (bpStatus.active) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xFF0E2B1C),
-                    border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(0xFF4ADE80).copy(alpha = 0.50f))
-                ) {
-                    Text(
-                        text = "DIRECT",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF4ADE80),
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                    )
-                }
-            }
-            Surface(
-                onClick = onDismiss,
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.08f),
-                border = androidx.compose.foundation.BorderStroke(0.7.dp, Color.White.copy(alpha = 0.14f)),
-                modifier = Modifier.size(32.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.action_close),
-                        modifier = Modifier.size(17.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
         }
-
         Spacer(Modifier.height(6.dp))
         Text(
             text = stringResource(R.string.output_sheet_subtitle),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = Color.White.copy(alpha = 0.62f)
         )
         Spacer(Modifier.height(12.dp))
 
@@ -2182,30 +2467,22 @@ fun OutputDeviceSheetContent(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val isAutoSelected = preferredDeviceId == null
-            Surface(
+            AuralisModalGroup(
+                selected = isAutoSelected,
                 onClick = {
                     PlaybackService.instance?.selectOutputDevice(null)
                     Toast.makeText(context, context.getString(R.string.output_route_auto_toast), Toast.LENGTH_SHORT).show()
-                },
-                shape = RoundedCornerShape(14.dp),
-                color = if (isAutoSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
-                border = androidx.compose.foundation.BorderStroke(
-                    width = 1.dp,
-                    color = if (isAutoSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                ),
-                modifier = Modifier.fillMaxWidth()
+                }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.AutoAwesome,
                         contentDescription = null,
-                        tint = if (isAutoSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (isAutoSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f),
                         modifier = Modifier.size(19.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -2213,12 +2490,12 @@ fun OutputDeviceSheetContent(
                             text = stringResource(R.string.output_route_auto),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = Color.White.copy(alpha = 0.94f)
                         )
                         Text(
                             text = stringResource(R.string.output_route_auto_desc),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = Color.White.copy(alpha = 0.62f)
                         )
                     }
                     if (isAutoSelected) {
@@ -2246,29 +2523,19 @@ fun OutputDeviceSheetContent(
                     endpoint.bitsSummary.takeIf { it.isNotBlank() },
                     if (hasBoundEq) stringResource(R.string.output_route_eq_bound) else null
                 )
-                Surface(
-                    onClick = {
-                        PlaybackService.instance?.selectOutputDevice(endpoint.id)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
-                    border = androidx.compose.foundation.BorderStroke(
-                        width = 1.dp,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+                AuralisModalGroup(
+                    selected = isSelected,
+                    onClick = { PlaybackService.instance?.selectOutputDevice(endpoint.id) }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f),
                             modifier = Modifier.size(19.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -2276,7 +2543,7 @@ fun OutputDeviceSheetContent(
                                 text = endpoint.displayName,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = Color.White.copy(alpha = 0.94f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -2284,7 +2551,7 @@ fun OutputDeviceSheetContent(
                                 Text(
                                     text = capsParts.joinToString(" · "),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = Color.White.copy(alpha = 0.62f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -2305,12 +2572,7 @@ fun OutputDeviceSheetContent(
 
         Spacer(Modifier.height(10.dp))
         // DLNA / UPnP 局域网网络播放器投屏区
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        AuralisModalGroup {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2424,17 +2686,11 @@ fun OutputDeviceSheetContent(
         }
 
         Spacer(Modifier.height(10.dp))
-        Surface(
-            onClick = {
-                PlaybackService.openSystemOutputSwitcher(context)
-            },
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-            modifier = Modifier.fillMaxWidth()
+        AuralisModalGroup(
+            onClick = { PlaybackService.openSystemOutputSwitcher(context) }
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -2449,18 +2705,18 @@ fun OutputDeviceSheetContent(
                         text = stringResource(R.string.output_route_system_switcher),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = Color.White.copy(alpha = 0.94f)
                     )
                     Text(
                         text = stringResource(R.string.output_route_system_switcher_desc),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = Color.White.copy(alpha = 0.62f)
                     )
                 }
                 Icon(
                     imageVector = Icons.Filled.ChevronRight,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = Color.White.copy(alpha = 0.45f),
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -2473,34 +2729,22 @@ fun OutputDeviceSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (onOpenEq != null) {
-                    OutlinedButton(
+                    AuralisActionButton(
+                        text = stringResource(R.string.output_route_open_eq),
+                        style = AuralisButtonStyle.TONAL,
+                        leadingIcon = { Icon(Icons.Filled.Equalizer, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         onClick = { onDismiss(); onOpenEq() },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Filled.Equalizer, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.output_route_open_eq),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 if (onOpenAudioSettings != null) {
-                    OutlinedButton(
+                    AuralisActionButton(
+                        text = stringResource(R.string.output_route_open_settings),
+                        style = AuralisButtonStyle.TONAL,
+                        leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         onClick = { onDismiss(); onOpenAudioSettings() },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.output_route_open_settings),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }

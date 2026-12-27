@@ -14,10 +14,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -33,8 +35,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -48,14 +52,16 @@ import kotlin.math.sin
 
 enum class BackgroundMode {
     FLUID_AURORA,
+    ALBUM_MESH,
     HORIZON,
     STARDUST,
     OLED_MINIMAL
 }
 
-/** 兼容旧版 7 种 bg_mode 名称，平滑映射到精简后的 4 款背景模式。 */
+/** 兼容旧版 7 种 bg_mode 名称，平滑映射到 5 款旗舰背景模式（新增 Apple Music 风格唱片弥散 ALBUM_MESH）。 */
 fun backgroundModeFromPref(raw: String?): BackgroundMode = when (raw) {
     "FLUID_AURORA", "AURORA", "FLUID", "BREATHING" -> BackgroundMode.FLUID_AURORA
+    "ALBUM_MESH" -> BackgroundMode.ALBUM_MESH
     "HORIZON", "CLASSIC_EQ" -> BackgroundMode.HORIZON
     "STARDUST" -> BackgroundMode.STARDUST
     "OLED_MINIMAL", "STATIC" -> BackgroundMode.OLED_MINIMAL
@@ -66,7 +72,6 @@ private const val AGSL_FLUID_AURORA_SRC = """
 uniform float2 uResolution;
 uniform float uTime;
 uniform float uSmooth;
-uniform float uBurst;
 uniform float3 uBase;
 uniform float3 uColor0;
 uniform float3 uColor1;
@@ -91,19 +96,21 @@ half4 main(float2 fragCoord) {
     );
     float2 r = p + 0.22 * q;
 
+    // 复刻 v15.3 经典深邃丝绒宝石极光：分层 mix 叠色 + 丝滑 uSmooth 律动呼吸（零 uBurst 爆闪），
+    // 兼顾浓郁鲜艳色泽与白色歌名/队列的高对比度可读性。
     float w0 = exp(-1.85 * dot(r - float2(-0.30 * aspect, -0.24), r - float2(-0.30 * aspect, -0.24)));
     float w1 = exp(-1.65 * dot(r - float2(0.30 * aspect, 0.12),  r - float2(0.30 * aspect, 0.12)));
     float w2 = exp(-2.15 * dot(r - float2(-0.06 * aspect, 0.32), r - float2(-0.06 * aspect, 0.32)));
 
-    float pulse = 1.0 + uSmooth * 0.22;
+    float pulse = 1.0 + uSmooth * 0.18;
     float3 col = uBase * 0.42;
     col = mix(col, uColor0, clamp(w0 * 0.86 * pulse, 0.0, 0.90));
     col = mix(col, uColor1, clamp(w1 * 0.80 * pulse, 0.0, 0.86));
-    col += uColor2 * clamp(w2 * (0.34 + uSmooth * 0.20), 0.0, 0.54);
+    col += uColor2 * clamp(w2 * (0.30 + uSmooth * 0.16), 0.0, 0.48);
 
     float vig = smoothstep(1.18, 0.18, length(p * float2(0.82, 0.92)));
-    col *= mix(0.45, 1.0, vig);
-    col *= mix(1.0, 0.76, smoothstep(0.55, 1.0, uv.y));
+    col *= mix(0.44, 0.98, vig);
+    col *= mix(1.0, 0.74, smoothstep(0.54, 1.0, uv.y));
     col *= (1.0 - clamp(uDim, 0.0, 0.65));
 
     float grain = (hash21(fragCoord) - 0.5) * 0.018;
@@ -151,6 +158,14 @@ fun ReactiveBackground(
 
     when (mode) {
         BackgroundMode.FLUID_AURORA -> FluidAuroraBackground(
+            palette = palette,
+            dominantColor = dominantColor,
+            isPlaying = isPlaying,
+            dimAlpha = dimAlpha,
+            modifier = modifier,
+            content = content
+        )
+        BackgroundMode.ALBUM_MESH -> AlbumMeshBlurBackground(
             palette = palette,
             dominantColor = dominantColor,
             isPlaying = isPlaying,
@@ -233,11 +248,16 @@ private fun rememberAudioLevelStates(isPlaying: Boolean): AudioLevelStates {
     return remember { AudioLevelStates(smoothState, burstState) }
 }
 
-private fun vividOf(c: Color, value: Float = 0.78f): Color {
+/**
+ * 复刻 v15.3 深受好评的高饱和宝石调色：浓郁鲜艳不惨白，
+ * 同时对纯黑白/灰调封面（[isMonochrome] == true）原样保留其高雅曜石/珍珠银质感。
+ */
+private fun tuneAuroraColor(c: Color, isMonochrome: Boolean, targetValue: Float = 0.78f): Color {
+    if (isMonochrome) return c
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(c.toArgb(), hsv)
-    hsv[1] = (hsv[1] * 1.25f).coerceIn(0.50f, 1f)
-    hsv[2] = value.coerceIn(0.42f, 0.92f)
+    hsv[1] = (hsv[1] * 1.25f).coerceIn(0.48f, 1.0f)
+    hsv[2] = targetValue.coerceIn(0.40f, 0.86f)
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
@@ -251,7 +271,6 @@ private fun FluidAuroraBackground(
     content: @Composable BoxScope.() -> Unit
 ) {
     val levels = rememberAudioLevelStates(isPlaying)
-    // 通过积分累加流动相位（而非 uTime * uSmooth），彻底避免鼓点起伏时相位突变闪烁
     val flowPhase = remember { mutableFloatStateOf(0f) }
     val playingState by rememberUpdatedState(isPlaying)
     LaunchedEffect(Unit) {
@@ -260,22 +279,25 @@ private fun FluidAuroraBackground(
             withFrameNanos { t ->
                 val dt = if (lastNanos == 0L) 0f else ((t - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                 lastNanos = t
-                val speed = if (playingState) (0.22f + levels.smooth.value * 0.35f) else 0.07f
+                val speed = if (playingState) (0.22f + levels.smooth.value * 0.35f) else 0.06f
                 flowPhase.floatValue = (flowPhase.floatValue + dt * speed) % 6283.185f
             }
         }
     }
 
+    val isMono = palette?.isMonochrome == true
     val sw = palette?.swatches.orEmpty()
-    val targetBase = remember(dominantColor) { vividOf(dominantColor, 0.72f) }
-    val targetC0 = remember(sw, dominantColor, palette) {
-        vividOf(sw.getOrNull(0) ?: palette?.primary ?: dominantColor, 0.82f)
+    val targetBase = remember(palette, dominantColor, isMono) {
+        tuneAuroraColor(dominantColor, isMono, 0.68f)
     }
-    val targetC1 = remember(sw, dominantColor, palette) {
-        vividOf(sw.getOrNull(1) ?: palette?.secondary ?: dominantColor, 0.74f)
+    val targetC0 = remember(sw, dominantColor, palette, isMono) {
+        tuneAuroraColor(sw.getOrNull(0) ?: palette?.primary ?: dominantColor, isMono, 0.78f)
     }
-    val targetC2 = remember(sw, dominantColor, palette) {
-        vividOf(sw.getOrNull(2) ?: palette?.accent ?: dominantColor, 0.86f)
+    val targetC1 = remember(sw, dominantColor, palette, isMono) {
+        tuneAuroraColor(sw.getOrNull(1) ?: palette?.secondary ?: dominantColor, isMono, 0.70f)
+    }
+    val targetC2 = remember(sw, dominantColor, palette, isMono) {
+        tuneAuroraColor(sw.getOrNull(2) ?: palette?.accent ?: palette?.tertiary ?: dominantColor, isMono, 0.82f)
     }
 
     val animBase = rememberSmoothColor(targetBase, 950)
@@ -289,7 +311,6 @@ private fun FluidAuroraBackground(
         Box(modifier = modifier.drawBehind {
             val t = flowPhase.floatValue
             val smoothVal = levels.smooth.value
-            val burstVal = levels.burst.value
             val b = animBase.value
             val c0 = animC0.value
             val c1 = animC1.value
@@ -297,7 +318,6 @@ private fun FluidAuroraBackground(
             shader.setFloatUniform("uResolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
             shader.setFloatUniform("uTime", t)
             shader.setFloatUniform("uSmooth", smoothVal)
-            shader.setFloatUniform("uBurst", burstVal)
             shader.setFloatUniform("uBase", b.red, b.green, b.blue)
             shader.setFloatUniform("uColor0", c0.red, c0.green, c0.blue)
             shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue)
@@ -309,9 +329,9 @@ private fun FluidAuroraBackground(
             }
         }) { content() }
     } else {
-        // Android 10–12 Canvas 回退：彩色高光替代纯白（不发灰），顶部/底部安全暗角护眼
-        val deepTint = lerp(animBase.value, Color.Black, 0.58f)
-        val highlightTint = lerp(animC2.value, Color.White, 0.28f)
+        // Android 10–12 Canvas 回退：浓郁深邃极光渐变（零刺眼爆闪）
+        val deepTint = lerp(animBase.value, Color.Black, 0.56f)
+        val highlightTint = lerp(animC2.value, Color.White, 0.16f)
         val blobs = listOf(animC0, animC1, animC2)
         Box(modifier = modifier.drawBehind {
             val t = flowPhase.floatValue.toDouble()
@@ -325,7 +345,7 @@ private fun FluidAuroraBackground(
             for (k in blobs.indices) {
                 val cx = size.width * (0.5f + 0.48f * wave(tx[k], ph[k]))
                 val cy = size.height * (0.5f + 0.48f * wave(ty[k], ph[k] + 1.0))
-                val pulse = 0.56f + smoothVal * 0.20f
+                val pulse = (0.58f + smoothVal * 0.18f).coerceAtMost(0.80f)
                 drawRect(
                     Brush.radialGradient(
                         listOf(blobs[k].value.copy(alpha = pulse), Color.Transparent),
@@ -334,7 +354,7 @@ private fun FluidAuroraBackground(
                     )
                 )
             }
-            val glowPulse = (0.14f + smoothVal * 0.26f).coerceAtMost(0.45f)
+            val glowPulse = (0.12f + smoothVal * 0.20f).coerceAtMost(0.36f)
             drawRect(
                 Brush.radialGradient(
                     listOf(highlightTint.copy(alpha = glowPulse), Color.Transparent),
@@ -347,7 +367,7 @@ private fun FluidAuroraBackground(
             )
             drawRect(
                 Brush.radialGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.40f)),
+                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f)),
                     center = Offset(size.width / 2f, size.height / 2f),
                     radius = size.maxDimension * 0.78f
                 )
@@ -509,10 +529,21 @@ private fun PremiumHorizonBackground(
     content: @Composable BoxScope.() -> Unit
 ) {
     val levels = rememberAudioLevelStates(isPlaying)
-    val infiniteTransition = rememberInfiniteTransition(label = "wave")
-    val phase by infiniteTransition.animateFloat(0f, 360f, infiniteRepeatable(tween(4200, easing = LinearEasing)), label = "phase")
+    val phaseState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        var lastNanos = 0L
+        while (isActive) {
+            withFrameNanos { t ->
+                val dt = if (lastNanos == 0L) 0f else ((t - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                lastNanos = t
+                phaseState.floatValue = (phaseState.floatValue + dt * 85f) % 360f
+            }
+        }
+    }
 
     Box(modifier = modifier.drawBehind {
+        val phase = phaseState.floatValue
         val smoothAmp = levels.smooth.value
         val burstAmp = levels.burst.value
         val dominantColor = dominantColorState.value
@@ -575,4 +606,83 @@ private fun OledMinimalBackground(
         )
         if (dimAlpha > 0.005f) drawRect(Color.Black.copy(alpha = dimAlpha * 0.6f))
     }) { content() }
+}
+
+/**
+ * 第 5 款旗舰背景：Apple Music 风格「唱片弥散（Album Mesh Blur）」。
+ * 直接把当前真实封面大幅超柔模糊、双层反向缓慢漂移旋转，并叠加暗角与微颗粒防色带，
+ * 无封面时平滑回退到 FluidAurora。
+ */
+@Composable
+private fun AlbumMeshBlurBackground(
+    palette: AlbumPalette?,
+    dominantColor: Color,
+    isPlaying: Boolean,
+    dimAlpha: Float,
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val coverBitmap by PlayerStateHolder.coverBitmap.collectAsState()
+    if (coverBitmap == null) {
+        FluidAuroraBackground(palette, dominantColor, isPlaying, dimAlpha, modifier, content)
+        return
+    }
+    val drift = remember { mutableFloatStateOf(0f) }
+    val playingState by rememberUpdatedState(isPlaying)
+    LaunchedEffect(Unit) {
+        var lastNanos = 0L
+        while (isActive) {
+            withFrameNanos { t ->
+                val dt = if (lastNanos == 0L) 0f else ((t - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                lastNanos = t
+                val speed = if (playingState) 0.14f else 0.03f
+                drift.floatValue = (drift.floatValue + dt * speed) % 6283.185f
+            }
+        }
+    }
+    val baseBg = rememberSmoothColor(palette?.background ?: Color(0xFF0A0C12), 700)
+    Box(modifier = modifier.drawBehind { drawRect(baseBg.value) }) {
+        val bmp = coverBitmap
+        if (bmp != null) {
+            val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Modifier.graphicsLayer {
+                    val d = drift.floatValue
+                    scaleX = 2.05f
+                    scaleY = 2.05f
+                    rotationZ = sin(d * 0.4f) * 18f
+                    translationX = cos(d * 0.35f) * 48f
+                    translationY = sin(d * 0.30f) * 48f
+                    renderEffect = android.graphics.RenderEffect
+                        .createBlurEffect(115f, 115f, android.graphics.Shader.TileMode.MIRROR)
+                        .asComposeRenderEffect()
+                }
+            } else {
+                Modifier.graphicsLayer {
+                    scaleX = 2.0f; scaleY = 2.0f; alpha = 0.55f
+                }
+            }
+            androidx.compose.foundation.Image(
+                bitmap = bmp,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().then(blurModifier)
+            )
+            // 保护前景歌名与控件的优雅深空梯度（浓郁鲜活且绝不把白字吞掉）
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        drawRect(Color.Black.copy(alpha = (0.30f + dimAlpha * 0.52f).coerceIn(0f, 0.80f)))
+                        drawRect(
+                            Brush.verticalGradient(
+                                0.0f to Color.Black.copy(alpha = 0.22f),
+                                0.45f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.44f)
+                            )
+                        )
+                    }
+            )
+        }
+        content()
+    }
 }

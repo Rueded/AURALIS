@@ -496,12 +496,16 @@ object DriveSyncManager {
                 val base = local.appPrefs ?: remote.appPrefs
                 base?.copy(
                     updatedAt = maxOf(base.updatedAt, System.currentTimeMillis()),
-                    bannedLyrics = mergedBanned
+                    bannedLyrics = mergedBanned,
+                    playbackSpeed = null
                 )
             }
             SyncMode.MANUAL_RESTORE -> {
                 val base = remote.appPrefs ?: local.appPrefs
-                base?.copy(bannedLyrics = mergedBanned)
+                base?.copy(
+                    bannedLyrics = mergedBanned,
+                    playbackSpeed = null
+                )
             }
             SyncMode.AUTO_SYNC -> pickAppPrefs(local.appPrefs, remote.appPrefs)
         }
@@ -544,7 +548,7 @@ object DriveSyncManager {
         val mergedBanned = ((local.bannedLyrics ?: emptyList()) + (remote.bannedLyrics ?: emptyList()))
             .distinct()
             .takeIf { it.isNotEmpty() }
-        return chosen.copy(bannedLyrics = mergedBanned)
+        return chosen.copy(bannedLyrics = mergedBanned, playbackSpeed = null)
     }
 
     // cookie 是账号级别的东西，两台设备理论上该是同一份；真出现分歧时，
@@ -888,7 +892,7 @@ object DriveSyncManager {
         "smart_cut_enabled", "smart_cut_threshold_db", "smart_cut_min_silence_ms",
         "eq_enabled", "eq_bands", "bass_boost_enabled", "bass_boost_strength",
         "loudness_enabled", "loudness_gain",
-        "enable_online_lyrics", "instrumental_as_no_lyrics", "bilingual_lyrics_enabled",
+        "enable_online_lyrics", "enable_online_metadata", NeteaseMetadataRepository.PREF_METADATA_REGION_MODE, "instrumental_as_no_lyrics", "bilingual_lyrics_enabled",
         "word_lyrics_enabled", "online_lyrics_source", "mini_lyric_mode", "lyrics_font_size",
         "lyrics_overlay_enabled",
         LyricsOverlayPrefs.KEY_TEXT_SIZE, LyricsOverlayPrefs.KEY_WIDTH_PCT,

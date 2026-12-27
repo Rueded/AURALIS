@@ -8,15 +8,22 @@ import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * 歌单 2×2 四宫格拼图封面：有 ≥4 张不同封面时自动拼图，不足则回落为单图或渐变图标。
+ * 旗舰级歌单封面拼贴组件：
+ *  - ≥ 4 张不同专辑封面：精致 2×2 四宫格无缝拼贴；
+ *  - 2–3 张不同封面：左右对称双幅画廊拼接；
+ *  - 1 张封面：单幅高清呈现；
+ *  - 0 张封面：深空主题微光底板 + 居中音符图标（零 M3 默粉泄漏）。
+ * 传入 [size] == Dp.Unspecified 时自动填满外部容器（供 Editorial 海报大卡使用）。
  */
 @Composable
 fun PlaylistMosaicCover(
@@ -26,12 +33,18 @@ fun PlaylistMosaicCover(
     cornerRadius: Dp = 14.dp
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    val distinctCovers = coverSongs.distinctBy { it.album.ifBlank { it.data } }.take(4)
+    val distinctCovers = remember(coverSongs) {
+        coverSongs.distinctBy { it.album.ifBlank { it.data } }.take(4)
+    }
+
+    val sizedModifier = if (size != Dp.Unspecified) {
+        modifier.size(size)
+    } else {
+        modifier
+    }
 
     Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
+        modifier = sizedModifier.clip(RoundedCornerShape(cornerRadius))
     ) {
         when {
             distinctCovers.size >= 4 -> {
@@ -39,23 +52,35 @@ fun PlaylistMosaicCover(
                     Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                         SongCoverThumb(
                             song = distinctCovers[0], isCurrentSong = false, isPlaying = false,
-                            modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 10.dp
+                            modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 12.dp
                         )
                         SongCoverThumb(
                             song = distinctCovers[1], isCurrentSong = false, isPlaying = false,
-                            modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 10.dp
+                            modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 12.dp
                         )
                     }
                     Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                         SongCoverThumb(
                             song = distinctCovers[2], isCurrentSong = false, isPlaying = false,
-                            modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 10.dp
+                            modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 12.dp
                         )
                         SongCoverThumb(
                             song = distinctCovers[3], isCurrentSong = false, isPlaying = false,
-                            modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 10.dp
+                            modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 12.dp
                         )
                     }
+                }
+            }
+            distinctCovers.size >= 2 -> {
+                Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    SongCoverThumb(
+                        song = distinctCovers[0], isCurrentSong = false, isPlaying = false,
+                        modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 16.dp
+                    )
+                    SongCoverThumb(
+                        song = distinctCovers[1], isCurrentSong = false, isPlaying = false,
+                        modifier = Modifier.weight(1f).fillMaxHeight(), iconSize = 16.dp
+                    )
                 }
             }
             distinctCovers.isNotEmpty() -> {
@@ -64,7 +89,7 @@ fun PlaylistMosaicCover(
                     isCurrentSong = false,
                     isPlaying = false,
                     modifier = Modifier.fillMaxSize(),
-                    iconSize = 22.dp
+                    iconSize = 24.dp
                 )
             }
             else -> {
@@ -73,7 +98,10 @@ fun PlaylistMosaicCover(
                         .fillMaxSize()
                         .background(
                             Brush.linearGradient(
-                                listOf(primary.copy(0.35f), MaterialTheme.colorScheme.tertiary.copy(0.25f))
+                                listOf(
+                                    primary.copy(alpha = 0.28f),
+                                    Color(0xFF10141E)
+                                )
                             )
                         ),
                     contentAlignment = Alignment.Center
@@ -81,8 +109,8 @@ fun PlaylistMosaicCover(
                     Icon(
                         Icons.Filled.QueueMusic,
                         null,
-                        tint = primary,
-                        modifier = Modifier.size(26.dp)
+                        tint = primary.copy(alpha = 0.90f),
+                        modifier = Modifier.size(28.dp)
                     )
                 }
             }

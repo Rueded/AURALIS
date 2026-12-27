@@ -72,20 +72,41 @@ fun AuralisAodOverlay(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onExit: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    durationMs: Long = 0L
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val coverBmp by PlayerStateHolder.coverBitmap.collectAsState()
     val lrcLines by PlayerStateHolder.lrcLines.collectAsState()
+    val currentPath by PlayerStateHolder.currentPathState.collectAsState()
     val palette by PlayerStateHolder.albumPalette.collectAsState()
-    val accent = palette?.primary ?: Color(0xFF90CAF9)
+    val accent = (palette?.primary ?: Color(0xFF90CAF9)).ensureReadableOnDark()
+    val prefs = remember { context.getSharedPreferences("MusicSyncPrefs", android.content.Context.MODE_PRIVATE) }
+    val lyricOffsetMs = remember(currentPath) {
+        if (currentPath.isBlank()) 0L else prefs.getLong("lyric_offset_${currentPath.hashCode()}", 0L)
+    }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var shiftStep by remember { mutableIntStateOf(0) }
+    var batteryPct by remember { mutableIntStateOf(-1) }
+    // Decoupled clock ticker: aligned cleanly to minute boundaries so the clock never lags up to 45s
     LaunchedEffect(Unit) {
         while (true) {
-            nowMs = System.currentTimeMillis()
-            shiftStep = (shiftStep + 1) % 8
+            val now = System.currentTimeMillis()
+            nowMs = now
+            batteryPct = runCatching {
+                val bm = context.getSystemService(android.content.Context.BATTERY_SERVICE) as? android.os.BatteryManager
+                bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            }.getOrDefault(-1)
+            val msUntilNextMinute = (60_000L - (now % 60_000L)).coerceIn(1_000L, 60_000L)
+            delay(msUntilNextMinute)
+        }
+    }
+    // Separate OLED pixel-shift burn-in protection cadence (45s)
+    LaunchedEffect(Unit) {
+        while (true) {
             delay(45_000L)
+            shiftStep = (shiftStep + 1) % 8
         }
     }
 
@@ -104,10 +125,13 @@ fun AuralisAodOverlay(
 
     val timeStr = remember(nowMs) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(nowMs)) }
     val dateStr = remember(nowMs) { SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(nowMs)) }
-    val activeLyric = remember(lrcLines, currentPosMs) {
+    val adjustedLyricPos = (currentPosMs + lyricOffsetMs).coerceAtLeast(0L)
+    val activeLyric = remember(lrcLines, adjustedLyricPos) {
         if (lrcLines.isEmpty()) ""
-        else lrcLines.lastOrNull { it.timeMs <= currentPosMs }?.text?.trim().orEmpty()
+        else lrcLines.lastOrNull { it.timeMs <= adjustedLyricPos }?.text?.trim().orEmpty()
     }
+    val progressFrac = if (durationMs > 0L) (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val metaDateText = if (batteryPct in 0..100) "$dateStr · $batteryPct%" else dateStr
 
     BoxWithConstraints(
         modifier = modifier
@@ -119,7 +143,8 @@ fun AuralisAodOverlay(
             .systemBarsPadding(),
         contentAlignment = Alignment.Center
     ) {
-        val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 520.dp
+        val isLandscape = maxWidth > maxHeight
+        val isLargeLandscape = isLandscape && maxHeight >= 520.dp
         val isUltraShort = maxHeight < 340.dp
 
         @Composable
@@ -218,32 +243,36 @@ fun AuralisAodOverlay(
             }
         }
 
-        if (isLandscapeCompact) {
+        if (isLandscape) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 700.dp)
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                    .widthIn(max = if (isLargeLandscape) 920.dp else 700.dp)
+                    .padding(horizontal = if (isLargeLandscape) 40.dp else 24.dp, vertical = 12.dp)
                     .offset { drift },
-                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isLargeLandscape) 44.dp else 28.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
                     modifier = Modifier.weight(0.44f),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (isLargeLandscape) 10.dp else 6.dp)
                 ) {
                     Text(
                         text = timeStr,
                         color = Color.White.copy(alpha = 0.88f),
-                        fontSize = if (isUltraShort) 42.sp else 52.sp,
+                        fontSize = when {
+                            isLargeLandscape -> 72.sp
+                            isUltraShort -> 42.sp
+                            else -> 52.sp
+                        },
                         fontWeight = FontWeight.Light,
                         letterSpacing = (-1).sp
                     )
                     Text(
-                        text = dateStr,
+                        text = metaDateText,
                         color = Color.White.copy(alpha = 0.50f),
-                        style = MaterialTheme.typography.labelLarge
+                        style = if (isLargeLandscape) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -256,10 +285,39 @@ fun AuralisAodOverlay(
                 Column(
                     modifier = Modifier.weight(0.56f),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(if (isUltraShort) 6.dp else 10.dp)
+                    verticalArrangement = Arrangement.spacedBy(
+                        when {
+                            isLargeLandscape -> 14.dp
+                            isUltraShort -> 6.dp
+                            else -> 10.dp
+                        }
+                    )
                 ) {
-                    CoverTile(coverSizeDp = if (isUltraShort) 58 else 74)
+                    CoverTile(
+                        coverSizeDp = when {
+                            isLargeLandscape -> 132
+                            isUltraShort -> 58
+                            else -> 74
+                        }
+                    )
                     TrackAndLyricsBlock(compact = isUltraShort)
+                    if (durationMs > 0L) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.72f)
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(progressFrac)
+                                    .height(2.dp)
+                                    .clip(CircleShape)
+                                    .background(accent.copy(alpha = 0.72f))
+                            )
+                        }
+                    }
                     ControlsRow()
                 }
             }
@@ -279,13 +337,30 @@ fun AuralisAodOverlay(
                     letterSpacing = (-1).sp
                 )
                 Text(
-                    text = dateStr,
+                    text = metaDateText,
                     color = Color.White.copy(alpha = 0.50f),
                     style = MaterialTheme.typography.labelLarge
                 )
                 Spacer(Modifier.height(10.dp))
                 CoverTile(coverSizeDp = 92)
                 TrackAndLyricsBlock(compact = false)
+                if (durationMs > 0L) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.68f)
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progressFrac)
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = 0.72f))
+                        )
+                    }
+                }
                 ControlsRow()
                 Spacer(Modifier.height(6.dp))
                 Text(

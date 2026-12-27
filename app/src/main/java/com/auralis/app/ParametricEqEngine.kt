@@ -32,14 +32,25 @@ object ParametricEqEngine {
     const val KEY_PEQ_PREAMP = "peq_preamp_db"
     const val KEY_EQ_ENABLED = "eq_enabled"
     const val KEY_SHELF_ENDS = "peq_shelf_ends"
+    const val KEY_CUSTOM_PEQ_FILTERS = "peq_exact_filters_json"
+    const val KEY_CHANNEL_BALANCE_DB = "peq_balance_db"
+    const val KEY_MONO_MIX = "peq_mono_mix"
 
     val BAND_FREQS_HZ = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
     val BAND_LABELS = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
 
+    data class ParametricFilterBand(
+        val type: String, // "PK", "LS", "HS"
+        val freqHz: Float,
+        val gainDb: Float,
+        val q: Float
+    )
+
     data class AutoEqPreset(
         val name: String,
         val bandGainsDb: List<Float>,
-        val preampDb: Float
+        val preampDb: Float,
+        val exactFilters: List<ParametricFilterBand> = emptyList()
     )
 
     internal data class BiquadCoeffs(
@@ -60,6 +71,12 @@ object ParametricEqEngine {
         private set
     @Volatile var shelfEndsState: Boolean = true
         private set
+    @Volatile var exactFiltersState: List<ParametricFilterBand> = emptyList()
+        private set
+    @Volatile var balanceDbState: Float = 0f
+        private set
+    @Volatile var monoMixState: Boolean = false
+        private set
     private val replayGainBySlot = FloatArray(2) { 0f }
     @Volatile var replayGainOffsetDb: Float = 0f
         private set
@@ -72,7 +89,12 @@ object ParametricEqEngine {
         if (playerSlot in replayGainBySlot.indices) replayGainBySlot[playerSlot] else replayGainOffsetDb
 
     fun isDspProcessingActive(playerSlot: Int = 0): Boolean =
-        !bypassedForDirect && (enabledState || abs(getReplayGainOffsetDb(playerSlot)) > 0.05f)
+        !bypassedForDirect && (
+            enabledState ||
+                abs(getReplayGainOffsetDb(playerSlot)) > 0.05f ||
+                abs(balanceDbState) > 0.05f ||
+                monoMixState
+            )
 
     fun loadFromPrefs(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -80,7 +102,75 @@ object ParametricEqEngine {
         preampDbState = prefs.getFloat(KEY_PEQ_PREAMP, 0f).coerceIn(-12f, 6f)
         shelfEndsState = prefs.getBoolean(KEY_SHELF_ENDS, true)
         bandGainsState = readBandGains(context).toFloatArray()
+        exactFiltersState = readExactFilters(context)
+        balanceDbState = prefs.getFloat(KEY_CHANNEL_BALANCE_DB, 0f).coerceIn(-12f, 12f)
+        monoMixState = prefs.getBoolean(KEY_MONO_MIX, false)
         hasLoadedInitialPrefs = true
+        version++
+    }
+
+    fun readExactFilters(context: Context): List<ParametricFilterBand> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_CUSTOM_PEQ_FILTERS, null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            val list = ArrayList<ParametricFilterBand>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val type = obj.optString("type", "PK").uppercase()
+                val freq = obj.optDouble("fc", 1000.0).toFloat()
+                val gain = obj.optDouble("gain", 0.0).toFloat()
+                val q = obj.optDouble("q", 0.707).toFloat()
+                if (freq > 10f && q > 0.05f) {
+                    list.add(ParametricFilterBand(type, freq, gain.coerceIn(-24f, 24f), q.coerceIn(0.05f, 20f)))
+                }
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveExactFilters(context: Context, filters: List<ParametricFilterBand>) {
+        val normalized = filters.filter { it.freqHz > 10f && it.q > 0.05f }
+            .map { it.copy(type = when (it.type.uppercase()) { "LSC", "LS" -> "LS"; "HSC", "HS" -> "HS"; else -> "PK" }, gainDb = it.gainDb.coerceIn(-24f, 24f), q = it.q.coerceIn(0.05f, 20f)) }
+        val arr = org.json.JSONArray()
+        normalized.forEach { f ->
+            arr.put(org.json.JSONObject().apply {
+                put("type", f.type)
+                put("fc", f.freqHz.toDouble())
+                put("gain", f.gainDb.toDouble())
+                put("q", f.q.toDouble())
+            })
+        }
+        exactFiltersState = normalized
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_CUSTOM_PEQ_FILTERS, if (normalized.isEmpty()) "" else arr.toString())
+            .apply()
+        version++
+    }
+
+    fun clearExactFilters(context: Context) {
+        if (exactFiltersState.isEmpty() &&
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CUSTOM_PEQ_FILTERS, "").isNullOrEmpty()
+        ) return
+        saveExactFilters(context, emptyList())
+    }
+
+    fun setChannelBalanceDb(context: Context, balanceDb: Float) {
+        val clamped = balanceDb.coerceIn(-12f, 12f)
+        balanceDbState = clamped
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat(KEY_CHANNEL_BALANCE_DB, clamped)
+            .apply()
+        version++
+    }
+
+    fun setMonoMix(context: Context, enabled: Boolean) {
+        monoMixState = enabled
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_MONO_MIX, enabled)
+            .apply()
         version++
     }
 
@@ -247,7 +337,15 @@ object ParametricEqEngine {
                 totalDb.toFloat().coerceIn(-15f, 15f)
             }
             val computedPreamp = (preampDb ?: -(mapped.maxOrNull()?.coerceAtLeast(0f) ?: 0f)).coerceIn(-12f, 6f)
-            return AutoEqPreset(fallbackName, mapped, computedPreamp)
+            val exactBands = filters.map { f ->
+                val normType = when (f.type) {
+                    "LSC", "LS" -> "LS"
+                    "HSC", "HS" -> "HS"
+                    else -> "PK"
+                }
+                ParametricFilterBand(normType, f.fc, f.gain.coerceIn(-24f, 24f), f.q.coerceIn(0.05f, 20f))
+            }
+            return AutoEqPreset(fallbackName, mapped, computedPreamp, exactBands)
         }
 
         return null
@@ -342,6 +440,60 @@ object ParametricEqEngine {
     }
 
     /**
+     * 预计算 10 段 Biquad 系数后批量采样整条响应曲线（将每帧 650 次三角函数计算降至仅 10 次，彻底消除拖动卡顿）。
+     */
+    fun evaluateCombinedResponseCurve(
+        gainsDb: List<Float>,
+        sampleCount: Int = 64,
+        shelfEnds: Boolean = true,
+        fs: Double = 48000.0,
+        exactFilters: List<ParametricFilterBand> = emptyList()
+    ): FloatArray {
+        val activeCoeffs = ArrayList<BiquadCoeffs>(maxOf(BAND_FREQS_HZ.size, exactFilters.size))
+        if (exactFilters.isNotEmpty()) {
+            for (f in exactFilters) {
+                if (abs(f.gainDb) < 0.01f) continue
+                activeCoeffs.add(computeBiquadCoeffs(f.type, f.freqHz.toDouble(), f.gainDb.toDouble(), f.q.toDouble(), fs))
+            }
+        } else {
+            for (i in BAND_FREQS_HZ.indices) {
+                val g = gainsDb.getOrElse(i) { 0f }.toDouble()
+                if (abs(g) < 0.01) continue
+                val type = when {
+                    shelfEnds && i == 0 -> "LS"
+                    shelfEnds && i == BAND_FREQS_HZ.lastIndex -> "HS"
+                    else -> "PK"
+                }
+                val q = if (type == "PK") 1.41 else 0.707
+                activeCoeffs.add(computeBiquadCoeffs(type, BAND_FREQS_HZ[i].toDouble(), g, q, fs))
+            }
+        }
+        val out = FloatArray(sampleCount + 1)
+        if (activeCoeffs.isEmpty()) return out
+        val ratio = 16000.0 / 31.0
+        for (s in 0..sampleCount) {
+            val t = s.toDouble() / sampleCount
+            val freqHz = (31.0 * ratio.pow(t)).coerceIn(10.0, fs * 0.49)
+            val w = 2.0 * PI * (freqHz / fs)
+            val cosW = cos(w)
+            val sinW = sin(w)
+            val cos2W = cos(2.0 * w)
+            val sin2W = sin(2.0 * w)
+            var total = 0.0
+            for (c in activeCoeffs) {
+                val numRe = c.b0 + c.b1 * cosW + c.b2 * cos2W
+                val numIm = -c.b1 * sinW - c.b2 * sin2W
+                val denRe = 1.0 + c.a1 * cosW + c.a2 * cos2W
+                val denIm = -c.a1 * sinW - c.a2 * sin2W
+                val magSq = (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm).coerceAtLeast(1e-18)
+                total += 10.0 * log10(magSq.coerceAtLeast(1e-18))
+            }
+            out[s] = total.toFloat().coerceIn(-18f, 18f)
+        }
+        return out
+    }
+
+    /**
      * Evaluates the summed biquad response of the 10 PEQ bands at [evalFreqHz].
      * When [shelfEnds] is true, bands 0 (31 Hz) and 9 (16 kHz) act as Low/High Shelf filters.
      */
@@ -374,21 +526,26 @@ object ParametricEqEngine {
 @UnstableApi
 class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioProcessor() {
 
-    private val bandCount = ParametricEqEngine.BAND_FREQS_HZ.size
+    private var bandCount = ParametricEqEngine.BAND_FREQS_HZ.size
     private var lastVersion = -1
     private var sampleRate = 48000
     private var channels = 2
 
     private var curLinearGain = 1.0
     private var targetLinearGain = 1.0
+    private var curLeftGain = 1.0
+    private var targetLeftGain = 1.0
+    private var curRightGain = 1.0
+    private var targetRightGain = 1.0
+    private var monoMixActive = false
     private var smoothCoeff = 0.004
 
-    private val b0 = DoubleArray(bandCount)
-    private val b1 = DoubleArray(bandCount)
-    private val b2 = DoubleArray(bandCount)
-    private val a1 = DoubleArray(bandCount)
-    private val a2 = DoubleArray(bandCount)
-    private val bandActive = BooleanArray(bandCount)
+    private var b0 = DoubleArray(bandCount)
+    private var b1 = DoubleArray(bandCount)
+    private var b2 = DoubleArray(bandCount)
+    private var a1 = DoubleArray(bandCount)
+    private var a2 = DoubleArray(bandCount)
+    private var bandActive = BooleanArray(bandCount)
     private var anyBandActive = false
 
     // Direct Form II Transposed delay state per channel & band: index = ch * bandCount + b
@@ -397,6 +554,20 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
     private var frameScratch = DoubleArray(2)
     private var limiterGain = 1.0
     private var limiterReleaseCoeff = 0.0002
+
+    private fun ensureBandCapacity(requiredBands: Int) {
+        val needed = requiredBands.coerceAtLeast(ParametricEqEngine.BAND_FREQS_HZ.size)
+        if (needed == bandCount && z1.size == channels * needed) return
+        bandCount = needed
+        b0 = DoubleArray(needed)
+        b1 = DoubleArray(needed)
+        b2 = DoubleArray(needed)
+        a1 = DoubleArray(needed)
+        a2 = DoubleArray(needed)
+        bandActive = BooleanArray(needed)
+        z1 = DoubleArray(channels * needed)
+        z2 = DoubleArray(channels * needed)
+    }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supportedEnc = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
@@ -421,7 +592,7 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
         if (frameScratch.size != channels) {
             frameScratch = DoubleArray(channels)
         }
-        smoothCoeff = 1.0 - exp(-2.0 * PI * 35.0 / sampleRate)
+        smoothCoeff = 1.0 - exp(-1.0 / (0.008 * sampleRate))
         limiterGain = 1.0
         limiterReleaseCoeff = 1.0 - exp(-1.0 / (0.120 * sampleRate))
         recomputeParams(snapGain = true)
@@ -436,23 +607,64 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
         val active = ParametricEqEngine.isDspProcessingActive(playerSlot)
         if (!active) {
             targetLinearGain = 1.0
-            if (snapGain) curLinearGain = 1.0
+            targetLeftGain = 1.0
+            targetRightGain = 1.0
+            monoMixActive = false
+            if (snapGain) {
+                curLinearGain = 1.0
+                curLeftGain = 1.0
+                curRightGain = 1.0
+            }
             bandActive.fill(false)
             anyBandActive = false
             return
         }
 
+        val balDb = ParametricEqEngine.balanceDbState.toDouble().coerceIn(-12.0, 12.0)
+        // Negative balance attenuates Right; positive attenuates Left (zero boost -> zero clipping)
+        targetLeftGain = if (balDb > 0.05) 10.0.pow(-balDb / 20.0) else 1.0
+        targetRightGain = if (balDb < -0.05) 10.0.pow(balDb / 20.0) else 1.0
+        monoMixActive = ParametricEqEngine.monoMixState
+        if (snapGain) {
+            curLeftGain = targetLeftGain
+            curRightGain = targetRightGain
+        }
+
         val eqOn = ParametricEqEngine.enabledState
         val shelfEnds = ParametricEqEngine.shelfEndsState
         val gains = ParametricEqEngine.bandGainsState
+        val exactFilters = if (eqOn) ParametricEqEngine.exactFiltersState else emptyList()
         val preampDb = if (eqOn) ParametricEqEngine.preampDbState else 0f
         val rgDb = ParametricEqEngine.getReplayGainOffsetDb(playerSlot)
         val totalGainDb = (preampDb + rgDb).coerceIn(-18f, 6f)
         targetLinearGain = 10.0.pow(totalGainDb / 20.0)
         if (snapGain) curLinearGain = targetLinearGain
 
+        if (exactFilters.isNotEmpty()) {
+            ensureBandCapacity(exactFilters.size)
+            bandActive.fill(false)
+            var any = false
+            for (b in exactFilters.indices) {
+                val f = exactFilters[b]
+                val g = f.gainDb.toDouble()
+                val fc = f.freqHz.toDouble()
+                if (abs(g) < 0.01 || fc >= sampleRate * 0.45) continue
+                val c = ParametricEqEngine.computeBiquadCoeffs(f.type, fc, g, f.q.toDouble(), sampleRate.toDouble())
+                b0[b] = c.b0
+                b1[b] = c.b1
+                b2[b] = c.b2
+                a1[b] = c.a1
+                a2[b] = c.a2
+                bandActive[b] = true
+                any = true
+            }
+            anyBandActive = any
+            return
+        }
+
+        ensureBandCapacity(ParametricEqEngine.BAND_FREQS_HZ.size)
         var any = false
-        for (b in 0 until bandCount) {
+        for (b in 0 until ParametricEqEngine.BAND_FREQS_HZ.size) {
             val g = if (eqOn) gains.getOrElse(b) { 0f }.toDouble() else 0.0
             val fc = ParametricEqEngine.BAND_FREQS_HZ[b].toDouble()
             if (abs(g) < 0.01 || fc >= sampleRate * 0.45) {
@@ -468,7 +680,7 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
             }
             val type = when {
                 shelfEnds && b == 0 -> "LS"
-                shelfEnds && b == bandCount - 1 -> "HS"
+                shelfEnds && b == ParametricEqEngine.BAND_FREQS_HZ.lastIndex -> "HS"
                 else -> "PK"
             }
             val q = if (type == "PK") 1.41 else 0.707
@@ -514,6 +726,31 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
         }
     }
 
+    private fun applyBalanceAndMono(chCount: Int): Double {
+        curLeftGain += (targetLeftGain - curLeftGain) * smoothCoeff
+        curRightGain += (targetRightGain - curRightGain) * smoothCoeff
+        if (chCount == 2) {
+            var l = frameScratch[0]
+            var r = frameScratch[1]
+            if (monoMixActive) {
+                val m = 0.5 * (l + r)
+                l = m
+                r = m
+            }
+            l *= curLeftGain
+            r *= curRightGain
+            frameScratch[0] = l
+            frameScratch[1] = r
+            return maxOf(abs(l), abs(r))
+        }
+        var peak = 0.0
+        for (ch in 0 until chCount) {
+            val absS = abs(frameScratch[ch])
+            if (absS > peak) peak = absS
+        }
+        return peak
+    }
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
@@ -526,47 +763,65 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
         if (inputBuffer.order() != ByteOrder.LITTLE_ENDIAN) {
             inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         }
-        val outBuf = replaceOutputBuffer(remaining).apply {
-            if (order() != ByteOrder.LITTLE_ENDIAN) order(ByteOrder.LITTLE_ENDIAN)
+        val chCount = channels
+        val bytesPerSample = when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_16BIT -> 2
+            C.ENCODING_PCM_24BIT -> 3
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
+            else -> 0
         }
-        if (!ParametricEqEngine.isDspProcessingActive(playerSlot)) {
+        val frameBytes = chCount * bytesPerSample
+        if (frameBytes <= 0) {
+            val outBuf = replaceOutputBuffer(remaining).apply {
+                if (order() != ByteOrder.LITTLE_ENDIAN) order(ByteOrder.LITTLE_ENDIAN)
+            }
             outBuf.put(inputBuffer)
             outBuf.flip()
             return
         }
 
-        val chCount = channels
+        // ~10.4ms 微块按需消费（48kHz=500帧, 96kHz=1000帧, 192kHz=2000帧）：
+        // 避免一次性把 FLAC/APE 解码器送来的 4096–8192 帧（105–185ms）大块按旧 EQ 系数预烘焙进输出缓冲，
+        // 每次仅前进一个微块，剩余字节留待 AudioTrack 下一轮拉取时实时读取最新 EQ 增益。
+        val availFrames = remaining / frameBytes
+        if (availFrames <= 0) return
+        val maxChunkFrames = (sampleRate / 96).coerceIn(256, 2048)
+        val framesToProcess = minOf(availFrames, maxChunkFrames)
+        val bytesToProcess = framesToProcess * frameBytes
+
+        val outBuf = replaceOutputBuffer(bytesToProcess).apply {
+            if (order() != ByteOrder.LITTLE_ENDIAN) order(ByteOrder.LITTLE_ENDIAN)
+        }
+        if (!ParametricEqEngine.isDspProcessingActive(playerSlot)) {
+            val origLimit = inputBuffer.limit()
+            inputBuffer.limit(inputBuffer.position() + bytesToProcess)
+            outBuf.put(inputBuffer)
+            inputBuffer.limit(origLimit)
+            outBuf.flip()
+            return
+        }
+
         when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_FLOAT -> {
-                val frameBytes = chCount * 4
-                while (inputBuffer.remaining() >= frameBytes) {
+                repeat(framesToProcess) {
                     curLinearGain += (targetLinearGain - curLinearGain) * smoothCoeff
-                    var peak = 0.0
                     for (ch in 0 until chCount) {
-                        val s = processChannelFilter(ch, inputBuffer.float.toDouble())
-                        frameScratch[ch] = s
-                        val absS = abs(s)
-                        if (absS > peak) peak = absS
+                        frameScratch[ch] = processChannelFilter(ch, inputBuffer.float.toDouble())
                     }
-                    updateFrameLimiter(peak)
+                    updateFrameLimiter(applyBalanceAndMono(chCount))
                     for (ch in 0 until chCount) {
                         outBuf.putFloat((frameScratch[ch] * limiterGain).toFloat())
                     }
                 }
             }
             C.ENCODING_PCM_16BIT -> {
-                val frameBytes = chCount * 2
-                while (inputBuffer.remaining() >= frameBytes) {
+                repeat(framesToProcess) {
                     curLinearGain += (targetLinearGain - curLinearGain) * smoothCoeff
-                    var peak = 0.0
                     for (ch in 0 until chCount) {
                         val sample = inputBuffer.short.toDouble() / 32768.0
-                        val s = processChannelFilter(ch, sample)
-                        frameScratch[ch] = s
-                        val absS = abs(s)
-                        if (absS > peak) peak = absS
+                        frameScratch[ch] = processChannelFilter(ch, sample)
                     }
-                    updateFrameLimiter(peak)
+                    updateFrameLimiter(applyBalanceAndMono(chCount))
                     for (ch in 0 until chCount) {
                         val quantized = ((frameScratch[ch] * limiterGain) * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort()
                         outBuf.putShort(quantized)
@@ -574,21 +829,16 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
                 }
             }
             C.ENCODING_PCM_24BIT -> {
-                val frameBytes = chCount * 3
-                while (inputBuffer.remaining() >= frameBytes) {
+                repeat(framesToProcess) {
                     curLinearGain += (targetLinearGain - curLinearGain) * smoothCoeff
-                    var peak = 0.0
                     for (ch in 0 until chCount) {
                         val lo = inputBuffer.get().toInt() and 0xFF
                         val mid = inputBuffer.get().toInt() and 0xFF
                         val hi = inputBuffer.get().toInt() // signed byte preserves sign bit
                         val raw24 = lo or (mid shl 8) or (hi shl 16)
-                        val s = processChannelFilter(ch, raw24.toDouble() / 8388608.0)
-                        frameScratch[ch] = s
-                        val absS = abs(s)
-                        if (absS > peak) peak = absS
+                        frameScratch[ch] = processChannelFilter(ch, raw24.toDouble() / 8388608.0)
                     }
-                    updateFrameLimiter(peak)
+                    updateFrameLimiter(applyBalanceAndMono(chCount))
                     for (ch in 0 until chCount) {
                         val q24 = ((frameScratch[ch] * limiterGain) * 8388607.0).roundToInt().coerceIn(-8388608, 8388607)
                         outBuf.put((q24 and 0xFF).toByte())
@@ -598,25 +848,25 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
                 }
             }
             C.ENCODING_PCM_32BIT -> {
-                val frameBytes = chCount * 4
-                while (inputBuffer.remaining() >= frameBytes) {
+                repeat(framesToProcess) {
                     curLinearGain += (targetLinearGain - curLinearGain) * smoothCoeff
-                    var peak = 0.0
                     for (ch in 0 until chCount) {
                         val raw32 = inputBuffer.int
-                        val s = processChannelFilter(ch, raw32.toDouble() / 2147483648.0)
-                        frameScratch[ch] = s
-                        val absS = abs(s)
-                        if (absS > peak) peak = absS
+                        frameScratch[ch] = processChannelFilter(ch, raw32.toDouble() / 2147483648.0)
                     }
-                    updateFrameLimiter(peak)
+                    updateFrameLimiter(applyBalanceAndMono(chCount))
                     for (ch in 0 until chCount) {
                         val q32 = ((frameScratch[ch] * limiterGain) * 2147483647.0).roundToLong().coerceIn(-2147483648L, 2147483647L).toInt()
                         outBuf.putInt(q32)
                     }
                 }
             }
-            else -> outBuf.put(inputBuffer)
+            else -> {
+                val origLimit = inputBuffer.limit()
+                inputBuffer.limit(inputBuffer.position() + bytesToProcess)
+                outBuf.put(inputBuffer)
+                inputBuffer.limit(origLimit)
+            }
         }
         outBuf.flip()
     }

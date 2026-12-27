@@ -42,6 +42,7 @@ import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
@@ -69,7 +70,21 @@ import kotlinx.coroutines.withTimeout
 import java.io.File
 
 object AuralisWidgetState {
-    var coverBitmap: Bitmap? = null
+    @Volatile var coverBitmap: Bitmap? = null
+    @Volatile var coverKey: String = ""
+}
+
+/** Darken overly bright accent fills so white transport glyphs maintain >= 4.5:1 contrast. */
+private fun Color.asDarkButtonFill(): Color {
+    val lum = 0.2126f * red + 0.7152f * green + 0.0722f * blue
+    if (lum <= 0.30f) return copy(alpha = 0.90f)
+    val scale = (0.30f / lum).coerceIn(0.32f, 1f)
+    return Color(
+        red = (red * scale).coerceIn(0f, 1f),
+        green = (green * scale).coerceIn(0f, 1f),
+        blue = (blue * scale).coerceIn(0f, 1f),
+        alpha = 0.92f
+    )
 }
 
 private val KEY_TITLE = stringPreferencesKey("title")
@@ -107,6 +122,7 @@ object AuralisWidgetUpdater {
     ) {
         scope.launch {
             try {
+                AuralisWidgetState.coverKey = if (coverPath.isNotEmpty()) "$coverPath#$coverVersion" else ""
                 val manager = GlanceAppWidgetManager(context)
                 val targets: List<Pair<Class<out GlanceAppWidget>, () -> GlanceAppWidget>> = listOf(
                     AuralisWidget::class.java to { AuralisWidget() },
@@ -223,22 +239,31 @@ open class AuralisWidget(private val forceSquare: Boolean = false) : GlanceAppWi
         val isBitPerfect = prefs[KEY_BIT_PERFECT] ?: false
         val routeLabel = prefs[KEY_ROUTE_LABEL] ?: ""
         val coverPath = prefs[KEY_COVER_PATH] ?: ""
+        val coverVersion = prefs[KEY_COVER_VERSION] ?: 0L
         val bgArgb = prefs[KEY_BG_COLOR] ?: 0
         val accentArgb = prefs[KEY_ACCENT_COLOR] ?: 0
 
-        // 进程被回收重绘时，若内存封面已丢失则自动从磁盘缓存还原，杜绝“有字无图”
-        val cover = AuralisWidgetState.coverBitmap ?: run {
-            if (coverPath.isNotEmpty()) {
-                val f = File(coverPath)
-                if (f.exists()) BitmapFactory.decodeFile(coverPath)?.also { AuralisWidgetState.coverBitmap = it }
-                else null
-            } else null
+        // 按 coverPath + coverVersion 校验内存缓存，杜绝换歌或换封面后残留旧图，同时进程被回收后自动从磁盘还原
+        val expectedCoverKey = if (coverPath.isNotEmpty()) "$coverPath#$coverVersion" else ""
+        val cover = if (coverPath.isEmpty()) {
+            null
+        } else if (AuralisWidgetState.coverBitmap != null && AuralisWidgetState.coverKey == expectedCoverKey) {
+            AuralisWidgetState.coverBitmap
+        } else {
+            val f = File(coverPath)
+            if (f.exists()) {
+                BitmapFactory.decodeFile(coverPath)?.also {
+                    AuralisWidgetState.coverBitmap = it
+                    AuralisWidgetState.coverKey = expectedCoverKey
+                }
+            } else AuralisWidgetState.coverBitmap
         }
 
         val widgetSize = LocalSize.current
         val dimens = dimensFor(widgetSize)
         val isSquareCard = forceSquare || (widgetSize.height >= 145.dp && widgetSize.width < widgetSize.height * 1.45f)
         val compactSquare = isSquareCard && widgetSize.height < 145.dp
+        val largeSquare = isSquareCard && widgetSize.height >= 260.dp && widgetSize.width >= 260.dp
         val hasCustomTheme = bgArgb != 0
         val cardBgColor: ColorProvider = if (hasCustomTheme) {
             ColorProvider(Color(bgArgb))
@@ -255,7 +280,7 @@ open class AuralisWidget(private val forceSquare: Boolean = false) : GlanceAppWi
         val buttonBgColor: ColorProvider = ColorProvider(Color.White.copy(alpha = 0.12f))
         val primaryButtonBgColor: ColorProvider = when {
             isBitPerfect -> ColorProvider(Color(0xFF153B27))
-            hasCustomTheme && accentArgb != 0 -> ColorProvider(Color(accentArgb).copy(alpha = 0.85f))
+            hasCustomTheme && accentArgb != 0 -> ColorProvider(Color(accentArgb).asDarkButtonFill())
             else -> ColorProvider(Color(0xFF283246))
         }
         val openPlayerAction = actionStartActivity(
@@ -286,6 +311,7 @@ open class AuralisWidget(private val forceSquare: Boolean = false) : GlanceAppWi
                         Image(
                             provider = ImageProvider(cover),
                             contentDescription = context.getString(R.string.a11y_album_cover),
+                            contentScale = ContentScale.Crop,
                             modifier = GlanceModifier.fillMaxSize().cornerRadius(23.dp)
                         )
                     } else {
@@ -355,7 +381,7 @@ open class AuralisWidget(private val forceSquare: Boolean = false) : GlanceAppWi
                         Column(
                             modifier = GlanceModifier
                                 .fillMaxWidth()
-                                .background(Color(0xD90E121B))
+                                .background(Color(0xA60E121B))
                                 .cornerRadius(if (compactSquare) 13.dp else 16.dp)
                                 .padding(
                                     horizontal = if (compactSquare) 8.dp else 10.dp,
@@ -366,7 +392,11 @@ open class AuralisWidget(private val forceSquare: Boolean = false) : GlanceAppWi
                                 text = title.ifBlank { context.getString(R.string.widget_no_song) },
                                 maxLines = 1,
                                 style = TextStyle(
-                                    fontSize = if (compactSquare) 12.sp else 13.sp,
+                                    fontSize = when {
+                                        largeSquare -> 16.sp
+                                        compactSquare -> 12.sp
+                                        else -> 13.sp
+                                    },
                                     fontWeight = FontWeight.Bold,
                                     color = titleColor
                                 )
@@ -376,16 +406,32 @@ open class AuralisWidget(private val forceSquare: Boolean = false) : GlanceAppWi
                                     text = artist,
                                     maxLines = 1,
                                     style = TextStyle(
-                                        fontSize = 11.sp,
+                                        fontSize = if (largeSquare) 13.sp else 11.sp,
                                         color = subtitleColor
                                     )
                                 )
                             }
-                            Spacer(modifier = GlanceModifier.height(if (compactSquare) 4.dp else 6.dp))
-                            val sqBtnSize = if (compactSquare) 26.dp else 30.dp
-                            val sqPlayBtnSize = if (compactSquare) 30.dp else 34.dp
-                            val sqIconSize = if (compactSquare) 14.dp else 16.dp
-                            val sqPlayIconSize = if (compactSquare) 16.dp else 18.dp
+                            Spacer(modifier = GlanceModifier.height(if (largeSquare) 10.dp else if (compactSquare) 4.dp else 6.dp))
+                            val sqBtnSize = when {
+                                largeSquare -> 38.dp
+                                compactSquare -> 26.dp
+                                else -> 30.dp
+                            }
+                            val sqPlayBtnSize = when {
+                                largeSquare -> 44.dp
+                                compactSquare -> 30.dp
+                                else -> 34.dp
+                            }
+                            val sqIconSize = when {
+                                largeSquare -> 20.dp
+                                compactSquare -> 14.dp
+                                else -> 16.dp
+                            }
+                            val sqPlayIconSize = when {
+                                largeSquare -> 24.dp
+                                compactSquare -> 16.dp
+                                else -> 18.dp
+                            }
                             Row(
                                 modifier = GlanceModifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Vertical.CenterVertically,
@@ -447,6 +493,7 @@ open class AuralisWidget(private val forceSquare: Boolean = false) : GlanceAppWi
                         Image(
                             provider = ImageProvider(cover),
                             contentDescription = context.getString(R.string.a11y_album_cover),
+                            contentScale = ContentScale.Crop,
                             modifier = GlanceModifier.fillMaxSize().cornerRadius(14.dp)
                         )
                     } else {
@@ -511,8 +558,9 @@ open class AuralisWidget(private val forceSquare: Boolean = false) : GlanceAppWi
                                 }
                             }
                             if (qualityLabel.isNotBlank()) {
-                                val badgeBg = if (accentArgb != 0) Color(accentArgb).copy(alpha = 0.22f) else Color(0x26D6DFEE)
-                                val badgeFg = if (accentArgb != 0) ColorProvider(Color(accentArgb)) else ColorProvider(Color(0xFFD6DFEE))
+                                val readableAccent = if (accentArgb != 0) Color(accentArgb).ensureReadableOnDark() else Color(0xFFD6DFEE)
+                                val badgeBg = if (accentArgb != 0) readableAccent.copy(alpha = 0.20f) else Color(0x26D6DFEE)
+                                val badgeFg = ColorProvider(readableAccent)
                                 Box(
                                     modifier = GlanceModifier
                                         .background(badgeBg)
@@ -683,7 +731,7 @@ class SkipPreviousAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         try {
             withMediaController(context) { controller ->
-                controller.seekToPreviousMediaItem()
+                controller.seekToPrevious()
             }
         } catch (e: Exception) {
             android.util.Log.e("AuralisWidget", "上一首按钮执行失败", e)

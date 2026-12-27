@@ -147,7 +147,11 @@ fun HistoryScreen(
             }
 
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 760.dp)
+                    .fillMaxHeight()
+                    .align(Alignment.TopCenter),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -222,23 +226,23 @@ fun HistoryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                FilterChip(
+                                AuralisChip(
+                                    label = stringResource(R.string.history_sort_count),
                                     selected = !state.sortByRecent,
                                     onClick = {
                                         val next = state.copy(sortByRecent = false)
                                         state = next
                                         cachedHistoryState = next
-                                    },
-                                    label = { Text(stringResource(R.string.history_sort_count), fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                    }
                                 )
-                                FilterChip(
+                                AuralisChip(
+                                    label = stringResource(R.string.history_sort_recent),
                                     selected = state.sortByRecent,
                                     onClick = {
                                         val next = state.copy(sortByRecent = true)
                                         state = next
                                         cachedHistoryState = next
-                                    },
-                                    label = { Text(stringResource(R.string.history_sort_recent), fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                                    }
                                 )
                             }
                         }
@@ -259,7 +263,7 @@ fun HistoryScreen(
                     }
                 }
 
-                item(key = "bottom_spacer") { Spacer(Modifier.height(84.dp)) }
+                item(key = "bottom_spacer") { Spacer(Modifier.height(112.dp)) }
             }
         }
     }
@@ -403,11 +407,14 @@ private fun YearMonthSelector(
                     )
                 }
             }
+            val menuGlass = rememberGlassSurfaceStyle(strong = true)
             DropdownMenu(
                 expanded = showYearDropdown,
                 onDismissRequest = { showYearDropdown = false },
                 shape = RoundedCornerShape(16.dp),
-                containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+                containerColor = menuGlass.fill,
+                border = BorderStroke(0.75.dp, menuGlass.border),
+                shadowElevation = 0.dp,
                 tonalElevation = 0.dp
             ) {
                 years.forEach { year ->
@@ -433,11 +440,10 @@ private fun YearMonthSelector(
         ) {
             items(13) { index ->
                 val isSelected = index == selectedMonth
-                FilterChip(
+                AuralisChip(
+                    label = monthLabels[index],
                     selected = isSelected,
-                    onClick = { onMonthSelected(index) },
-                    label = { Text(monthLabels[index], fontSize = 12.sp, maxLines = 1, softWrap = false) },
-                    shape = RoundedCornerShape(20.dp)
+                    onClick = { onMonthSelected(index) }
                 )
             }
         }
@@ -475,24 +481,13 @@ private fun SummaryCard(
     val uniqValueStr = pluralStringResource(R.plurals.history_tracks_plural, uniqueTracks, uniqueTracks)
     val uniqLabelStr = stringResource(R.string.history_unique_tracks)
 
-    Surface(
+    AuralisGroupCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f))
+        shape = RoundedCornerShape(18.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            primary.copy(alpha = 0.14f),
-                            primary.copy(alpha = 0.04f),
-                            Color.Transparent
-                        )
-                    )
-                )
                 .padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
             Row(
@@ -661,11 +656,9 @@ private fun MonthlyBarChart(
     val countMap = data.associate { it.month.toIntOrNull() to it.count }
     val maxCount = (data.maxOfOrNull { it.count } ?: 1).coerceAtLeast(1)
 
-    Surface(
+    AuralisGroupCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+        shape = RoundedCornerShape(18.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -730,11 +723,9 @@ private fun DailyBarChart(data: List<DayCount>, year: String, month: Int) {
     val maxCount = (data.maxOfOrNull { it.count } ?: 1).coerceAtLeast(1)
     var selectedDay by remember(year, month) { mutableStateOf<Int?>(null) }
 
-    Surface(
+    AuralisGroupCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+        shape = RoundedCornerShape(18.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(

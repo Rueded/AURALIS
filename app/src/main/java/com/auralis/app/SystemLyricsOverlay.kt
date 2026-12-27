@@ -140,7 +140,8 @@ class SystemLyricsOverlay(
         val bgAlpha: Int,
         val textColor: Int,
         val strokeDp: Float,
-        val locked: Boolean
+        val locked: Boolean,
+        val screenWidthPx: Int
     )
     private var appliedStyle: Style? = null
 
@@ -276,7 +277,8 @@ class SystemLyricsOverlay(
             bgAlpha = prefs.getInt(LyricsOverlayPrefs.KEY_BG_ALPHA, LyricsOverlayPrefs.DEF_BG_ALPHA),
             textColor = resolvedColor,
             strokeDp = prefs.getFloat(LyricsOverlayPrefs.KEY_STROKE, LyricsOverlayPrefs.DEF_STROKE),
-            locked = prefs.getBoolean(LyricsOverlayPrefs.KEY_LOCKED, false)
+            locked = prefs.getBoolean(LyricsOverlayPrefs.KEY_LOCKED, false),
+            screenWidthPx = context.resources.displayMetrics.widthPixels
         )
     }
 
@@ -287,8 +289,12 @@ class SystemLyricsOverlay(
         val root = rootView ?: return
         val lp = layoutParams ?: return
 
-        // 背景不透明度
-        (textBox?.background as? GradientDrawable)?.setColor(Color.argb((style.bgAlpha * 255 / 100).coerceIn(0, 255), 0x1A, 0x1A, 0x1A))
+        // 背景不透明度 + 1dp 半透明毛玻璃描边
+        (textBox?.background as? GradientDrawable)?.apply {
+            setColor(Color.argb((style.bgAlpha * 255 / 100).coerceIn(0, 255), 0x12, 0x16, 0x20))
+            val rimAlpha = if (style.bgAlpha > 0) ((style.bgAlpha / 100f) * 44).toInt().coerceIn(14, 44) else 0
+            setStroke(dp(1), Color.argb(rimAlpha, 0xFF, 0xFF, 0xFF))
+        }
 
         // 字号：当前行用设定值，下一行固定缩到 75%
         currentLineView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, style.textSizeSp)
@@ -307,8 +313,8 @@ class SystemLyricsOverlay(
         val pad = strokePx.toInt()
         currentLineView?.setPadding(pad, pad, pad, pad)
 
-        // 宽度
-        lp.width = (context.resources.displayMetrics.widthPixels * style.widthPct / 100f).toInt()
+        // 宽度（监听屏幕宽度变化，横竖屏旋转时自动重新适配）
+        lp.width = (style.screenWidthPx * style.widthPct / 100f).toInt()
 
         // 锁定：不再加 FLAG_NOT_TOUCHABLE——那样悬浮窗收不到任何触摸，也就没法"长按解锁"了。
         // 锁定状态靠手势层处理（不能拖动、点击无效、长按解锁），外观上只把整体调暗一点作提示。
@@ -322,8 +328,9 @@ class SystemLyricsOverlay(
     private fun createView() {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(16).toFloat()
-            setColor(Color.argb(0xD0, 0x1A, 0x1A, 0x1A))
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.argb(0xD0, 0x12, 0x16, 0x20))
+            setStroke(dp(1), Color.argb(38, 0xFF, 0xFF, 0xFF))
         }
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL

@@ -333,6 +333,14 @@ data class AudioSpec(
     val bitDepth: Int = 16,
     val channels: Int = 2
 ) {
+    val formatDisplayName: String get() {
+        val raw = format.trim()
+        if (raw.isEmpty()) return "PCM"
+        val leaf = raw.substringAfterLast('/').substringAfterLast('\\')
+        val ext = if ('.' in leaf) leaf.substringAfterLast('.') else leaf
+        return ext.uppercase().ifBlank { "PCM" }
+    }
+
     val isLossless: Boolean get() =
         format.contains("flac", true) || format.contains("wav", true) ||
                 format.contains("alac", true) || format.contains("ape", true)
@@ -346,9 +354,11 @@ data class AudioSpec(
     }
 
     val spatialColor: Color get() = when (channels) {
-        3, 4 -> Color(0xFF0097A7); 5, 6 -> Color(0xFF3F51B5)
-        7, 8 -> Color(0xFF7B1FA2); 10, 12 -> Color(0xFFF50057)
-        else -> Color(0xFF00838F)
+        3, 4 -> Color(0xFF38BDF8)
+        5, 6 -> Color(0xFF818CF8)
+        7, 8 -> Color(0xFFC084FC)
+        10, 12 -> Color(0xFFFB7185)
+        else -> Color(0xFF2DD4BF)
     }
 
     val level: AudioLevel get() = when {
@@ -374,16 +384,20 @@ data class AudioSpec(
     }
 }
 
+/**
+ * 手调金属与宝石质感音质标色表（自带暗底高对比度，严禁再套 ensureReadableOnDark 漂白）：
+ *  - MASTER 恢复经典炽烈工作室赤橙红，DSD 使用香槟铂金清晰区分，STANDARD 保持钛银灰不发粉。
+ */
 enum class AudioLevel(val label: String, val color: Color) {
-    LQ("LQ", Color(0xFF795548)),
-    STANDARD("Standard", Color(0xFF888888)),
-    HQ("HQ", Color(0xFF388E3C)),
-    CD("CD", Color(0xFF00ACC1)),
-    LOSSLESS("Lossless", Color(0xFF8E24AA)),
-    SQ("Studio", Color(0xFF8E24AA)),
-    HI_RES("Hi-Res", Color(0xFFFFA000)),
-    HI_RES_PLUS("Hi-Res+", Color(0xFFC78B00)),
-    MASTER("Master", Color(0xFFD84315)),
-    DXD("DXD", Color(0xFF0097A7)),
-    DSD("DSD", Color(0xFFE64A19))
+    LQ("LQ", Color(0xFFA1887F)),
+    STANDARD("Standard", Color(0xFF94A3B8)),
+    HQ("HQ", Color(0xFF4ADE80)),
+    CD("CD", Color(0xFF2DD4BF)),
+    LOSSLESS("Lossless", Color(0xFFC084FC)),
+    SQ("Studio", Color(0xFFA78BFA)),
+    HI_RES("Hi-Res", Color(0xFFFBBF24)),
+    HI_RES_PLUS("Hi-Res+", Color(0xFFF59E0B)),
+    MASTER("Master", Color(0xFFFF5A26)),
+    DXD("DXD", Color(0xFF38BDF8)),
+    DSD("DSD", Color(0xFFF4C44E))
 }

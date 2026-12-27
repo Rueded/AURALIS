@@ -39,10 +39,11 @@ fun ApplyDialogBlur(radius: Int = 64) {
         if (window != null) {
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            window.setDimAmount(0.24f)
+            window.setDimAmount(0.18f)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 window.attributes = window.attributes.apply { blurBehindRadius = radius }
+                runCatching { window.setBackgroundBlurRadius((radius * 1.15f).toInt()) }
             }
         }
         onDispose {

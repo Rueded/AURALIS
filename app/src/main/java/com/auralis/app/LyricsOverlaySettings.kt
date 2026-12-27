@@ -60,7 +60,7 @@ fun LyricsOverlayStylePanel(prefs: SharedPreferences, restoreEpoch: Long = 0L) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(Color.White.copy(alpha = 0.055f))
                 .padding(vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -83,30 +83,42 @@ fun LyricsOverlayStylePanel(prefs: SharedPreferences, restoreEpoch: Long = 0L) {
 
         Spacer(Modifier.height(8.dp))
 
-        OverlaySliderRow(stringResource(R.string.lyrics_overlay_style_size), "${textSize.toInt()}sp", textSize, 12f..32f, 19) {
-            textSize = it
-        }
-        OverlaySliderRow(stringResource(R.string.lyrics_overlay_style_width), "${widthPct.toInt()}%", widthPct, 50f..100f, 9) {
-            widthPct = it
-        }
-        OverlaySliderRow(stringResource(R.string.lyrics_overlay_style_bg), "${bgAlpha.toInt()}%", bgAlpha, 0f..100f, 19) {
-            bgAlpha = it
-        }
-        OverlaySliderRow(stringResource(R.string.lyrics_overlay_style_stroke), if (stroke <= 0f) stringResource(R.string.state_off) else "${"%.1f".format(stroke)}dp", stroke, 0f..4f, 7) {
-            stroke = it
-        }
-
-        // 滑块拖完才落盘（拖动过程中只更新本地预览，不频繁写 SharedPreferences）
-        // —— 用 LaunchedEffect 不如直接在值变化后延迟落盘简单：这里每次变化直接写，apply() 是异步的，开销很小
-        SideEffect {
-            prefs.edit()
-                .putFloat(LyricsOverlayPrefs.KEY_TEXT_SIZE, textSize)
-                .putInt(LyricsOverlayPrefs.KEY_WIDTH_PCT, widthPct.toInt())
-                .putInt(LyricsOverlayPrefs.KEY_BG_ALPHA, bgAlpha.toInt())
-                .putFloat(LyricsOverlayPrefs.KEY_STROKE, stroke)
-                .putInt(LyricsOverlayPrefs.KEY_TEXT_COLOR, colorInt)
-                .apply()
-        }
+        OverlaySliderRow(
+            label = stringResource(R.string.lyrics_overlay_style_size),
+            valueText = "${textSize.toInt()}sp",
+            value = textSize,
+            range = 12f..32f,
+            steps = 19,
+            onChange = { textSize = it },
+            onFinished = { prefs.edit().putFloat(LyricsOverlayPrefs.KEY_TEXT_SIZE, textSize).apply() }
+        )
+        OverlaySliderRow(
+            label = stringResource(R.string.lyrics_overlay_style_width),
+            valueText = "${widthPct.toInt()}%",
+            value = widthPct,
+            range = 50f..100f,
+            steps = 9,
+            onChange = { widthPct = it },
+            onFinished = { prefs.edit().putInt(LyricsOverlayPrefs.KEY_WIDTH_PCT, widthPct.toInt()).apply() }
+        )
+        OverlaySliderRow(
+            label = stringResource(R.string.lyrics_overlay_style_bg),
+            valueText = "${bgAlpha.toInt()}%",
+            value = bgAlpha,
+            range = 0f..100f,
+            steps = 19,
+            onChange = { bgAlpha = it },
+            onFinished = { prefs.edit().putInt(LyricsOverlayPrefs.KEY_BG_ALPHA, bgAlpha.toInt()).apply() }
+        )
+        OverlaySliderRow(
+            label = stringResource(R.string.lyrics_overlay_style_stroke),
+            valueText = if (stroke <= 0f) stringResource(R.string.state_off) else "${"%.1f".format(stroke)}dp",
+            value = stroke,
+            range = 0f..4f,
+            steps = 7,
+            onChange = { stroke = it },
+            onFinished = { prefs.edit().putFloat(LyricsOverlayPrefs.KEY_STROKE, stroke).apply() }
+        )
 
         // ── 字体颜色 ──
         Spacer(Modifier.height(4.dp))
@@ -118,10 +130,13 @@ fun LyricsOverlayStylePanel(prefs: SharedPreferences, restoreEpoch: Long = 0L) {
         )
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             // 跟随专辑主色
-            FilterChip(
+            AuralisChip(
+                label = stringResource(R.string.lyrics_overlay_color_album),
                 selected = colorInt == LyricsOverlayPrefs.COLOR_FOLLOW_ALBUM,
-                onClick = { colorInt = LyricsOverlayPrefs.COLOR_FOLLOW_ALBUM },
-                label = { Text(stringResource(R.string.lyrics_overlay_color_album)) }
+                onClick = {
+                    colorInt = LyricsOverlayPrefs.COLOR_FOLLOW_ALBUM
+                    prefs.edit().putInt(LyricsOverlayPrefs.KEY_TEXT_COLOR, colorInt).apply()
+                }
             )
             presets.forEach { c ->
                 val selected = colorInt == c
@@ -130,7 +145,10 @@ fun LyricsOverlayStylePanel(prefs: SharedPreferences, restoreEpoch: Long = 0L) {
                         .size(32.dp)
                         .clip(CircleShape)
                         .background(Color(c))
-                        .clickable { colorInt = c },
+                        .clickable {
+                            colorInt = c
+                            prefs.edit().putInt(LyricsOverlayPrefs.KEY_TEXT_COLOR, c).apply()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     if (selected) {
@@ -167,17 +185,12 @@ fun LyricsOverlayStylePanel(prefs: SharedPreferences, restoreEpoch: Long = 0L) {
             }
             Spacer(Modifier.width(8.dp))
             // 颜色与设置页其他开关保持一致（SettingToggleRow：轨道用 secondary，滑块用 onPrimary）
-            Switch(
+            AuralisSwitch(
                 checked = locked,
                 onCheckedChange = {
                     locked = it
                     prefs.edit().putBoolean(LyricsOverlayPrefs.KEY_LOCKED, it).apply()
-                },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    checkedBorderColor = MaterialTheme.colorScheme.primary
-                )
+                }
             )
         }
     }
@@ -190,11 +203,18 @@ private fun OverlaySliderRow(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
-    onChange: (Float) -> Unit
+    onChange: (Float) -> Unit,
+    onFinished: () -> Unit
 ) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Text(valueText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
     }
-    Slider(value = value, onValueChange = onChange, valueRange = range, steps = steps, modifier = Modifier.fillMaxWidth())
+    AuralisSlider(
+        value = value,
+        onValueChange = onChange,
+        onValueChangeFinished = onFinished,
+        valueRange = range,
+        modifier = Modifier.fillMaxWidth()
+    )
 }

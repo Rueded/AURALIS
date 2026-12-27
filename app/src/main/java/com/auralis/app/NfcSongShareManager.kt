@@ -261,11 +261,6 @@ object NfcSongShareManager {
     fun isNfcEnabled(context: Context): Boolean =
         NfcAdapter.getDefaultAdapter(context)?.isEnabled == true
 
-    fun isHceSupported(context: Context): Boolean =
-        isNfcSupported(context) && context.packageManager.hasSystemFeature(
-            android.content.pm.PackageManager.FEATURE_NFC_HOST_CARD_EMULATION
-        )
-
     fun openNfcSettings(context: Context) {
         runCatching {
             context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -456,42 +451,6 @@ object NfcSongShareManager {
             }
         }
         return false
-    }
-
-    fun enableReceiveReaderMode(
-        activity: Activity,
-        onStatus: (ok: Boolean, message: String) -> Unit
-    ) {
-        val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return
-        val flags = NfcAdapter.FLAG_READER_NFC_A or
-            NfcAdapter.FLAG_READER_NFC_B or
-            NfcAdapter.FLAG_READER_NFC_F or
-            NfcAdapter.FLAG_READER_NFC_V
-        adapter.enableReaderMode(activity, { tag: Tag ->
-            try {
-                val ndef = Ndef.get(tag)
-                if (ndef == null) {
-                    mainHandler.post { onStatus(false, activity.getString(R.string.nfc_tag_no_ndef)) }
-                    return@enableReaderMode
-                }
-                val msg = ndef.cachedNdefMessage ?: run {
-                    ndef.connect()
-                    ndef.ndefMessage.also { runCatching { ndef.close() } }
-                }
-                val parsed = msg?.let { parseNdefMessage(it) }
-                mainHandler.post {
-                    if (parsed != null) {
-                        _pendingReceivedTrack.value = parsed
-                        onStatus(true, activity.getString(R.string.nfc_receive_success_toast, parsed.title))
-                    } else {
-                        onStatus(false, activity.getString(R.string.nfc_tag_no_ndef))
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Reader read failed: ${e.message}")
-                mainHandler.post { onStatus(false, activity.getString(R.string.nfc_read_failed_toast)) }
-            }
-        }, flags, null)
     }
 
     fun enableWriteStickerMode(

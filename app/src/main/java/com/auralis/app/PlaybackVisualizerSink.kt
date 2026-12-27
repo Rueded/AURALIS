@@ -14,19 +14,11 @@ import java.util.concurrent.Executors
 // 音频分析数据与频谱可视化拦截 AudioSink
 // ─────────────────────────────────────────────────────────────────────────────
 
-data class AudioQualityAnalysis(
-    val detectedCutoffHz: Int,
-    val estimatedSource: String,
-    val highFreqEnergyRatio: Float,
-    val isSuspect: Boolean
-)
-
 object VisualizerData {
     @Volatile var amplitude: Float = 0f
     val fftBands = FloatArray(128)
     /** 0..1，已做 dB 映射 + 高频倾斜补偿，专门给律动条 / 极细 EQ 用（高频也能明显跳动）。 */
     val fftBandsDb = FloatArray(128)
-    @Volatile var qualityAnalysis: AudioQualityAnalysis? = null
 }
 
 @UnstableApi
@@ -67,7 +59,6 @@ class VisualizerInterceptingAudioSink(
             VisualizerData.amplitude = 0f
             VisualizerData.fftBands.fill(0f)
             VisualizerData.fftBandsDb.fill(0f)
-            VisualizerData.qualityAnalysis = null
         }
         onFormatConfigured?.invoke(currentSampleRate, currentEncoding)
         delegate.configure(inputFormat, specifiedBufferSize, outputChannels)
@@ -178,14 +169,10 @@ class VisualizerInterceptingAudioSink(
                 try {
                     val spectrum = computeFFT(snapshot)
                     updateFftBands(spectrum, sr)
-                    if (shouldRunQualityAnalysis()) VisualizerData.qualityAnalysis = analyzeQuality(spectrum, sr)
                 } catch (_: Exception) {}
             }
         }
     }
-
-    private var qualityAnalysisCounter = 0
-    private fun shouldRunQualityAnalysis() = (++qualityAnalysisCounter % 20 == 0)
 
     private fun computeFFT(pcm: FloatArray): FloatArray {
         val n = pcm.size
@@ -256,29 +243,4 @@ class VisualizerInterceptingAudioSink(
     private val DB_CEIL = -14f
 
     private fun Double.pow(exp: Double) = Math.pow(this, exp)
-
-    private fun analyzeQuality(spectrum: FloatArray, sampleRate: Int): AudioQualityAnalysis {
-        val nyquist = sampleRate / 2
-        val binHz = nyquist.toFloat() / spectrum.size
-        val totalEnergy = spectrum.sumOf { (it * it).toDouble() }.toFloat().coerceAtLeast(1e-10f)
-        val bin16k = (16000 / binHz).toInt().coerceIn(0, spectrum.size - 1)
-        val bin20k = (20000 / binHz).toInt().coerceIn(0, spectrum.size - 1)
-        val highFreqEnergy = spectrum.slice(bin16k..bin20k).sumOf { (it * it).toDouble() }.toFloat()
-        val ratio = highFreqEnergy / totalEnergy
-        var cutoffHz = nyquist
-        val noiseFloor = totalEnergy * 0.00001f
-        for (i in bin20k downTo 0) {
-            if (spectrum[i] * spectrum[i] > noiseFloor) { cutoffHz = (i * binHz).toInt(); break }
-        }
-        val isSuspect = cutoffHz < 19000 && ratio < 0.0005f
-        val estimatedSource = when {
-            cutoffHz >= 20000 -> context.getString(R.string.audio_quality_hires_verified)
-            cutoffHz >= 19500 -> context.getString(R.string.audio_quality_maybe_mp3_320)
-            cutoffHz >= 18000 -> context.getString(R.string.audio_quality_suspect_mp3_256)
-            cutoffHz >= 16000 -> context.getString(R.string.audio_quality_suspect_mp3_128_192)
-            cutoffHz >= 14000 -> context.getString(R.string.audio_quality_suspect_aac_low_bitrate)
-            else -> context.getString(R.string.audio_quality_suspect_very_low_bitrate)
-        }
-        return AudioQualityAnalysis(cutoffHz, estimatedSource, ratio, isSuspect)
-    }
 }

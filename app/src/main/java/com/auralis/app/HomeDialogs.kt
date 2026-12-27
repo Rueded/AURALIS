@@ -68,6 +68,7 @@ fun HomeDuplicateFinderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.auralisGlassDialogBorder(),
         shape = RoundedCornerShape(24.dp),
         containerColor = dialogGlassFill,
         tonalElevation = 0.dp,
@@ -107,8 +108,8 @@ fun HomeDuplicateFinderDialog(
                                     Text("${song.title} - ${song.artist}", maxLines = 1, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                     Spacer(Modifier.height(4.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(modifier = Modifier.border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)).padding(horizontal = 4.dp, vertical = 1.dp)) {
-                                            Text(extension, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Box(modifier = Modifier.background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 1.5.dp)) {
+                                            Text(extension, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         Spacer(Modifier.width(8.dp))
                                         Text("$sizeMb MB • $durationStr", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -149,13 +150,11 @@ fun HomeDuplicateFinderDialog(
                             }
 
                             AnimatedVisibility(visible = isExpanded) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
-                                        .padding(12.dp)
+                                AuralisModalGroup(
+                                    modifier = Modifier.padding(top = 8.dp),
+                                    shape = RoundedCornerShape(12.dp)
                                 ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
                                     Text(stringResource(R.string.physical_path_label, song.data.substringAfterLast("/")), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.height(6.dp))
 
@@ -182,6 +181,7 @@ fun HomeDuplicateFinderDialog(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (song.replayGain != 0f) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    }
                                 }
                             }
                         }
@@ -220,6 +220,7 @@ fun SyncSelectionAndProgressDialogs(
     if (showSelectionDialog) {
         AlertDialog(
             onDismissRequest = onDismissSelection,
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = dialogGlassFill,
             tonalElevation = 0.dp,
@@ -283,23 +284,29 @@ fun SyncSelectionAndProgressDialogs(
             },
             confirmButton = {
                 ApplyDialogBlur()
-                Button(onClick = {
-                    onDismissSelection()
-                    val toDownload = missingSongsList.filter { it.isSelected }.map { it.remoteSong }
-                    if (toDownload.isNotEmpty() && savedFolderUriStr != null) {
-                        SyncTaskQueue.serverIp = pcServerIp
-                        SyncTaskQueue.saveFolderUri = Uri.parse(savedFolderUriStr)
-                        SyncTaskQueue.songsToDownload = toDownload
-                        val intent = Intent(context, SyncService::class.java)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
-                        Toast.makeText(context, context.getString(R.string.switched_to_background_sync), Toast.LENGTH_LONG).show()
+                AuralisActionButton(
+                    text = stringResource(R.string.action_background_sync),
+                    style = AuralisButtonStyle.PRIMARY,
+                    onClick = {
+                        onDismissSelection()
+                        val toDownload = missingSongsList.filter { it.isSelected }.map { it.remoteSong }
+                        if (toDownload.isNotEmpty() && savedFolderUriStr != null) {
+                            SyncTaskQueue.serverIp = pcServerIp
+                            SyncTaskQueue.saveFolderUri = Uri.parse(savedFolderUriStr)
+                            SyncTaskQueue.songsToDownload = toDownload
+                            val intent = Intent(context, SyncService::class.java)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
+                            Toast.makeText(context, context.getString(R.string.switched_to_background_sync), Toast.LENGTH_LONG).show()
+                        }
                     }
-                }) { Text(stringResource(R.string.action_background_sync)) }
+                )
             },
             dismissButton = {
-                TextButton(onClick = onDismissSelection) {
-                    Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
-                }
+                AuralisActionButton(
+                    text = stringResource(R.string.action_cancel),
+                    style = AuralisButtonStyle.GHOST,
+                    onClick = onDismissSelection
+                )
             }
         )
     }
@@ -307,6 +314,7 @@ fun SyncSelectionAndProgressDialogs(
     if (showDownloadingDialog) {
         AlertDialog(
             onDismissRequest = {},
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = dialogGlassFill,
             tonalElevation = 0.dp,
@@ -367,6 +375,7 @@ fun BatchAddToPlaylistPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.auralisGlassDialogBorder(),
         shape = RoundedCornerShape(24.dp),
         containerColor = dialogGlassFill,
         tonalElevation = 0.dp,
@@ -393,13 +402,11 @@ fun BatchAddToPlaylistPickerDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        OutlinedTextField(
+                        AuralisTextField(
                             value = pickerQuery,
                             onValueChange = { pickerQuery = it },
-                            placeholder = { Text(stringResource(R.string.search_song_format_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            placeholder = stringResource(R.string.search_song_format_placeholder),
                             leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(18.dp)) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f)
                         )
                         SortDropdownButton(
@@ -463,7 +470,9 @@ fun BatchAddToPlaylistPickerDialog(
             }
         },
         confirmButton = {
-            Button(
+            AuralisActionButton(
+                text = stringResource(R.string.action_add_selected_count, checkedCount),
+                style = AuralisButtonStyle.PRIMARY,
                 enabled = checkedCount > 0,
                 onClick = {
                     val toAdd = selectedPaths.filterValues { it }.keys.toList()
@@ -480,18 +489,14 @@ fun BatchAddToPlaylistPickerDialog(
                         }
                     }
                 }
-            ) {
-                Text(
-                    stringResource(R.string.action_add_selected_count, checkedCount),
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
-            }
+            AuralisActionButton(
+                text = stringResource(R.string.action_cancel),
+                style = AuralisButtonStyle.GHOST,
+                onClick = onDismiss
+            )
         }
     )
 }

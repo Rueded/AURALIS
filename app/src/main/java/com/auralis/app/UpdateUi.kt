@@ -3,6 +3,7 @@ package com.auralis.app
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -11,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +57,7 @@ fun UpdateHost() {
 
     AlertDialog(
         onDismissRequest = { UpdateManager.dismissDialog() },
+        modifier = Modifier.auralisGlassDialogBorder(),
         shape = RoundedCornerShape(24.dp),
         containerColor = rememberGlassSurfaceStyle(strong = true).fill,
         tonalElevation = 0.dp,
@@ -84,10 +88,12 @@ fun UpdateHost() {
                     if (d.total > 0) {
                         LinearProgressIndicator(
                             progress = { (d.downloaded.toFloat() / d.total).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
                         )
                     } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                        )
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -100,27 +106,42 @@ fun UpdateHost() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (state is UpdateManager.State.Available) {
-                    Spacer(Modifier.height(4.dp))
-                    TextButton(onClick = { UpdateManager.skipThisVersion(context) }) {
-                        Text(stringResource(R.string.update_btn_skip))
-                    }
-                }
             }
         },
         confirmButton = {
             when (val s = state) {
                 is UpdateManager.State.Available ->
-                    TextButton(onClick = { UpdateManager.startDownload(context) }) { Text(stringResource(R.string.update_btn_download), maxLines = 1, softWrap = false) }
+                    AuralisActionButton(
+                        text = stringResource(R.string.update_btn_download),
+                        style = AuralisButtonStyle.PRIMARY,
+                        onClick = { UpdateManager.startDownload(context) }
+                    )
                 is UpdateManager.State.Downloading ->
-                    TextButton(onClick = { UpdateManager.cancelDownload() }) { Text(stringResource(R.string.update_btn_cancel), maxLines = 1, softWrap = false) }
+                    AuralisActionButton(
+                        text = stringResource(R.string.update_btn_cancel),
+                        style = AuralisButtonStyle.GHOST,
+                        onClick = { UpdateManager.cancelDownload() }
+                    )
                 is UpdateManager.State.Ready ->
-                    TextButton(onClick = { UpdateManager.install(context, s.file) }) { Text(stringResource(R.string.update_btn_install), maxLines = 1, softWrap = false) }
+                    AuralisActionButton(
+                        text = stringResource(R.string.update_btn_install),
+                        style = AuralisButtonStyle.PRIMARY,
+                        onClick = { UpdateManager.install(context, s.file) }
+                    )
                 else -> Unit
             }
         },
         dismissButton = {
-            TextButton(onClick = { UpdateManager.dismissDialog() }) { Text(stringResource(R.string.update_btn_later), maxLines = 1, softWrap = false) }
+            Row {
+                if (state is UpdateManager.State.Available) {
+                    TextButton(onClick = { UpdateManager.skipThisVersion(context) }) {
+                        Text(stringResource(R.string.update_btn_skip), maxLines = 1, softWrap = false)
+                    }
+                }
+                TextButton(onClick = { UpdateManager.dismissDialog() }) {
+                    Text(stringResource(R.string.update_btn_later), maxLines = 1, softWrap = false)
+                }
+            }
         }
     )
 }

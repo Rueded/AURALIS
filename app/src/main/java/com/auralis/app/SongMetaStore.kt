@@ -38,6 +38,8 @@ class SongMeta(val path: String, var size: Long) {
 
     /** 打包后的主题色（见 [AlbumPalette.pack]），null = 还没提取过。 */
     var theme: List<Int>? = null
+    /** 主题色提取算法版本号（v2：宽色域 + 真实黑白/单色识别，旧版 v1 自动作废重提，不丢歌词/封面缓存）。 */
+    var themeVersion: Int = CURRENT_THEME_VERSION
 
     var lyricsState = LYRICS_UNKNOWN
     var lyricsSource = ""
@@ -57,17 +59,27 @@ class SongMeta(val path: String, var size: Long) {
         put("sr", specReady); put("vv", vivid); put("br", bitRate)
         put("sm", sampleRate); put("bd", bitDepth); put("ch", channels)
         put("cs", coverState); put("ct", coverCheckedAt)
-        theme?.let { t -> put("th", JSONArray().also { a -> t.forEach { c -> a.put(c) } }) }
+        theme?.let { t ->
+            put("th", JSONArray().also { a -> t.forEach { c -> a.put(c) } })
+            put("tv", CURRENT_THEME_VERSION)
+        }
         put("ls", lyricsState); put("lo", lyricsSource); put("lw", lyricsWord); put("lt", lyricsCheckedAt)
     }
 
     companion object {
+        const val CURRENT_THEME_VERSION = 2
+
         fun fromJson(o: JSONObject): SongMeta = SongMeta(o.getString("p"), o.optLong("z", 0L)).apply {
             specReady = o.optBoolean("sr", false); vivid = o.optBoolean("vv", false)
             bitRate = o.optLong("br", 0L); sampleRate = o.optInt("sm", 0)
             bitDepth = o.optInt("bd", 0); channels = o.optInt("ch", 0)
             coverState = o.optInt("cs", COVER_UNKNOWN); coverCheckedAt = o.optLong("ct", 0L)
-            o.optJSONArray("th")?.let { a -> theme = List(a.length()) { i -> a.getInt(i) } }
+            themeVersion = o.optInt("tv", 1)
+            if (themeVersion >= CURRENT_THEME_VERSION) {
+                o.optJSONArray("th")?.let { a -> theme = List(a.length()) { i -> a.getInt(i) } }
+            } else {
+                theme = null
+            }
             lyricsState = o.optInt("ls", LYRICS_UNKNOWN); lyricsSource = o.optString("lo", "")
             lyricsWord = o.optBoolean("lw", false); lyricsCheckedAt = o.optLong("lt", 0L)
         }

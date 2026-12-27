@@ -8,6 +8,8 @@ import android.media.MediaFormat
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -63,6 +65,7 @@ object LocalReplayGainScanner {
         }
 
         for ((physicalPath, songsForFile) in byPhysicalPath) {
+            currentCoroutineContext().ensureActive()
             processed++
             val label = songsForFile.firstOrNull()?.title.orEmpty()
             withContext(Dispatchers.Main) {

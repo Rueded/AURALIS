@@ -150,12 +150,10 @@ fun LyricCandidateRow(
     isApplying: Boolean,
     onSelect: () -> Unit
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !isApplying, onClick = onSelect),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+    AuralisModalGroup(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        onClick = if (!isApplying) onSelect else null
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -247,10 +245,6 @@ fun FullscreenSpectrogramViewer(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = stringResource(R.string.action_close), tint = Color.White)
-                    }
-                    Spacer(Modifier.width(6.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = title,
@@ -264,28 +258,41 @@ fun FullscreenSpectrogramViewer(
                         val durLabel = if (result.isFullTrack) {
                             String.format(Locale.US, " · %02d:%02d", specDurationSec / 60, specDurationSec % 60)
                         } else " · 0s-20s"
+                        val bpmLabel = if (result.bpm > 0) " · ${result.bpm} BPM" else ""
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
-                            Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)) {
+                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)) {
                                 Text(
                                     text = modeTag,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Cutoff ~${String.format(Locale.US, "%.1f", result.cutoffHz / 1000.0f)}k · Nyquist ${String.format(Locale.US, "%.1f", axisNyquistKhz)}k$durLabel",
+                                text = "Cutoff ~${String.format(Locale.US, "%.1f", result.cutoffHz / 1000.0f)}k · Nyquist ${String.format(Locale.US, "%.1f", axisNyquistKhz)}k$durLabel$bpmLabel",
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                color = Color.White.copy(alpha = 0.75f),
+                                color = Color.White.copy(alpha = 0.72f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                     if (scale > 1.05f) {
+                        Spacer(Modifier.width(8.dp))
                         TextButton(onClick = { scale = 1f; offsetX = 0f; offsetY = 0f }) {
                             Text("1x", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Surface(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.08f),
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(imageVector = Icons.Default.Close, contentDescription = stringResource(R.string.action_close), tint = Color.White, modifier = Modifier.size(17.dp))
                         }
                     }
                 }
@@ -574,39 +581,13 @@ data class SongDetailsInfo(
     val channelLabel: String,
     val bitrateKbps: Long,
     val gain: String,
+    val bpm: Int = 0,
     val sizeStr: String,
     val playCount: Int,
     val lastPlayedStr: String,
     val lastModifiedStr: String,
     val path: String
 )
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun KeepScreenOnToggle(isOn: Boolean, onToggle: () -> Unit) {
-    val baseColor = controlColors().content
-    val color = if (isOn) baseColor else baseColor.copy(alpha = 0.42f)
-    val keepScreenLabel = stringResource(R.string.keep_screen_on)
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(keepScreenLabel) } },
-        state = rememberTooltipState()
-    ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .toggleSemantics(keepScreenLabel, isOn)
-                .clickable(onClick = onToggle),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.size(14.dp)) {
-                drawCircle(color = color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()))
-                if (isOn) drawCircle(color = color, radius = size.width / 3.5f)
-            }
-        }
-    }
-}
 
 @Composable
 internal fun DetailSectionCard(
@@ -616,37 +597,39 @@ internal fun DetailSectionCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-        modifier = modifier
+    AuralisModalGroup(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                    Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary.ensureReadableOnDark(), modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(text = title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+                    Text(text = title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = Color.White.copy(alpha = 0.94f))
                 }
                 if (!badge.isNullOrBlank()) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.14f),
+                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.22f))
+                    ) {
                         Text(
                             text = badge,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            color = Color.White.copy(alpha = 0.94f),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.10f))
             Spacer(Modifier.height(5.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-            Spacer(Modifier.height(4.dp))
             content()
         }
     }
@@ -659,11 +642,11 @@ internal fun DetailRow(label: String, value: String, isMono: Boolean = false) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.68f))
         Text(
             text = value,
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium, fontFamily = if (isMono) FontFamily.Monospace else FontFamily.Default),
-            color = MaterialTheme.colorScheme.onSurface,
+            color = Color.White.copy(alpha = 0.94f),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End,

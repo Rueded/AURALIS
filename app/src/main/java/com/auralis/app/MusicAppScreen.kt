@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -242,10 +243,6 @@ fun MusicAppScreen(
             folderDetailSortAsc = prefs.getBoolean("folder_detail_sort_asc", true)
             playlistDetailSortType = prefs.getString("playlist_detail_sort_type", "Name") ?: "Name"
             playlistDetailSortAsc = prefs.getBoolean("playlist_detail_sort_asc", true)
-            val savedSpeed = prefs.getFloat("playback_speed", 1.0f)
-            if (savedSpeed > 0f) {
-                mediaController?.playbackParameters = PlaybackParameters(savedSpeed, savedSpeed)
-            }
         }
     }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -283,9 +280,13 @@ fun MusicAppScreen(
     var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedSmartRuleName by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedSmartRule = selectedSmartRuleName?.let { n -> SmartPlaylistRule.entries.firstOrNull { it.name == n } }
+    var selectedWikiTag by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(selectedPlaylist) {
         selectedPlaylistId = selectedPlaylist?.id
-        if (selectedPlaylist != null) selectedSmartRuleName = null
+        if (selectedPlaylist != null) {
+            selectedSmartRuleName = null
+            selectedWikiTag = null
+        }
     }
     LaunchedEffect(allPlaylists, selectedPlaylistId) {
         val savedId = selectedPlaylistId
@@ -305,7 +306,7 @@ fun MusicAppScreen(
     val isCompactPhoneLandscape = isLandscapeWindow && liveHeightDp < 500.dp
     val isWideGrid = liveWidthDp >= 600.dp
     val isWideNav = isLandscapeWindow && liveWidthDp >= 760.dp && !isCompactPhoneLandscape
-    val isDualPane = isLandscapeWindow && liveWidthDp >= 720.dp && !isCompactPhoneLandscape
+    val isDualPane = isWideNav
     var selectedAlbumName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedArtistName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedFolderPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -378,18 +379,14 @@ fun MusicAppScreen(
         initialPage = wideTabIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
         pageCount = { tabs.size }
     )
-    var pagerReadyForSync by remember { mutableStateOf(!isWideNav) }
-    LaunchedEffect(pagerState.settledPage, pagerReadyForSync, isWideNav, visibleTabIds.size) {
-        if (!isWideNav && pagerReadyForSync && pagerState.settledPage < visibleTabIds.size) {
+    LaunchedEffect(pagerState.settledPage, visibleTabIds.size) {
+        if (pagerState.settledPage in visibleTabIds.indices) {
             wideTabIndex = pagerState.settledPage
         }
     }
-    LaunchedEffect(isWideNav) {
-        if (isWideNav) pagerReadyForSync = false
-    }
     val maxTabIdx = (visibleTabIds.size - 1).coerceAtLeast(0)
-    val activeCurrentPage = (if (isWideNav || !pagerReadyForSync) wideTabIndex else pagerState.currentPage).coerceIn(0, maxTabIdx)
-    val activeTargetPage = (if (isWideNav || !pagerReadyForSync) wideTabIndex else pagerState.targetPage).coerceIn(0, maxTabIdx)
+    val activeCurrentPage = pagerState.currentPage.coerceIn(0, maxTabIdx)
+    val activeTargetPage = pagerState.targetPage.coerceIn(0, maxTabIdx)
     val activeCurrentTabId = visibleTabIds.getOrElse(activeCurrentPage) { HomeTabId.ALL_SONGS }
     val activeTargetTabId = visibleTabIds.getOrElse(activeTargetPage) { HomeTabId.ALL_SONGS }
     var pendingNavigateTabId by remember { mutableStateOf<HomeTabId?>(null) }
@@ -399,17 +396,17 @@ fun MusicAppScreen(
         if (resolvedIdx >= 0) {
             pendingNavigateTabId = null
             wideTabIndex = resolvedIdx
-            if (!isWideNav) {
-                pagerState.animateScrollToPage(resolvedIdx)
-            }
+            if (isWideNav) pagerState.scrollToPage(resolvedIdx)
+            else pagerState.animateScrollToPage(resolvedIdx)
         }
     }
     fun navigateToTab(index: Int) {
         focusManager.clearFocus()
         val safeIdx = index.coerceIn(0, (visibleTabIds.size - 1).coerceAtLeast(0))
         wideTabIndex = safeIdx
-        if (!isWideNav) {
-            scope.launch { pagerState.animateScrollToPage(safeIdx) }
+        scope.launch {
+            if (isWideNav) pagerState.scrollToPage(safeIdx)
+            else pagerState.animateScrollToPage(safeIdx)
         }
     }
     fun navigateToTabId(tabId: HomeTabId) {
@@ -651,22 +648,6 @@ fun MusicAppScreen(
             savedFolderUriStr = uri.toString()
             prefs.edit().putString("sync_folder", uri.toString()).apply()
             showSettingsScreen = false; fetchSongsList()
-        }
-    }
-
-    val scanWhitelistLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {}
-            val folderName = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name ?: return@rememberLauncherForActivityResult
-            val newSet = allowedFolders.toMutableSet().apply { add(folderName) }
-            allowedFolders = newSet
-            prefs.edit().putStringSet("allowed_folders", newSet).apply()
-            scope.launch { MusicUtils.syncLocalMusicToDatabase(context, dao, newSet) }
         }
     }
 
@@ -969,11 +950,18 @@ fun MusicAppScreen(
                 }
 
                 override fun onIsPlayingChanged(playing: Boolean) {
-                    if (!playing && PlaybackService.isCrossfading) {
-                        // During crossfade the old player stops — debounce to avoid false pause icon
+                    val ctrl = mediaController
+                    val transientSeekBuffering = !playing && ctrl != null &&
+                        ctrl.playWhenReady &&
+                        ctrl.playbackState == Player.STATE_BUFFERING
+                    if (!playing && (PlaybackService.isCrossfading || transientSeekBuffering)) {
+                        // Crossfade 换轨或拖动进度条短暂缓冲期间，绝不把播放键闪变成暂停键
                         scope.launch {
-                            delay(300)
-                            isPlaying = mediaController?.isPlaying ?: false
+                            delay(280)
+                            val latest = mediaController
+                            isPlaying = latest?.let {
+                                it.isPlaying || (it.playWhenReady && it.playbackState == Player.STATE_BUFFERING)
+                            } ?: false
                         }
                     } else {
                         isPlaying = playing
@@ -1005,8 +993,7 @@ fun MusicAppScreen(
                             )
                         val isDirectOrOffload = PlaybackService.bitPerfectState.value || PlaybackService.offloadState.value
                         if (path.isNotEmpty() && enableReplayGain && !isDsdDopProtected) {
-                            val allSongsList = dao.getAllSongs().first()
-                            val currentSongDb = allSongsList.find { it.data == path }
+                            val currentSongDb = dao.getSongByPath(path)
                             val rgMode = prefs.getString("replay_gain_mode", "track") ?: "track"
                             var gainDb = when {
                                 currentSongDb == null -> 0f
@@ -1133,6 +1120,7 @@ fun MusicAppScreen(
         GlassBackdropTracker.activeDialogCount.intValue > 0 ||
             homeTutorialVisible ||
             showOutputDeviceSheet ||
+            showSleepTimerDialog ||
             showHomeEqDialog ||
             songToShareCard != null ||
             songToShareToNearby != null
@@ -1156,6 +1144,12 @@ fun MusicAppScreen(
             ).asComposeRenderEffect()
         }
     }
+
+    // ── Backdrop layer hoisted above SharedTransitionLayout so InlineOverlayCard popups stay razor-sharp ──
+    val homeBackdropLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val homeBackdropState = remember(homeBackdropLayer) { AuralisBackdropState(homeBackdropLayer) }
+    val settingsBackdropLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val settingsBackdropState = remember(settingsBackdropLayer) { AuralisBackdropState(settingsBackdropLayer) }
 
     // 封面共享元素：迷你播放器的封面 ↔ 全屏播放器的封面，打开 / 关闭 / 下滑关闭时封面会平滑地飞过去
     SharedTransitionLayout(
@@ -1254,15 +1248,12 @@ fun MusicAppScreen(
                                 if (overlayLrcLines.isEmpty()) null
                                 else overlayLrcLines.lastOrNull { it.timeMs <= miniPositionMs } ?: overlayLrcLines.firstOrNull()
                             }
-                            Surface(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                                    .clickable { showFullScreenPlayer = true },
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                tonalElevation = 3.dp,
-                                shadowElevation = 2.dp
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                    .auralisLiquidGlass(shape = RoundedCornerShape(18.dp), tier = AuralisGlassTier.CLEAR)
+                                    .clickable { showFullScreenPlayer = true }
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1271,7 +1262,7 @@ fun MusicAppScreen(
                                     Text(
                                         text = currentLine?.text?.takeIf { it.isNotBlank() } ?: "♪",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = Color.White.copy(alpha = 0.92f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
@@ -1287,11 +1278,55 @@ fun MusicAppScreen(
                                             Icons.Filled.Close,
                                             stringResource(R.string.hide_lyrics_overlay),
                                             modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            tint = Color.White.copy(alpha = 0.72f)
                                         )
                                     }
                                 }
                             }
+                        }
+
+                        val homeCoverStyle = coverStyleFromKey(rememberPrefString(prefs, "cover_style", "card"))
+                        val isVinylCover = homeCoverStyle == CoverStyle.VINYL
+                        val miniSharedClip = if (isVinylCover) CircleShape else RoundedCornerShape(if (isCompactPhoneLandscape) 10.dp else 14.dp)
+                        var isMiniBarDragging by remember { mutableStateOf(false) }
+
+                        // Pre-warm adjacent prev/next thumbnails so swiping MiniPlayer swaps covers on frame 0
+                        LaunchedEffect(currentAudioPath, mediaController, shuffleMode, repeatMode) {
+                            val ctrl = mediaController ?: return@LaunchedEffect
+                            val count = ctrl.mediaItemCount
+                            if (count <= 0) return@LaunchedEffect
+                            val prevIdx = ctrl.previousMediaItemIndex
+                            val nextIdx = ctrl.nextMediaItemIndex
+                            val prevP = if (prevIdx in 0 until count) ctrl.getMediaItemAt(prevIdx).mediaId else null
+                            val nextP = if (nextIdx in 0 until count) ctrl.getMediaItemAt(nextIdx).mediaId else null
+                            withContext(Dispatchers.IO) {
+                                if (!prevP.isNullOrBlank()) CoverArtCache.loadFastPreview(context, prevP)
+                                if (!nextP.isNullOrBlank()) CoverArtCache.loadFastPreview(context, nextP)
+                            }
+                        }
+
+                        // Detach sharedElement/sharedBounds COMPLETELY during horizontal/vertical MiniPlayer drag so
+                        // Compose 1.7 ApproachLayoutModifierNode can NEVER pin the cover at its pre-drag Lookahead coords!
+                        val directCoverBoundsTransform = BoundsTransform { _, _ ->
+                            spring(dampingRatio = 0.90f, stiffness = 580f)
+                        }
+                        val miniSharedMod = when {
+                            isMiniBarDragging -> Modifier
+                            isVinylCover -> Modifier.sharedBounds(
+                                sharedContentState = rememberSharedContentState(key = "playerCover"),
+                                animatedVisibilityScope = this@AnimatedVisibility,
+                                enter = fadeIn(tween(180)),
+                                exit = fadeOut(tween(150)),
+                                boundsTransform = directCoverBoundsTransform,
+                                resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(ContentScale.Crop, Alignment.Center),
+                                clipInOverlayDuringTransition = OverlayClip(miniSharedClip)
+                            )
+                            else -> Modifier.sharedElement(
+                                rememberSharedContentState(key = "playerCover"),
+                                animatedVisibilityScope = this@AnimatedVisibility,
+                                boundsTransform = directCoverBoundsTransform,
+                                clipInOverlayDuringTransition = OverlayClip(miniSharedClip)
+                            )
                         }
 
                         PremiumMiniPlayerBar(
@@ -1311,23 +1346,22 @@ fun MusicAppScreen(
                             },
                             onPlayPauseClick = { haptics.tap(); if (isPlaying) mediaController?.pause() else mediaController?.play() },
                             onNextClick = { haptics.tap(); mediaController?.seekToNext() },
-                            onBarClick = { haptics.tap(); showFullScreenPlayer = true },
+                            onBarClick = { haptics.tap(); isMiniBarDragging = false; showFullScreenPlayer = true },
                             onDragUpProgress = { miniDragUpFraction = it },
+                            onDraggingChange = { isMiniBarDragging = it },
                             compact = isCompactPhoneLandscape,
-                            coverModifier = Modifier.sharedElement(
-                                rememberSharedContentState(key = "playerCover"),
-                                animatedVisibilityScope = this@AnimatedVisibility
-                            )
+                            isVinyl = isVinylCover,
+                            coverModifier = miniSharedMod
                         )
                     }
                 }
             }
     }
 
-    // ── Scaffold 移到最外层，永远不销毁 ──
+    // ── Scaffold 移到最外层，底部悬浮 Liquid Glass 迷你播放器实时折射穿透背后列表 ──
     Scaffold(
         containerColor = Color.Transparent,
-        bottomBar = { if (!isWideNav) bottomOverlayBar() }
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { paddingValues ->
         var searchFieldBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         var rootCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
@@ -1342,8 +1376,9 @@ fun MusicAppScreen(
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
-                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                            val down = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
+                            // Use Final pass so header buttons (Close X / Sort / Settings) receive clicks cleanly BEFORE focus clears!
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                            val down = event.changes.firstOrNull { it.changedToDown() }
                             if (down != null) {
                                 val rootPos = rootCoords?.localToRoot(down.position)
                                 val rect = searchFieldBounds
@@ -1355,6 +1390,7 @@ fun MusicAppScreen(
                     }
                 }
         ) {
+            Box(modifier = Modifier.fillMaxSize().auralisBackdropSource(homeBackdropState)) {
             HomeAmbientBackground(palette = albumPalette)
             Row(modifier = Modifier.fillMaxSize().graphicsLayer {
                 if (miniDragUpFraction > 0.01f) {
@@ -1452,13 +1488,17 @@ fun MusicAppScreen(
                     "Date" to stringResource(R.string.sort_by_date)
                 )
                 val activeTab = activeTargetTabId
-                val inSubView = when (activeTab) {
+                val inSubView = !isDualPane && when (activeTab) {
                     HomeTabId.ALBUMS -> selectedAlbumName != null
                     HomeTabId.ARTISTS -> selectedArtistName != null
                     HomeTabId.FOLDERS -> selectedFolderPath != null
-                    HomeTabId.PLAYLISTS -> selectedPlaylist != null || selectedSmartRule != null
+                    HomeTabId.PLAYLISTS -> selectedPlaylist != null || selectedSmartRule != null || selectedWikiTag != null
                     else -> false
                 }
+                // 平板双栏的集合类 Tab（专辑/歌手/文件夹/歌单）右侧已有详情排序，顶部避免与详情排序双图标叠罗汉
+                val isDualPaneMasterTab = isDualPane && activeTab in listOf(
+                    HomeTabId.ALBUMS, HomeTabId.ARTISTS, HomeTabId.FOLDERS, HomeTabId.PLAYLISTS
+                )
                 val showHeaderSort = activeTab in listOf(
                     HomeTabId.ALL_SONGS,
                     HomeTabId.FAVORITES,
@@ -1466,7 +1506,7 @@ fun MusicAppScreen(
                     HomeTabId.ARTISTS,
                     HomeTabId.FOLDERS,
                     HomeTabId.PLAYLISTS
-                ) && !inSubView
+                ) && !inSubView && !isDualPaneMasterTab
                 val showHomePcSync = rememberPrefBoolean(prefs, "show_home_pc_sync_button", false)
                 val pcSyncReady = SyncManager.isValidPcSyncTarget(pcServerIp) && !savedFolderUriStr.isNullOrBlank()
                 val (activeSortType, activeSortAsc, activeSortOptions) = when (activeTab) {
@@ -1485,7 +1525,55 @@ fun MusicAppScreen(
                 }
                 var allSongsProcessed by remember { mutableStateOf(sortSongsList(allSongs, sortType, isAscending)) }
                 var favSongsProcessed by remember { mutableStateOf(sortSongsList(favSongs, sortType, isAscending)) }
-                LaunchedEffect(allSongs, favSongs, searchQuery, activeQualityFilter, sortType, isAscending) {
+                var lyricSearchHits by remember { mutableStateOf<Map<String, LyricSearchHit>>(emptyMap()) }
+                LaunchedEffect(allSongs) {
+                    if (allSongs.isNotEmpty()) {
+                        LyricsSearchIndex.ensureIndexed(context, allSongs)
+                    }
+                }
+                LaunchedEffect(searchQuery, allSongs) {
+                    val trimmed = searchQuery.trim()
+                    if (trimmed.length < 2) {
+                        lyricSearchHits = emptyMap()
+                        return@LaunchedEffect
+                    }
+                    // 1) Instant offline local lyric search
+                    val localHits = withContext(Dispatchers.Default) {
+                        LyricsSearchIndex.searchLocal(trimmed)
+                    }
+                    lyricSearchHits = localHits
+
+                    // 2) Online fallback via NetEase type=1006 (matches songs even if never played/cached!)
+                    val onlineOn = prefs.getBoolean("enable_online_lyrics", true)
+                    if (onlineOn && trimmed.length >= 3 && allSongs.isNotEmpty()) {
+                        delay(450)
+                        val onlineResults = withContext(Dispatchers.IO) {
+                            NeteaseLyricsFetcher.searchByLyrics(context, trimmed, limit = 15)
+                        }
+                        if (onlineResults.isNotEmpty()) {
+                            val merged = LinkedHashMap<String, LyricSearchHit>(localHits)
+                            for (res in onlineResults) {
+                                val sim = NeteaseSimilarSong(
+                                    songId = res.songId,
+                                    title = res.title,
+                                    artist = res.artist,
+                                    album = res.album,
+                                    durationMs = res.durationMs
+                                )
+                                val matched = NeteaseMetadataRepository.findLocalMatch(allSongs, sim) ?: continue
+                                if (matched.data !in merged) {
+                                    merged[matched.data] = LyricSearchHit(
+                                        matchedLine = res.lyricSnippet.ifBlank { trimmed },
+                                        timeMs = 0L,
+                                        fromOnline = true
+                                    )
+                                }
+                            }
+                            lyricSearchHits = merged
+                        }
+                    }
+                }
+                LaunchedEffect(allSongs, favSongs, searchQuery, lyricSearchHits, activeQualityFilter, sortType, isAscending) {
                     val (sortedAll, sortedFav) = withContext(Dispatchers.Default) {
                         val lowerQuery = searchQuery.lowercase().trim()
                         val qFilter = activeQualityFilter.trim()
@@ -1500,6 +1588,7 @@ fun MusicAppScreen(
                                     song.title.contains(lowerQuery, true) ||
                                         song.artist.contains(lowerQuery, true) ||
                                         song.album.contains(lowerQuery, true) ||
+                                        song.data in lyricSearchHits ||
                                         (lowerQuery == "24-bit" && song.bitDepth >= 24) ||
                                         (lowerQuery == "hi-res" && (song.bitDepth >= 24 || song.samplingRate > 48000)) ||
                                         extraKeywords.any { kw -> song.data.lowercase().contains(kw) }
@@ -1514,8 +1603,21 @@ fun MusicAppScreen(
                     favSongsProcessed = sortedFav
                 }
 
+                val activeTabTitle = stringResource(activeTab.titleRes)
+                val dynamicHeaderCount = when (activeTab) {
+                    HomeTabId.ALL_SONGS -> allSongsProcessed.size
+                    HomeTabId.FAVORITES -> favSongsProcessed.size
+                    HomeTabId.PLAYLISTS -> allPlaylists.size
+                    else -> allSongs.size
+                }
+                val dynamicCountLabel = when (activeTab) {
+                    HomeTabId.PLAYLISTS -> pluralStringResource(R.plurals.playlist_count_plural, allPlaylists.size, allPlaylists.size)
+                    else -> "$dynamicHeaderCount ${pluralStringResource(R.plurals.tracks_unit_plural, dynamicHeaderCount)}"
+                }
                 HomeHeader(
-                    totalSongs    = allSongs.size,
+                    totalSongs    = dynamicHeaderCount,
+                    sectionTitle  = activeTabTitle,
+                    countLabel    = dynamicCountLabel,
                     searchQuery   = searchQuery,
                     onSearchChange = { searchQuery = it },
                     sortType      = activeSortType,
@@ -1523,11 +1625,14 @@ fun MusicAppScreen(
                     sortOptions   = activeSortOptions,
                     showSortButton = showHeaderSort,
                     showSyncButton = showHomePcSync && pcSyncReady,
+                    showSearchBar = activeTab != HomeTabId.RECENT && activeTab != HomeTabId.HISTORY,
+                    showQualityChips = activeTab == HomeTabId.ALL_SONGS || activeTab == HomeTabId.FAVORITES,
                     activeQualityFilter = activeQualityFilter,
                     onQualityFilterChange = { activeQualityFilter = it },
                     availableQualityLevels = availableQualityLevels,
                     onSearchFieldBounds = { searchFieldBounds = it },
                     compactSidebarLayout = isWideNav || isCompactPhoneLandscape,
+                    showCompactDevicePill = isCompactPhoneLandscape && !isWideNav,
                     onDeviceClick = { showOutputDeviceSheet = true },
                     onSortChange  = { type, asc ->
                         when (activeTab) {
@@ -1567,9 +1672,16 @@ fun MusicAppScreen(
                     enter = expandVertically(tween(260, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
                     exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(160))
                 ) {
+                    val tabCountBadge = when (activeTab) {
+                        HomeTabId.ALL_SONGS -> "${allSongsProcessed.size}"
+                        HomeTabId.FAVORITES -> "${favSongsProcessed.size}"
+                        HomeTabId.PLAYLISTS -> "${allPlaylists.size}"
+                        else -> ""
+                    }
                     PremiumTabBar(
                         tabs = tabs,
                         selectedIndex = activeCurrentPage,
+                        activeCountBadge = tabCountBadge,
                         onTabSelected = { index ->
                             if (visibleTabIds.getOrNull(index) == HomeTabId.ALL_SONGS && activeCurrentTabId == HomeTabId.ALL_SONGS) {
                                 focusManager.clearFocus()
@@ -1615,6 +1727,89 @@ fun MusicAppScreen(
                         }
                     }
                 } else {
+                    // 预计算 Albums / Artists / Folders 分组数据（避免横屏切换 Tab 时先滑入空列表再硬跳）
+                    val hoistedLowerQuery = searchQuery.lowercase().trim()
+                    val splitMultiArtistsHoisted = rememberPrefBoolean(prefs, "split_multi_artists", true)
+                    var albumGroups by remember { mutableStateOf<List<Pair<String, List<Song>>>>(emptyList()) }
+                    LaunchedEffect(allSongs, hoistedLowerQuery, albumSortType, albumSortAsc, albumDetailSortType, albumDetailSortAsc) {
+                        albumGroups = withContext(Dispatchers.Default) {
+                            val base = allSongs.groupBy { it.album }
+                                .entries
+                                .map { (album, songs) ->
+                                    album to sortSongsList(songs, albumDetailSortType, albumDetailSortAsc)
+                                }
+                                .filter { it.first.lowercase().contains(hoistedLowerQuery) || it.second.any { s -> s.artist.lowercase().contains(hoistedLowerQuery) } }
+                            val sorted = when (albumSortType) {
+                                "Artist" -> base.sortedBy { it.second.firstOrNull()?.artist?.lowercase().orEmpty() }
+                                "Count" -> base.sortedBy { it.second.size }
+                                "Date" -> base.sortedBy { pair -> pair.second.maxOfOrNull { it.dateModified } ?: 0L }
+                                else -> base.sortedBy { it.first.lowercase() }
+                            }
+                            if (albumSortAsc) sorted else sorted.reversed()
+                        }
+                    }
+                    var artistGroups by remember { mutableStateOf<List<Pair<String, List<Song>>>>(emptyList()) }
+                    LaunchedEffect(allSongs, hoistedLowerQuery, artistSortType, artistSortAsc, artistDetailSortType, artistDetailSortAsc, splitMultiArtistsHoisted) {
+                        artistGroups = withContext(Dispatchers.Default) {
+                            val buckets = LinkedHashMap<String, Pair<String, LinkedHashSet<Song>>>()
+                            allSongs.forEach { song ->
+                                val names = if (splitMultiArtistsHoisted) ArtistSplitter.split(song.artist) else listOf(song.artist)
+                                names.forEach { name ->
+                                    val cleanName = name.ifBlank { song.artist }
+                                    val key = cleanName.lowercase()
+                                    val existing = buckets[key]
+                                    if (existing == null) {
+                                        buckets[key] = cleanName to LinkedHashSet<Song>().apply { add(song) }
+                                    } else {
+                                        val preferred = if (existing.first == existing.first.lowercase() && cleanName != cleanName.lowercase()) {
+                                            cleanName
+                                        } else existing.first
+                                        if (preferred !== existing.first) {
+                                            buckets[key] = preferred to existing.second.apply { add(song) }
+                                        } else {
+                                            existing.second.add(song)
+                                        }
+                                    }
+                                }
+                            }
+                            val base = buckets.values
+                                .filter { it.first.lowercase().contains(hoistedLowerQuery) }
+                                .map { it.first to sortSongsList(it.second.toList(), artistDetailSortType, artistDetailSortAsc) }
+                            val sorted = when (artistSortType) {
+                                "Count" -> base.sortedBy { it.second.size }
+                                "Albums" -> base.sortedBy { pair -> pair.second.map { it.album }.distinct().size }
+                                else -> base.sortedBy { it.first.lowercase() }
+                            }
+                            if (artistSortAsc) sorted else sorted.reversed()
+                        }
+                    }
+                    var folderGroups by remember { mutableStateOf<List<Triple<String, String, List<Song>>>>(emptyList()) }
+                    LaunchedEffect(allSongs, hoistedLowerQuery, folderSortType, folderSortAsc, folderDetailSortType, folderDetailSortAsc) {
+                        folderGroups = withContext(Dispatchers.Default) {
+                            val grouped = allSongs
+                                .groupBy { song ->
+                                    val physical = CueSheetParser.sourcePath(song.data)
+                                    physical.substringBeforeLast('/', "").ifBlank { "/" }
+                                }
+                                .entries
+                                .mapNotNull { (dirPath, songs) ->
+                                    val folderName = dirPath.substringAfterLast('/', dirPath).ifBlank { "/" }
+                                    val matches = hoistedLowerQuery.isEmpty() ||
+                                        folderName.lowercase().contains(hoistedLowerQuery) ||
+                                        dirPath.lowercase().contains(hoistedLowerQuery)
+                                    if (matches) {
+                                        Triple(dirPath, folderName, sortSongsList(songs, folderDetailSortType, folderDetailSortAsc))
+                                    } else null
+                                }
+                            val sorted = when (folderSortType) {
+                                "Count" -> grouped.sortedBy { it.third.size }
+                                "Date" -> grouped.sortedBy { entry -> entry.third.maxOfOrNull { it.dateModified } ?: 0L }
+                                else -> grouped.sortedBy { it.second.lowercase() }
+                            }
+                            if (folderSortAsc) sorted else sorted.reversed()
+                        }
+                    }
+
                     val renderTabPage: @Composable (Int) -> Unit = { pageIndex ->
                         val tabId = visibleTabIds.getOrElse(pageIndex) { HomeTabId.ALL_SONGS }
                         when (tabId) {
@@ -1704,7 +1899,7 @@ fun MusicAppScreen(
                                             LazyColumn(
                                                 modifier = Modifier.fillMaxSize(),
                                                 state = listState,
-                                                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+                                                contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp)
                                             ) {
                                                 item(key = "songs_action_header", contentType = "header") {
                                                     SongsActionHeader(
@@ -1754,7 +1949,8 @@ fun MusicAppScreen(
                                                     contentType = { _, _ -> "song_item" }
                                                 ) { index, song ->
                                                     val isCurrentSong = currentAudioPath == song.data
-                                                    Box(modifier = Modifier.animateItem()) {
+                                                    val lyricHit = if (searchQuery.trim().length >= 2) lyricSearchHits[song.data] else null
+                                                    Column(modifier = Modifier.animateItem()) {
                                                         SongItemUI(
                                                             song = song, index = index, isCurrentSong = isCurrentSong,
                                                             isPlaying = isPlaying, allowMarquee = allowMarquee,
@@ -1794,6 +1990,61 @@ fun MusicAppScreen(
                                                                 selectedSongPaths = setOf(song.data)
                                                             }
                                                         )
+                                                        if (lyricHit != null) {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .padding(start = 76.dp, end = 16.dp, bottom = 6.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "♪ ${lyricHit.matchedLine}",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = Color.White.copy(alpha = 0.72f),
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f)
+                                                                )
+                                                                if (lyricHit.fromOnline) {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .clip(CircleShape)
+                                                                            .background(Color.White.copy(alpha = 0.10f))
+                                                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                                    ) {
+                                                                        Text(
+                                                                            text = stringResource(R.string.lyric_search_online_badge),
+                                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                                            color = Color.White.copy(alpha = 0.76f)
+                                                                        )
+                                                                    }
+                                                                }
+                                                                if (lyricHit.timeMs > 0L) {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .clip(CircleShape)
+                                                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                                                                            .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
+                                                                            .clickable {
+                                                                                if (searchQuery.trim().length >= 2) RecentSearchStore.add(context, searchQuery)
+                                                                                onSongClickAction(song, index, currentProcessedSongs)
+                                                                                scope.launch {
+                                                                                    delay(320)
+                                                                                    mediaController?.seekTo(lyricHit.timeMs)
+                                                                                }
+                                                                            }
+                                                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                                    ) {
+                                                                        Text(
+                                                                            text = stringResource(R.string.lyric_search_jump_pill, formatTime(lyricHit.timeMs)),
+                                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                                                            color = Color.White
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1838,22 +2089,22 @@ fun MusicAppScreen(
                                 } else {
                                     LazyColumn(
                                         modifier = Modifier.fillMaxSize(),
-                                        contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+                                        contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp)
                                     ) {
                                         item(key = "recent_sort_bar", contentType = "recent_sort_bar") {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                FilterChip(
+                                                AuralisChip(
+                                                    label = stringResource(R.string.sort_by_count),
                                                     selected = !historySortByRecent,
-                                                    onClick = { historySortByRecent = false },
-                                                    label = { Text(stringResource(R.string.sort_by_count)) }
+                                                    onClick = { historySortByRecent = false }
                                                 )
-                                                FilterChip(
+                                                AuralisChip(
+                                                    label = stringResource(R.string.sort_by_recent),
                                                     selected = historySortByRecent,
-                                                    onClick = { historySortByRecent = true },
-                                                    label = { Text(stringResource(R.string.sort_by_recent)) }
+                                                    onClick = { historySortByRecent = true }
                                                 )
                                             }
                                         }
@@ -1881,25 +2132,6 @@ fun MusicAppScreen(
                             }
 
                             HomeTabId.ALBUMS -> {
-                                val lowerQuery = searchQuery.lowercase().trim()
-                                var albumGroups by remember { mutableStateOf<List<Pair<String, List<Song>>>>(emptyList()) }
-                                LaunchedEffect(allSongs, lowerQuery, albumSortType, albumSortAsc, albumDetailSortType, albumDetailSortAsc) {
-                                    albumGroups = withContext(Dispatchers.Default) {
-                                        val base = allSongs.groupBy { it.album }
-                                            .entries
-                                            .map { (album, songs) ->
-                                                album to sortSongsList(songs, albumDetailSortType, albumDetailSortAsc)
-                                            }
-                                            .filter { it.first.lowercase().contains(lowerQuery) || it.second.any { s -> s.artist.lowercase().contains(lowerQuery) } }
-                                        val sorted = when (albumSortType) {
-                                            "Artist" -> base.sortedBy { it.second.firstOrNull()?.artist?.lowercase().orEmpty() }
-                                            "Count" -> base.sortedBy { it.second.size }
-                                            "Date" -> base.sortedBy { pair -> pair.second.maxOfOrNull { it.dateModified } ?: 0L }
-                                            else -> base.sortedBy { it.first.lowercase() }
-                                        }
-                                        if (albumSortAsc) sorted else sorted.reversed()
-                                    }
-                                }
                                 val activeAlbumName = if (isDualPane) selectedAlbumName ?: albumGroups.firstOrNull()?.first else selectedAlbumName
                                 val activeAlbumSongs = remember(allSongs, activeAlbumName, albumDetailSortType, albumDetailSortAsc) {
                                     val base = activeAlbumName?.let { name -> allSongs.filter { it.album == name } } ?: emptyList()
@@ -1935,12 +2167,12 @@ fun MusicAppScreen(
                                                 subtitle = stringResource(R.string.empty_albums_subtitle)
                                             )
                                         }
-                                    } else if (isWideGrid) {
+                                    } else if (isWideGrid && !isDualPane) {
                                         LazyVerticalGrid(
                                             state = albumGridState,
                                             columns = GridCells.Adaptive(minSize = 152.dp),
                                             modifier = Modifier.fillMaxSize(),
-                                            contentPadding = PaddingValues(12.dp),
+                                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 108.dp),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
@@ -1958,14 +2190,34 @@ fun MusicAppScreen(
                                         LazyColumn(
                                             state = albumListState,
                                             modifier = Modifier.fillMaxSize(),
-                                            contentPadding = PaddingValues(vertical = 8.dp)
+                                            contentPadding = PaddingValues(top = 8.dp, bottom = 108.dp)
                                         ) {
+                                            if (isDualPane) {
+                                                item(key = "album_dual_sort", contentType = "sort_bar") {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                                                        horizontalArrangement = Arrangement.End,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        SortDropdownButton(
+                                                            sortType = albumSortType,
+                                                            isAscending = albumSortAsc,
+                                                            sortOptions = albumSortOptions,
+                                                            onSortChange = { k, a ->
+                                                                albumSortType = k; albumSortAsc = a
+                                                                prefs.edit().putString("sort_albums_type", k).putBoolean("sort_albums_asc", a).apply()
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             items(albumGroups, key = { it.first }, contentType = { "album_row" }) { (albumName, songs) ->
                                                 AlbumRow(
                                                     albumName = albumName,
                                                     artistName = songs.firstOrNull()?.artist ?: stringResource(R.string.unknown_artist),
                                                     songCount = songs.size,
                                                     coverSong = songs.firstOrNull(),
+                                                    isSelected = isDualPane && albumName == activeAlbumName,
                                                     onClick = { selectedAlbumName = albumName }
                                                 )
                                             }
@@ -2037,12 +2289,37 @@ fun MusicAppScreen(
                                     )
                                 }
 
-                                if (isDualPane) {
+                                AnimatedContent(
+                                    targetState = isDualPane,
+                                    transitionSpec = {
+                                        fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(160))
+                                    },
+                                    label = "albumPaneModeTransition"
+                                ) { dual ->
+                                if (dual) {
                                     Row(modifier = Modifier.fillMaxSize()) {
                                         Box(modifier = Modifier.weight(0.42f).fillMaxHeight()) { albumMasterPane() }
-                                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                                        Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
-                                            if (activeAlbumName != null) albumDetailPane(activeAlbumName)
+                                        VerticalDivider(color = Color.White.copy(alpha = 0.08f))
+                                        Box(modifier = Modifier.weight(0.58f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                            AnimatedContent(
+                                                targetState = activeAlbumName,
+                                                transitionSpec = {
+                                                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                                        slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 28 }) togetherWith
+                                                        fadeOut(tween(150))
+                                                },
+                                                label = "albumDualDetail"
+                                            ) { targetAlbum ->
+                                                if (targetAlbum != null) {
+                                                    albumDetailPane(targetAlbum)
+                                                } else {
+                                                    EmptyStateView(
+                                                        icon = Icons.Filled.Album,
+                                                        title = stringResource(R.string.empty_albums_title),
+                                                        subtitle = stringResource(R.string.empty_albums_subtitle)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
@@ -2057,46 +2334,11 @@ fun MusicAppScreen(
                                         if (targetAlbum == null) albumMasterPane() else albumDetailPane(targetAlbum)
                                     }
                                 }
+                                }
                             }
 
                             HomeTabId.ARTISTS -> {
-                                val lowerQuery = searchQuery.lowercase().trim()
-                                val splitMultiArtists = rememberPrefBoolean(prefs, "split_multi_artists", true)
-                                var artistGroups by remember { mutableStateOf<List<Pair<String, List<Song>>>>(emptyList()) }
-                                LaunchedEffect(allSongs, lowerQuery, artistSortType, artistSortAsc, artistDetailSortType, artistDetailSortAsc, splitMultiArtists) {
-                                    artistGroups = withContext(Dispatchers.Default) {
-                                        val buckets = LinkedHashMap<String, Pair<String, LinkedHashSet<Song>>>()
-                                        allSongs.forEach { song ->
-                                            val names = if (splitMultiArtists) ArtistSplitter.split(song.artist) else listOf(song.artist)
-                                            names.forEach { name ->
-                                                val cleanName = name.ifBlank { song.artist }
-                                                val key = cleanName.lowercase()
-                                                val existing = buckets[key]
-                                                if (existing == null) {
-                                                    buckets[key] = cleanName to LinkedHashSet<Song>().apply { add(song) }
-                                                } else {
-                                                    val preferred = if (existing.first == existing.first.lowercase() && cleanName != cleanName.lowercase()) {
-                                                        cleanName
-                                                    } else existing.first
-                                                    if (preferred !== existing.first) {
-                                                        buckets[key] = preferred to existing.second.apply { add(song) }
-                                                    } else {
-                                                        existing.second.add(song)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        val base = buckets.values
-                                            .filter { it.first.lowercase().contains(lowerQuery) }
-                                            .map { it.first to sortSongsList(it.second.toList(), artistDetailSortType, artistDetailSortAsc) }
-                                        val sorted = when (artistSortType) {
-                                            "Count" -> base.sortedBy { it.second.size }
-                                            "Albums" -> base.sortedBy { pair -> pair.second.map { it.album }.distinct().size }
-                                            else -> base.sortedBy { it.first.lowercase() }
-                                        }
-                                        if (artistSortAsc) sorted else sorted.reversed()
-                                    }
-                                }
+                                val splitMultiArtists = splitMultiArtistsHoisted
                                 val activeArtistName = if (isDualPane) selectedArtistName ?: artistGroups.firstOrNull()?.first else selectedArtistName
                                 val activeArtistSongs = remember(allSongs, activeArtistName, splitMultiArtists, artistDetailSortType, artistDetailSortAsc) {
                                     val target = activeArtistName ?: return@remember emptyList()
@@ -2140,12 +2382,12 @@ fun MusicAppScreen(
                                                 subtitle = stringResource(R.string.empty_artists_subtitle)
                                             )
                                         }
-                                    } else if (isWideGrid) {
+                                    } else if (isWideGrid && !isDualPane) {
                                         LazyVerticalGrid(
                                             state = artistGridState,
                                             columns = GridCells.Adaptive(minSize = 148.dp),
                                             modifier = Modifier.fillMaxSize(),
-                                            contentPadding = PaddingValues(12.dp),
+                                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 108.dp),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
@@ -2162,13 +2404,33 @@ fun MusicAppScreen(
                                         LazyColumn(
                                             state = artistListState,
                                             modifier = Modifier.fillMaxSize(),
-                                            contentPadding = PaddingValues(vertical = 8.dp)
+                                            contentPadding = PaddingValues(top = 8.dp, bottom = 108.dp)
                                         ) {
+                                            if (isDualPane) {
+                                                item(key = "artist_dual_sort", contentType = "sort_bar") {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                                                        horizontalArrangement = Arrangement.End,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        SortDropdownButton(
+                                                            sortType = artistSortType,
+                                                            isAscending = artistSortAsc,
+                                                            sortOptions = artistSortOptions,
+                                                            onSortChange = { k, a ->
+                                                                artistSortType = k; artistSortAsc = a
+                                                                prefs.edit().putString("sort_artists_type", k).putBoolean("sort_artists_asc", a).apply()
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             items(artistGroups, key = { it.first }, contentType = { "artist_row" }) { (artistName, songs) ->
                                                 ArtistRow(
                                                     artistName = artistName,
                                                     songCount = songs.size,
                                                     coverSong = songs.firstOrNull(),
+                                                    isSelected = isDualPane && artistName == activeArtistName,
                                                     onClick = { selectedArtistName = artistName }
                                                 )
                                             }
@@ -2178,6 +2440,13 @@ fun MusicAppScreen(
 
                                 val artistDetailPane: @Composable (String) -> Unit = { targetArtist ->
                                     val albumCount = remember(activeArtistSongs) { activeArtistSongs.map { it.album }.distinct().size }
+                                    var artistMeta by remember(targetArtist) {
+                                        mutableStateOf(NeteaseMetadataRepository.peekCachedArtist(context, targetArtist))
+                                    }
+                                    LaunchedEffect(targetArtist) {
+                                        val loaded = NeteaseMetadataRepository.loadArtistDetail(context, targetArtist)
+                                        if (loaded != null) artistMeta = loaded
+                                    }
                                     CollectionDetailView(
                                         title = targetArtist,
                                         subtitle = "",
@@ -2188,6 +2457,18 @@ fun MusicAppScreen(
                                         isPlaying = isPlaying,
                                         allowMarquee = allowMarquee,
                                         isArtistAvatar = true,
+                                        artistMeta = artistMeta,
+                                        onRefreshArtistMeta = {
+                                            scope.launch {
+                                                val refreshed = NeteaseMetadataRepository.loadArtistDetail(
+                                                    context = context,
+                                                    artistName = targetArtist,
+                                                    hintArtistId = artistMeta?.artistId ?: 0L,
+                                                    forceRefresh = true
+                                                )
+                                                if (refreshed != null) artistMeta = refreshed
+                                            }
+                                        },
                                         sortType = artistDetailSortType,
                                         isAscending = artistDetailSortAsc,
                                         sortOptions = artistDetailSortOptions,
@@ -2234,12 +2515,37 @@ fun MusicAppScreen(
                                     )
                                 }
 
-                                if (isDualPane) {
+                                AnimatedContent(
+                                    targetState = isDualPane,
+                                    transitionSpec = {
+                                        fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(160))
+                                    },
+                                    label = "artistPaneModeTransition"
+                                ) { dual ->
+                                if (dual) {
                                     Row(modifier = Modifier.fillMaxSize()) {
                                         Box(modifier = Modifier.weight(0.42f).fillMaxHeight()) { artistMasterPane() }
-                                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                                        Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
-                                            if (activeArtistName != null) artistDetailPane(activeArtistName)
+                                        VerticalDivider(color = Color.White.copy(alpha = 0.08f))
+                                        Box(modifier = Modifier.weight(0.58f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                            AnimatedContent(
+                                                targetState = activeArtistName,
+                                                transitionSpec = {
+                                                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                                        slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 28 }) togetherWith
+                                                        fadeOut(tween(150))
+                                                },
+                                                label = "artistDualDetail"
+                                            ) { targetArtist ->
+                                                if (targetArtist != null) {
+                                                    artistDetailPane(targetArtist)
+                                                } else {
+                                                    EmptyStateView(
+                                                        icon = Icons.Filled.Person,
+                                                        title = stringResource(R.string.empty_artists_title),
+                                                        subtitle = stringResource(R.string.empty_artists_subtitle)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
@@ -2254,36 +2560,10 @@ fun MusicAppScreen(
                                         if (targetArtist == null) artistMasterPane() else artistDetailPane(targetArtist)
                                     }
                                 }
+                                }
                             }
 
                             HomeTabId.FOLDERS -> {
-                                val lowerQuery = searchQuery.lowercase().trim()
-                                var folderGroups by remember { mutableStateOf<List<Triple<String, String, List<Song>>>>(emptyList()) }
-                                LaunchedEffect(allSongs, lowerQuery, folderSortType, folderSortAsc, folderDetailSortType, folderDetailSortAsc) {
-                                    folderGroups = withContext(Dispatchers.Default) {
-                                        val grouped = allSongs
-                                            .groupBy { song ->
-                                                val physical = CueSheetParser.sourcePath(song.data)
-                                                physical.substringBeforeLast('/', "").ifBlank { "/" }
-                                            }
-                                            .entries
-                                            .mapNotNull { (dirPath, songs) ->
-                                                val folderName = dirPath.substringAfterLast('/', dirPath).ifBlank { "/" }
-                                                val matches = lowerQuery.isEmpty() ||
-                                                    folderName.lowercase().contains(lowerQuery) ||
-                                                    dirPath.lowercase().contains(lowerQuery)
-                                                if (matches) {
-                                                    Triple(dirPath, folderName, sortSongsList(songs, folderDetailSortType, folderDetailSortAsc))
-                                                } else null
-                                            }
-                                        val sorted = when (folderSortType) {
-                                            "Count" -> grouped.sortedBy { it.third.size }
-                                            "Date" -> grouped.sortedBy { entry -> entry.third.maxOfOrNull { it.dateModified } ?: 0L }
-                                            else -> grouped.sortedBy { it.second.lowercase() }
-                                        }
-                                        if (folderSortAsc) sorted else sorted.reversed()
-                                    }
-                                }
                                 val activeFolderPath = if (isDualPane) selectedFolderPath ?: folderGroups.firstOrNull()?.first else selectedFolderPath
                                 val activeFolderSongs = remember(allSongs, activeFolderPath, folderDetailSortType, folderDetailSortAsc) {
                                     val target = activeFolderPath ?: return@remember emptyList()
@@ -2338,8 +2618,27 @@ fun MusicAppScreen(
                                         LazyColumn(
                                             state = folderListState,
                                             modifier = Modifier.fillMaxSize(),
-                                            contentPadding = PaddingValues(vertical = 8.dp)
+                                            contentPadding = PaddingValues(top = 8.dp, bottom = 108.dp)
                                         ) {
+                                            if (isDualPane) {
+                                                item(key = "folder_dual_sort", contentType = "sort_bar") {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                                                        horizontalArrangement = Arrangement.End,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        SortDropdownButton(
+                                                            sortType = folderSortType,
+                                                            isAscending = folderSortAsc,
+                                                            sortOptions = folderSortOptions,
+                                                            onSortChange = { k, a ->
+                                                                folderSortType = k; folderSortAsc = a
+                                                                prefs.edit().putString("sort_folders_type", k).putBoolean("sort_folders_asc", a).apply()
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             items(folderGroups, key = { it.first }, contentType = { "folder_row" }) { (dirPath, folderName, songs) ->
                                                 val displayDir = dirPath.removePrefix("/storage/emulated/0").ifBlank { "/" }
                                                 AlbumRow(
@@ -2347,6 +2646,7 @@ fun MusicAppScreen(
                                                     artistName = displayDir,
                                                     songCount = songs.size,
                                                     coverSong = songs.firstOrNull(),
+                                                    isSelected = isDualPane && dirPath == activeFolderPath,
                                                     onClick = { selectedFolderPath = dirPath }
                                                 )
                                             }
@@ -2427,23 +2727,23 @@ fun MusicAppScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        FilterChip(
+                                        AuralisChip(
+                                            label = stringResource(R.string.folder_view_tree),
                                             selected = folderTreeMode,
+                                            leadingIcon = { Icon(Icons.Filled.AccountTree, null, modifier = Modifier.size(14.dp)) },
                                             onClick = {
                                                 folderTreeMode = true
                                                 prefs.edit().putBoolean("folder_tree_mode", true).apply()
-                                            },
-                                            label = { Text(stringResource(R.string.folder_view_tree), fontSize = 12.sp) },
-                                            leadingIcon = { Icon(Icons.Filled.AccountTree, null, modifier = Modifier.size(16.dp)) }
+                                            }
                                         )
-                                        FilterChip(
+                                        AuralisChip(
+                                            label = stringResource(R.string.folder_view_flat),
                                             selected = !folderTreeMode,
+                                            leadingIcon = { Icon(Icons.Filled.ViewList, null, modifier = Modifier.size(14.dp)) },
                                             onClick = {
                                                 folderTreeMode = false
                                                 prefs.edit().putBoolean("folder_tree_mode", false).apply()
-                                            },
-                                            label = { Text(stringResource(R.string.folder_view_flat), fontSize = 12.sp) },
-                                            leadingIcon = { Icon(Icons.Filled.ViewList, null, modifier = Modifier.size(16.dp)) }
+                                            }
                                         )
                                     }
 
@@ -2487,9 +2787,27 @@ fun MusicAppScreen(
                                         } else if (isDualPane) {
                                             Row(modifier = Modifier.fillMaxSize()) {
                                                 Box(modifier = Modifier.weight(0.42f).fillMaxHeight()) { folderMasterPane() }
-                                                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                                                Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
-                                                    if (activeFolderPath != null) folderDetailPane(activeFolderPath)
+                                                VerticalDivider(color = Color.White.copy(alpha = 0.08f))
+                                                Box(modifier = Modifier.weight(0.58f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                                    AnimatedContent(
+                                                        targetState = activeFolderPath,
+                                                        transitionSpec = {
+                                                            (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                                                slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 28 }) togetherWith
+                                                                fadeOut(tween(150))
+                                                        },
+                                                        label = "folderDualDetail"
+                                                    ) { targetFolder ->
+                                                        if (targetFolder != null) {
+                                                            folderDetailPane(targetFolder)
+                                                        } else {
+                                                            EmptyStateView(
+                                                                icon = Icons.Filled.Folder,
+                                                                title = stringResource(R.string.empty_folders_title),
+                                                                subtitle = stringResource(R.string.empty_folders_subtitle)
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         } else {
@@ -2521,14 +2839,24 @@ fun MusicAppScreen(
                                 val resolvedSmartPlaylists = remember(smartLibrarySignature, smartMixRefreshNonce) {
                                     SmartMixPrefs.buildAll(context, allSongs)
                                 }
-                                var playlistSummaries by remember { mutableStateOf<Map<Long, Pair<Int, List<Song>>>>(emptyMap()) }
+                                val wikiCatalogTick by NeteaseMetadataRepository.metaCatalogTick.collectAsState()
+                                var wikiCatalog by remember { mutableStateOf<Map<WikiCategoryGroup, List<WikiCategoryBucket>>>(emptyMap()) }
+                                LaunchedEffect(allSongs, wikiCatalogTick) {
+                                    wikiCatalog = withContext(Dispatchers.IO) {
+                                        NeteaseMetadataRepository.buildWikiCategoryCatalog(context, allSongs)
+                                    }
+                                }
+                                var playlistSummaries by remember { mutableStateOf<Map<Long, Triple<Int, List<Song>, Long>>>(emptyMap()) }
                                 LaunchedEffect(allSongs, allPlaylistRefs, playlistDetailSortType, playlistDetailSortAsc) {
                                     playlistSummaries = withContext(Dispatchers.Default) {
                                         val songByPath = allSongs.associateBy { it.data }
                                         allPlaylistRefs.groupBy { it.playlistId }.mapValues { (_, refs) ->
                                             val songs = refs.mapNotNull { songByPath[it.songPath] }
                                             val sorted = sortSongsList(songs, playlistDetailSortType, playlistDetailSortAsc)
-                                            sorted.size to sorted.take(4)
+                                            // 提取最多 4 张不同专辑封面供 2×2 拼图，不再因前 4 首同专辑导致拼图失效
+                                            val distinctCovers = sorted.distinctBy { it.album.ifBlank { it.data } }.take(4)
+                                            val totalDur = sorted.sumOf { it.duration.coerceAtLeast(0L) }
+                                            Triple(sorted.size, distinctCovers, totalDur)
                                         }
                                     }
                                 }
@@ -2542,12 +2870,27 @@ fun MusicAppScreen(
                                     }
                                     if (playlistSortAsc) sorted else sorted.reversed()
                                 }
-                                val activeSmartRule = if (selectedPlaylist != null) null
+                                val activeWikiTag = if (selectedPlaylist != null || selectedSmartRule != null) null
+                                else selectedWikiTag
+                                val activeSmartRule = if (selectedPlaylist != null || activeWikiTag != null) null
                                 else selectedSmartRule ?: if (isDualPane && filteredPlaylists.isEmpty()) {
                                     resolvedSmartPlaylists.firstOrNull { it.songs.isNotEmpty() }?.rule
                                 } else null
-                                val activePlaylist = if (activeSmartRule != null) null
+                                val activePlaylist = if (activeSmartRule != null || activeWikiTag != null) null
                                 else if (isDualPane) selectedPlaylist ?: filteredPlaylists.firstOrNull() else selectedPlaylist
+                                var wikiDetailSortType by rememberSaveable { mutableStateOf("Title") }
+                                var wikiDetailSortAsc by rememberSaveable { mutableStateOf(true) }
+                                var rawWikiTagSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+                                LaunchedEffect(activeWikiTag, allSongs, wikiCatalogTick) {
+                                    val tag = activeWikiTag
+                                    rawWikiTagSongs = if (tag.isNullOrBlank()) emptyList()
+                                    else withContext(Dispatchers.IO) {
+                                        NeteaseMetadataRepository.findSongsByWikiTag(context, allSongs, tag)
+                                    }
+                                }
+                                val activeWikiSongs = remember(rawWikiTagSongs, wikiDetailSortType, wikiDetailSortAsc) {
+                                    sortSongsList(rawWikiTagSongs, wikiDetailSortType, wikiDetailSortAsc)
+                                }
                                 val rawPlaylistSongs by (activePlaylist?.let { dao.getSongsInPlaylist(it.id) }
                                     ?: kotlinx.coroutines.flow.flowOf(emptyList()))
                                     .collectAsState(initial = emptyList())
@@ -2564,21 +2907,27 @@ fun MusicAppScreen(
                                         sortSongsList(rawSmartSongs, smartDetailSortType, smartDetailSortAsc)
                                     }
                                 }
-                                LaunchedEffect(selectedPlaylist, allPlaylists, activePlaylistSongs, activeSmartSongs, activeSmartRule, isDualPane) {
+                                LaunchedEffect(selectedPlaylist, allPlaylists, filteredPlaylists, activePlaylistSongs, activeSmartSongs, activeSmartRule, activeWikiTag, activeWikiSongs, isDualPane) {
                                     val cur = selectedPlaylist
                                     if (cur != null) {
                                         val latest = allPlaylists.firstOrNull { it.id == cur.id }
                                         if (latest == null) selectedPlaylist = null
+                                        else if (isDualPane && filteredPlaylists.none { it.id == cur.id }) selectedPlaylist = null
                                         else if (latest.name != cur.name) selectedPlaylist = latest
                                     }
-                                    val visible = if (activeSmartRule != null) activeSmartSongs else activePlaylistSongs
+                                    val visible = when {
+                                        activeWikiTag != null -> activeWikiSongs
+                                        activeSmartRule != null -> activeSmartSongs
+                                        else -> activePlaylistSongs
+                                    }
                                     if (activeCurrentTabId == HomeTabId.PLAYLISTS && visible.isNotEmpty()) {
                                         currentVisibleSelectionList = visible
                                     }
                                 }
-                                BackHandler(enabled = !isDualPane && (selectedPlaylist != null || selectedSmartRule != null) && activeCurrentTabId == HomeTabId.PLAYLISTS) {
+                                BackHandler(enabled = !isDualPane && (selectedPlaylist != null || selectedSmartRule != null || selectedWikiTag != null) && activeCurrentTabId == HomeTabId.PLAYLISTS) {
                                     selectedPlaylist = null
                                     selectedSmartRuleName = null
+                                    selectedWikiTag = null
                                 }
 
                                 fun formatPlaylistDuration(songs: List<Song>): String {
@@ -2615,6 +2964,8 @@ fun MusicAppScreen(
                                         }
                                     }
                                     val playlistActionsBar: @Composable () -> Unit = {
+                                        val primary = MaterialTheme.colorScheme.primary
+                                        val barGlass = rememberGlassSurfaceStyle(strong = false)
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -2622,70 +2973,111 @@ fun MusicAppScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .horizontalFadeEdges(0.06f)
-                                                    .horizontalScroll(rememberScrollState()),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
+                                            Surface(
+                                                onClick = { showNewPlaylistDialog = true },
+                                                shape = CircleShape,
+                                                color = primary.copy(alpha = 0.16f),
+                                                border = BorderStroke(0.75.dp, primary.copy(alpha = 0.36f))
                                             ) {
-                                                FilledTonalButton(
-                                                    onClick = { showNewPlaylistDialog = true },
-                                                    shape = RoundedCornerShape(20.dp),
-                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                                    )
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                                                    Icon(Icons.Default.Add, null, tint = primary, modifier = Modifier.size(16.dp))
                                                     Spacer(Modifier.width(5.dp))
-                                                    Text(stringResource(R.string.action_new_custom_playlist), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, softWrap = false)
-                                                }
-                                                OutlinedButton(
-                                                    onClick = { m3uImportLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "*/*")) },
-                                                    shape = RoundedCornerShape(20.dp),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                                ) {
-                                                    Icon(Icons.Default.FileOpen, null, modifier = Modifier.size(16.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text(stringResource(R.string.action_import_m3u), fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                                                    Text(
+                                                        stringResource(R.string.action_new_custom_playlist),
+                                                        color = primary,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 13.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
                                                 }
                                             }
-                                            Text(
-                                                text = pluralStringResource(R.plurals.playlist_count_plural, filteredPlaylists.size, filteredPlaylists.size),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
-                                    if (filteredPlaylists.isEmpty()) {
-                                        LazyColumn(
-                                            state = playlistListState,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
-                                        ) {
-                                            item(key = "playlist_actions_empty", contentType = "playlist_actions") {
-                                                playlistActionsBar()
+                                            Spacer(Modifier.weight(1f))
+                                            // 导入 M3U 改为紧凑玻璃图标键，不抢主位也不在平板双栏窄列中被截断
+                                            TipIconButton(
+                                                description = stringResource(R.string.action_import_m3u),
+                                                onClick = { m3uImportLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "*/*")) },
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CircleShape)
+                                                    .background(barGlass.fill)
+                                                    .border(0.75.dp, barGlass.border, CircleShape)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.FileOpen,
+                                                    stringResource(R.string.action_import_m3u),
+                                                    tint = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
                                             }
-                                            item(key = "smart_playlists_shelf_empty", contentType = "smart_shelf") {
-                                                SmartPlaylistsShelf(
-                                                    smartPlaylists = resolvedSmartPlaylists,
-                                                    selectedRule = activeSmartRule,
-                                                    onSelect = { rule ->
-                                                        selectedPlaylist = null
-                                                        selectedSmartRuleName = rule.name
+                                            if (isDualPane) {
+                                                SortDropdownButton(
+                                                    sortType = playlistSortType,
+                                                    isAscending = playlistSortAsc,
+                                                    sortOptions = playlistSortOptions,
+                                                    onSortChange = { t, a ->
+                                                        playlistSortType = t; playlistSortAsc = a
+                                                        prefs.edit().putString("playlist_sort_type", t).putBoolean("playlist_sort_asc", a).apply()
                                                     }
                                                 )
                                             }
+                                        }
+                                    }
+                                    fun formatDurationMs(totalMs: Long): String {
+                                        val totalSec = totalMs / 1000L
+                                        val hrs = totalSec / 3600L
+                                        val mins = (totalSec % 3600L) / 60L
+                                        val secs = totalSec % 60L
+                                        return if (hrs > 0) String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+                                        else String.format(Locale.US, "%d:%02d", mins, secs)
+                                    }
+                                    LazyColumn(
+                                        state = playlistListState,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(top = 4.dp, bottom = 108.dp)
+                                    ) {
+                                        item(key = "playlist_actions", contentType = "playlist_actions") {
+                                            playlistActionsBar()
+                                        }
+                                        item(key = "smart_playlists_shelf", contentType = "smart_shelf") {
+                                            SmartPlaylistsShelf(
+                                                smartPlaylists = resolvedSmartPlaylists,
+                                                selectedRule = activeSmartRule,
+                                                onSelect = { rule ->
+                                                    selectedPlaylist = null
+                                                    selectedWikiTag = null
+                                                    selectedSmartRuleName = rule.name
+                                                },
+                                                onQuickPlay = { _, songs ->
+                                                    if (songs.isNotEmpty()) startQueuePlayback(songs, shuffle = false)
+                                                }
+                                            )
+                                        }
+                                        if (wikiCatalog.isNotEmpty()) {
+                                            item(key = "wiki_category_shelf", contentType = "wiki_shelf") {
+                                                WikiCategoryShelf(
+                                                    catalog = wikiCatalog,
+                                                    selectedTag = activeWikiTag,
+                                                    onSelectTag = { tag ->
+                                                        selectedPlaylist = null
+                                                        selectedSmartRuleName = null
+                                                        selectedWikiTag = tag
+                                                    },
+                                                    onQuickPlay = { songs ->
+                                                        if (songs.isNotEmpty()) startQueuePlayback(songs, shuffle = false)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        if (filteredPlaylists.isEmpty()) {
                                             item(key = "empty_playlists_state", contentType = "empty_state") {
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(vertical = 28.dp),
+                                                        .padding(vertical = 24.dp),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     EmptyStateView(
@@ -2695,39 +3087,44 @@ fun MusicAppScreen(
                                                     )
                                                 }
                                             }
-                                        }
-                                    } else {
-                                        val sdf = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()) }
-                                        LazyColumn(
-                                            state = playlistListState,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
-                                        ) {
-                                            item(key = "playlist_actions", contentType = "playlist_actions") {
-                                                playlistActionsBar()
-                                            }
-                                            item(key = "smart_playlists_shelf", contentType = "smart_shelf") {
-                                                SmartPlaylistsShelf(
-                                                    smartPlaylists = resolvedSmartPlaylists,
-                                                    selectedRule = activeSmartRule,
-                                                    onSelect = { rule ->
-                                                        selectedPlaylist = null
-                                                        selectedSmartRuleName = rule.name
-                                                    }
-                                                )
+                                        } else {
+                                            item(key = "my_playlists_section_header", contentType = "section_header") {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.tab_playlists),
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onBackground
+                                                    )
+                                                    Text(
+                                                        text = pluralStringResource(R.plurals.playlist_count_plural, filteredPlaylists.size, filteredPlaylists.size),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
                                             }
                                             items(filteredPlaylists, key = { it.id }, contentType = { "playlist_row" }) { playlist ->
                                                 val summary = playlistSummaries[playlist.id]
                                                 val count = summary?.first ?: 0
                                                 val covers = summary?.second ?: emptyList()
-                                                val dateText = sdf.format(java.util.Date(playlist.createdAt))
+                                                val durationStr = formatDurationMs(summary?.third ?: 0L)
                                                 PlaylistRow(
                                                     name = playlist.name,
-                                                    subtitle = pluralStringResource(R.plurals.playlist_row_subtitle_plural, count, count, dateText),
+                                                    subtitle = pluralStringResource(R.plurals.tracks_summary_stats_plural, count, count, durationStr),
                                                     coverSong = covers.firstOrNull(),
                                                     coverSongs = covers,
+                                                    isSelected = isDualPane && activeSmartRule == null && activeWikiTag == null && activePlaylist?.id == playlist.id,
                                                     onClick = {
                                                         selectedSmartRuleName = null
+                                                        selectedWikiTag = null
                                                         selectedPlaylist = playlist
                                                     },
                                                     onRename = {
@@ -2763,6 +3160,7 @@ fun MusicAppScreen(
                                         subtitle = stringResource(targetRule.subtitleRes),
                                         statsText = pluralStringResource(R.plurals.tracks_summary_stats_plural, targetSmartSongs.size, targetSmartSongs.size, durationText),
                                         coverSong = targetSmartSongs.firstOrNull(),
+                                        coverSongs = targetSmartSongs,
                                         songs = targetSmartSongs,
                                         currentAudioPath = currentAudioPath,
                                         isPlaying = isPlaying,
@@ -2787,6 +3185,7 @@ fun MusicAppScreen(
                                             smartDetailSortAsc = asc
                                         },
                                         headerActions = {
+                                            var smartMoreExpanded by remember { mutableStateOf(false) }
                                             TipIconButton(
                                                 description = stringResource(R.string.action_refresh_mix),
                                                 onClick = {
@@ -2801,67 +3200,78 @@ fun MusicAppScreen(
                                             ) {
                                                 Icon(Icons.Filled.Casino, stringResource(R.string.action_refresh_mix))
                                             }
-                                            if (excludedCount > 0) {
+                                            Box {
                                                 TipIconButton(
-                                                    description = stringResource(R.string.smart_mix_restore_excluded, excludedCount),
-                                                    onClick = {
-                                                        SmartMixPrefs.clearExcluded(context, targetRule)
-                                                        smartMixRefreshNonce++
-                                                        Toast.makeText(
-                                                            context,
-                                                            context.getString(R.string.smart_mix_restored_toast),
-                                                            Toast.LENGTH_SHORT
-                                                        ).show()
-                                                    }
+                                                    description = stringResource(R.string.menu_label),
+                                                    onClick = { smartMoreExpanded = true }
                                                 ) {
-                                                    Icon(Icons.Filled.RestoreFromTrash, stringResource(R.string.smart_mix_restore_excluded, excludedCount))
+                                                    Icon(Icons.Filled.MoreVert, stringResource(R.string.menu_label))
                                                 }
-                                            }
-                                            TipIconButton(
-                                                description = stringResource(R.string.action_save_as_playlist),
-                                                onClick = {
-                                                    if (targetSmartSongs.isEmpty()) return@TipIconButton
-                                                    val snapshot = targetSmartSongs.toList()
-                                                    scope.launch(Dispatchers.IO) {
-                                                        val newId = dao.createPlaylist(Playlist(name = smartTitle))
-                                                        dao.addSongsToPlaylist(snapshot.map { PlaylistSong(playlistId = newId, songPath = it.data) })
-                                                        val created = dao.getAllPlaylistsSync().firstOrNull { it.id == newId }
-                                                        withContext(Dispatchers.Main) {
-                                                            Toast.makeText(
-                                                                context,
-                                                                context.getString(R.string.smart_playlist_saved_toast, smartTitle, snapshot.size),
-                                                                Toast.LENGTH_SHORT
-                                                            ).show()
-                                                            if (created != null) {
-                                                                selectedSmartRuleName = null
-                                                                selectedPlaylist = created
+                                                val menuGlass = rememberGlassSurfaceStyle(strong = true)
+                                                DropdownMenu(
+                                                    expanded = smartMoreExpanded,
+                                                    onDismissRequest = { smartMoreExpanded = false },
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    containerColor = menuGlass.fill,
+                                                    border = BorderStroke(0.75.dp, menuGlass.border),
+                                                    shadowElevation = 0.dp,
+                                                    tonalElevation = 0.dp
+                                                ) {
+                                                    if (excludedCount > 0) {
+                                                        DropdownMenuItem(
+                                                            text = { Text(stringResource(R.string.smart_mix_restore_excluded, excludedCount)) },
+                                                            leadingIcon = { Icon(Icons.Filled.RestoreFromTrash, null) },
+                                                            onClick = {
+                                                                smartMoreExpanded = false
+                                                                SmartMixPrefs.clearExcluded(context, targetRule)
+                                                                smartMixRefreshNonce++
+                                                                Toast.makeText(
+                                                                    context,
+                                                                    context.getString(R.string.smart_mix_restored_toast),
+                                                                    Toast.LENGTH_SHORT
+                                                                ).show()
+                                                            }
+                                                        )
+                                                    }
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.action_save_as_playlist)) },
+                                                        leadingIcon = { Icon(Icons.Filled.PlaylistAddCheck, null) },
+                                                        enabled = targetSmartSongs.isNotEmpty(),
+                                                        onClick = {
+                                                            smartMoreExpanded = false
+                                                            val snapshot = targetSmartSongs.toList()
+                                                            scope.launch(Dispatchers.IO) {
+                                                                val newId = dao.createPlaylist(Playlist(name = smartTitle))
+                                                                dao.addSongsToPlaylist(snapshot.map { PlaylistSong(playlistId = newId, songPath = it.data) })
+                                                                val created = dao.getAllPlaylistsSync().firstOrNull { it.id == newId }
+                                                                withContext(Dispatchers.Main) {
+                                                                    Toast.makeText(
+                                                                        context,
+                                                                        context.getString(R.string.smart_playlist_saved_toast, smartTitle, snapshot.size),
+                                                                        Toast.LENGTH_SHORT
+                                                                    ).show()
+                                                                    if (created != null) {
+                                                                        selectedSmartRuleName = null
+                                                                        selectedPlaylist = created
+                                                                    }
+                                                                }
                                                             }
                                                         }
-                                                    }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.action_export_playlist)) },
+                                                        leadingIcon = { Icon(Icons.Default.FileDownload, null) },
+                                                        enabled = targetSmartSongs.isNotEmpty(),
+                                                        onClick = {
+                                                            smartMoreExpanded = false
+                                                            scope.launch {
+                                                                val file = MusicUtils.exportPlaylistToM3U(context, smartTitle, targetSmartSongs)
+                                                                val msg = if (file != null) context.getString(R.string.playlist_exported_to, file.name) else context.getString(R.string.export_failed)
+                                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                            }
+                                                        }
+                                                    )
                                                 }
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.PlaylistAddCheck,
-                                                    stringResource(R.string.action_save_as_playlist),
-                                                    tint = if (targetSmartSongs.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                                )
-                                            }
-                                            TipIconButton(
-                                                description = stringResource(R.string.action_export_playlist),
-                                                onClick = {
-                                                    if (targetSmartSongs.isEmpty()) return@TipIconButton
-                                                    scope.launch {
-                                                        val file = MusicUtils.exportPlaylistToM3U(context, smartTitle, targetSmartSongs)
-                                                        val msg = if (file != null) context.getString(R.string.playlist_exported_to, file.name) else context.getString(R.string.export_failed)
-                                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                                    }
-                                                }
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.FileDownload,
-                                                    stringResource(R.string.action_export_playlist),
-                                                    tint = if (targetSmartSongs.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                                )
                                             }
                                         },
                                         emptyActionLabel = if (excludedCount > 0) stringResource(R.string.smart_mix_restore_excluded, excludedCount) else null,
@@ -2913,9 +3323,10 @@ fun MusicAppScreen(
                                     val sdf = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()) }
                                     CollectionDetailView(
                                         title = targetPlaylist.name,
-                                        subtitle = stringResource(R.string.created_at_label, sdf.format(java.util.Date(targetPlaylist.createdAt))),
+                                        subtitle = "",
                                         statsText = pluralStringResource(R.plurals.tracks_summary_stats_plural, activePlaylistSongs.size, activePlaylistSongs.size, durationText),
                                         coverSong = activePlaylistSongs.firstOrNull(),
+                                        coverSongs = activePlaylistSongs,
                                         songs = activePlaylistSongs,
                                         currentAudioPath = currentAudioPath,
                                         isPlaying = isPlaying,
@@ -2944,35 +3355,57 @@ fun MusicAppScreen(
                                                 .apply()
                                         },
                                         headerActions = {
-                                            TipIconButton(
-                                                description = stringResource(R.string.action_add_songs),
-                                                onClick = { playlistToBatchAdd = targetPlaylist }
-                                            ) {
-                                                Icon(Icons.Filled.PlaylistAdd, stringResource(R.string.action_add_songs))
-                                            }
-                                            TipIconButton(
-                                                description = stringResource(R.string.action_rename_playlist),
-                                                onClick = {
-                                                    playlistToRename = targetPlaylist
-                                                    renamePlaylistText = targetPlaylist.name
+                                            var plMoreExpanded by remember { mutableStateOf(false) }
+                                            Box {
+                                                TipIconButton(
+                                                    description = stringResource(R.string.menu_label),
+                                                    onClick = { plMoreExpanded = true }
+                                                ) {
+                                                    Icon(Icons.Filled.MoreVert, stringResource(R.string.menu_label))
                                                 }
-                                            ) {
-                                                Icon(Icons.Outlined.Edit, stringResource(R.string.action_rename_playlist))
-                                            }
-                                            TipIconButton(
-                                                description = stringResource(R.string.action_export_playlist),
-                                                onClick = {
-                                                    scope.launch {
-                                                        val file = MusicUtils.exportPlaylistToM3U(context, targetPlaylist.name, activePlaylistSongs)
-                                                        if (file != null) {
-                                                            Toast.makeText(context, context.getString(R.string.playlist_exported_to, file.name), Toast.LENGTH_LONG).show()
-                                                        } else {
-                                                            Toast.makeText(context, context.getString(R.string.export_failed), Toast.LENGTH_SHORT).show()
+                                                val menuGlass = rememberGlassSurfaceStyle(strong = true)
+                                                DropdownMenu(
+                                                    expanded = plMoreExpanded,
+                                                    onDismissRequest = { plMoreExpanded = false },
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    containerColor = menuGlass.fill,
+                                                    border = BorderStroke(0.75.dp, menuGlass.border),
+                                                    shadowElevation = 0.dp,
+                                                    tonalElevation = 0.dp
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.action_add_songs)) },
+                                                        leadingIcon = { Icon(Icons.Filled.PlaylistAdd, null) },
+                                                        onClick = {
+                                                            plMoreExpanded = false
+                                                            playlistToBatchAdd = targetPlaylist
                                                         }
-                                                    }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.action_rename_playlist)) },
+                                                        leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                                        onClick = {
+                                                            plMoreExpanded = false
+                                                            playlistToRename = targetPlaylist
+                                                            renamePlaylistText = targetPlaylist.name
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.action_export_playlist)) },
+                                                        leadingIcon = { Icon(Icons.Default.FileDownload, null) },
+                                                        onClick = {
+                                                            plMoreExpanded = false
+                                                            scope.launch {
+                                                                val file = MusicUtils.exportPlaylistToM3U(context, targetPlaylist.name, activePlaylistSongs)
+                                                                if (file != null) {
+                                                                    Toast.makeText(context, context.getString(R.string.playlist_exported_to, file.name), Toast.LENGTH_LONG).show()
+                                                                } else {
+                                                                    Toast.makeText(context, context.getString(R.string.export_failed), Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            }
+                                                        }
+                                                    )
                                                 }
-                                            ) {
-                                                Icon(Icons.Default.FileDownload, stringResource(R.string.action_export_playlist))
                                             }
                                         },
                                         emptyActionLabel = stringResource(R.string.action_add_songs),
@@ -3010,19 +3443,164 @@ fun MusicAppScreen(
                                     )
                                 }
 
-                                if (isDualPane) {
+                                val wikiTagDetailPane: @Composable (String) -> Unit = { targetTag ->
+                                    val displayTitle = wikiTagDisplayLabel(targetTag)
+                                    val durationText = remember(activeWikiSongs) { formatPlaylistDuration(activeWikiSongs) }
+                                    CollectionDetailView(
+                                        title = displayTitle,
+                                        subtitle = stringResource(R.string.wiki_tag_collection_subtitle),
+                                        statsText = pluralStringResource(R.plurals.tracks_summary_stats_plural, activeWikiSongs.size, activeWikiSongs.size, durationText),
+                                        coverSong = activeWikiSongs.firstOrNull(),
+                                        coverSongs = activeWikiSongs,
+                                        songs = activeWikiSongs,
+                                        currentAudioPath = currentAudioPath,
+                                        isPlaying = isPlaying,
+                                        allowMarquee = allowMarquee,
+                                        isArtistAvatar = false,
+                                        fallbackIcon = Icons.Filled.QueueMusic,
+                                        sortType = wikiDetailSortType,
+                                        isAscending = wikiDetailSortAsc,
+                                        sortOptions = albumDetailSortOptions,
+                                        showBackButton = !isDualPane,
+                                        selectionMode = isMultiSelectMode,
+                                        selectedPaths = selectedSongPaths,
+                                        onToggleSelect = { song ->
+                                            selectedSongPaths = if (song.data in selectedSongPaths) selectedSongPaths - song.data else selectedSongPaths + song.data
+                                        },
+                                        onStartMultiSelect = { song ->
+                                            isMultiSelectMode = true
+                                            selectedSongPaths = setOf(song.data)
+                                        },
+                                        onSortChange = { type, asc ->
+                                            wikiDetailSortType = type
+                                            wikiDetailSortAsc = asc
+                                        },
+                                        headerActions = {
+                                            var wikiMoreExpanded by remember { mutableStateOf(false) }
+                                            Box {
+                                                TipIconButton(
+                                                    description = stringResource(R.string.menu_label),
+                                                    onClick = { wikiMoreExpanded = true }
+                                                ) {
+                                                    Icon(Icons.Filled.MoreVert, stringResource(R.string.menu_label))
+                                                }
+                                                val menuGlass = rememberGlassSurfaceStyle(strong = true)
+                                                DropdownMenu(
+                                                    expanded = wikiMoreExpanded,
+                                                    onDismissRequest = { wikiMoreExpanded = false },
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    containerColor = menuGlass.fill,
+                                                    border = BorderStroke(0.75.dp, menuGlass.border),
+                                                    shadowElevation = 0.dp,
+                                                    tonalElevation = 0.dp
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.action_save_as_playlist)) },
+                                                        leadingIcon = { Icon(Icons.Filled.PlaylistAddCheck, null) },
+                                                        enabled = activeWikiSongs.isNotEmpty(),
+                                                        onClick = {
+                                                            wikiMoreExpanded = false
+                                                            val snapshot = activeWikiSongs.toList()
+                                                            scope.launch(Dispatchers.IO) {
+                                                                val newId = dao.createPlaylist(Playlist(name = displayTitle))
+                                                                dao.addSongsToPlaylist(snapshot.map { PlaylistSong(playlistId = newId, songPath = it.data) })
+                                                                val created = dao.getAllPlaylistsSync().firstOrNull { it.id == newId }
+                                                                withContext(Dispatchers.Main) {
+                                                                    Toast.makeText(
+                                                                        context,
+                                                                        context.getString(R.string.smart_playlist_saved_toast, displayTitle, snapshot.size),
+                                                                        Toast.LENGTH_SHORT
+                                                                    ).show()
+                                                                    if (created != null) {
+                                                                        selectedWikiTag = null
+                                                                        selectedSmartRuleName = null
+                                                                        selectedPlaylist = created
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.action_export_playlist)) },
+                                                        leadingIcon = { Icon(Icons.Default.FileDownload, null) },
+                                                        enabled = activeWikiSongs.isNotEmpty(),
+                                                        onClick = {
+                                                            wikiMoreExpanded = false
+                                                            scope.launch {
+                                                                val file = MusicUtils.exportPlaylistToM3U(context, displayTitle, activeWikiSongs)
+                                                                val msg = if (file != null) context.getString(R.string.playlist_exported_to, file.name) else context.getString(R.string.export_failed)
+                                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onBack = { selectedWikiTag = null },
+                                        onPlayAll = { startQueuePlayback(activeWikiSongs, shuffle = false) },
+                                        onShuffleAll = { startQueuePlayback(activeWikiSongs, shuffle = true) },
+                                        onSongClick = { song, index ->
+                                            val safeIdx = activeWikiSongs.indexOfFirst { it.data == song.data }.takeIf { it >= 0 } ?: index
+                                            onSongClickAction(song, safeIdx, activeWikiSongs)
+                                        },
+                                        onPlayNext = onSongPlayNextAction,
+                                        onAddToPlaylist = { songToAddToPlaylist = it },
+                                        onDelete = onSongDeleteAction,
+                                        onShareSong = { songToShareCard = it },
+                                        onShareToNearby = { song ->
+                                            scope.launch {
+                                                val liveDevices = NsdHelper.discovered.value
+                                                if (liveDevices.isEmpty()) {
+                                                    Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    songToShareToNearby = song
+                                                }
+                                            }
+                                        },
+                                        onRequestImportLrc = { target ->
+                                            lrcPickerTargetSong = target
+                                            singleLrcPickerLauncher.launch("*/*")
+                                        }
+                                    )
+                                }
+
+                                AnimatedContent(
+                                    targetState = isDualPane,
+                                    transitionSpec = {
+                                        fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(160))
+                                    },
+                                    label = "playlistPaneModeTransition"
+                                ) { dual ->
+                                if (dual) {
+                                    val dualDetailKey: Any? = activeWikiTag ?: activeSmartRule ?: activePlaylist
                                     Row(modifier = Modifier.fillMaxSize()) {
                                         Box(modifier = Modifier.weight(0.42f).fillMaxHeight()) { playlistMasterPane() }
-                                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                                        Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
-                                            when {
-                                                activeSmartRule != null -> smartPlaylistDetailPane(activeSmartRule)
-                                                activePlaylist != null -> playlistDetailPane(activePlaylist)
+                                        VerticalDivider(color = Color.White.copy(alpha = 0.08f))
+                                        Box(modifier = Modifier.weight(0.58f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                            AnimatedContent(
+                                                targetState = dualDetailKey,
+                                                transitionSpec = {
+                                                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                                        slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 28 }) togetherWith
+                                                        fadeOut(tween(150))
+                                                },
+                                                label = "playlistDualDetail"
+                                            ) { target ->
+                                                when (target) {
+                                                    is String -> wikiTagDetailPane(target)
+                                                    is SmartPlaylistRule -> smartPlaylistDetailPane(target)
+                                                    is Playlist -> playlistDetailPane(target)
+                                                    else -> EmptyStateView(
+                                                        icon = Icons.Filled.QueueMusic,
+                                                        title = stringResource(R.string.empty_playlists_title),
+                                                        subtitle = stringResource(R.string.empty_playlists_subtitle)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 } else {
-                                    val detailKey: Any? = selectedSmartRule ?: selectedPlaylist
+                                    val detailKey: Any? = selectedWikiTag ?: selectedSmartRule ?: selectedPlaylist
                                     AnimatedContent(
                                         targetState = detailKey,
                                         transitionSpec = {
@@ -3032,11 +3610,13 @@ fun MusicAppScreen(
                                         label = "playlistDetailTransition"
                                     ) { target ->
                                         when (target) {
+                                            is String -> wikiTagDetailPane(target)
                                             is SmartPlaylistRule -> smartPlaylistDetailPane(target)
                                             is Playlist -> playlistDetailPane(target)
                                             else -> playlistMasterPane()
                                         }
                                     }
+                                }
                                 }
                             }
 
@@ -3051,60 +3631,52 @@ fun MusicAppScreen(
                         }
                     }
 
-                    AnimatedContent(
-                        targetState = isWideNav,
-                        transitionSpec = {
-                            fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
-                                fadeOut(tween(160, easing = FastOutSlowInEasing))
-                        },
+                    // Single persistent HorizontalPager across BOTH Portrait & Tablet Landscape:
+                    // rotating never unmounts song lists or resets scroll (rail slides smoothly while songs stay mounted!).
+                    HorizontalPager(
+                        state = pagerState,
+                        key = { idx -> visibleTabIds.getOrNull(idx)?.name ?: idx },
+                        beyondViewportPageCount = 1,
+                        userScrollEnabled = !isWideNav,
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        label = "homeOrientationSwitch"
-                    ) { wideMode ->
-                        if (wideMode) {
-                            AnimatedContent(
-                                targetState = activeCurrentTabId,
-                                transitionSpec = {
-                                    (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 24 }) togetherWith
-                                        fadeOut(tween(120))
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                                label = "wideNavTabTransition"
-                            ) { targetTabId ->
-                                renderTabPage(visibleTabIds.indexOf(targetTabId).coerceAtLeast(0))
-                            }
-                        } else {
-                            LaunchedEffect(Unit) {
-                                pagerReadyForSync = false
-                                val safeIdx = wideTabIndex.coerceIn(0, (visibleTabIds.size - 1).coerceAtLeast(0))
-                                if (pagerState.currentPage != safeIdx) {
-                                    pagerState.scrollToPage(safeIdx)
-                                }
-                                pagerReadyForSync = true
-                            }
-                            HorizontalPager(
-                                state = pagerState,
-                                key = { idx -> visibleTabIds.getOrNull(idx)?.name ?: idx },
-                                beyondViewportPageCount = 1,
-                                modifier = Modifier.fillMaxSize(),
-                                verticalAlignment = Alignment.Top
-                            ) { pageIndex ->
-                                renderTabPage(pageIndex)
-                            }
-                        }
+                        verticalAlignment = Alignment.Top
+                    ) { pageIndex ->
+                        renderTabPage(pageIndex)
                     }
                 } // hasPermission else
-                if (isWideNav) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(modifier = Modifier.widthIn(max = 680.dp)) {
-                            bottomOverlayBar()
-                        }
-                    }
-                }
             } // Column
         } // Row
+        } // Backdrop source Box
+
+            // 真正悬浮于列表内容之上的 Liquid Glass 迷你播放器 / 批量栏（平板横竖屏切换时与左侧导航栏同步丝滑过渡）
+            val miniStartPad by animateDpAsState(
+                targetValue = if (isWideNav) 220.dp else 0.dp,
+                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                label = "miniWideStartPad"
+            )
+            val miniMaxWidth by animateDpAsState(
+                targetValue = if (isWideNav) 680.dp else 1200.dp,
+                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                label = "miniWideMaxW"
+            )
+            CompositionLocalProvider(LocalAuralisBackdrop provides homeBackdropState) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(start = miniStartPad)
+                            .widthIn(max = miniMaxWidth)
+                            .fillMaxWidth()
+                    ) {
+                        bottomOverlayBar()
+                    }
+                }
+            }
         } // Box (ambient background)
     } // Scaffold
 
@@ -3113,10 +3685,24 @@ fun MusicAppScreen(
     AnimatedContent(
         targetState = showFullScreenPlayer && currentTitle != null,
         transitionSpec = {
-            if (targetState) {
-                (slideInVertically(initialOffsetY = { it }, animationSpec = tween(420, easing = FastOutSlowInEasing)) + fadeIn(tween(350))).togetherWith(fadeOut(tween(200)))
+            if (isWideNav) {
+                // Tablet landscape: crisp Apple-Music-style spatial zoom-fade so shared cover glides directly to center without drifting over the left queue
+                if (targetState) {
+                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.95f, animationSpec = tween(260, easing = FastOutSlowInEasing)))
+                        .togetherWith(fadeOut(tween(160)))
+                } else {
+                    fadeIn(tween(200)).togetherWith(
+                        fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                            scaleOut(targetScale = 0.96f, animationSpec = tween(220, easing = FastOutSlowInEasing))
+                    )
+                }
             } else {
-                fadeIn(tween(300)).togetherWith(slideOutVertically(targetOffsetY = { it }, animationSpec = tween(380, easing = FastOutSlowInEasing)) + fadeOut(tween(280)))
+                if (targetState) {
+                    (slideInVertically(initialOffsetY = { it }, animationSpec = tween(380, easing = FastOutSlowInEasing)) + fadeIn(tween(300))).togetherWith(fadeOut(tween(180)))
+                } else {
+                    fadeIn(tween(260)).togetherWith(slideOutVertically(targetOffsetY = { it }, animationSpec = tween(340, easing = FastOutSlowInEasing)) + fadeOut(tween(240)))
+                }
             }
         },
         label = "screenTransition"
@@ -3174,27 +3760,51 @@ fun MusicAppScreen(
                         }
                     },
                     onSetSleepTimer = { sleepTimerSeconds = it },
-                    coverSharedModifier = Modifier.sharedElement(
-                        rememberSharedContentState(key = "playerCover"),
-                        animatedVisibilityScope = this@AnimatedContent
-                    )
+                    coverSharedModifier = run {
+                        val isFsVinyl = coverStyleFromKey(rememberPrefString(prefs, "cover_style", "card")) == CoverStyle.VINYL
+                        val fsClip = if (isFsVinyl) CircleShape else RoundedCornerShape(18.dp)
+                        val fsBoundsTransform = BoundsTransform { _, _ ->
+                            spring(dampingRatio = 0.90f, stiffness = 580f)
+                        }
+                        if (isFsVinyl) {
+                            Modifier.sharedBounds(
+                                sharedContentState = rememberSharedContentState(key = "playerCover"),
+                                animatedVisibilityScope = this@AnimatedContent,
+                                enter = fadeIn(tween(180)),
+                                exit = fadeOut(tween(150)),
+                                boundsTransform = fsBoundsTransform,
+                                resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(ContentScale.Crop, Alignment.Center),
+                                clipInOverlayDuringTransition = OverlayClip(fsClip)
+                            )
+                        } else {
+                            Modifier.sharedElement(
+                                rememberSharedContentState(key = "playerCover"),
+                                animatedVisibilityScope = this@AnimatedContent,
+                                boundsTransform = fsBoundsTransform,
+                                clipInOverlayDuringTransition = OverlayClip(fsClip)
+                            )
+                        }
+                    },
+                    allSongs = allSongs,
+                    onPlayLocalSong = { matched ->
+                        val idx = allSongs.indexOfFirst { it.data == matched.data }
+                        val q = if (idx >= 0) allSongs else listOf(matched)
+                        onSongClickAction(matched, idx.coerceAtLeast(0), q)
+                    },
+                    onPlayNextSong = onSongPlayNextAction,
+                    onWikiTagClick = { tag ->
+                        showFullScreenPlayer = false
+                        searchQuery = ""
+                        selectedPlaylist = null
+                        selectedSmartRuleName = null
+                        selectedWikiTag = tag
+                        navigateToTabId(HomeTabId.PLAYLISTS)
+                    }
                 )
             }
         }
     }
     } // SharedTransitionLayout
-
-    BackHandler(enabled = showOutputDeviceSheet) { showOutputDeviceSheet = false }
-    InlineOverlayCard(
-        visible = showOutputDeviceSheet && !showFullScreenPlayer,
-        onDismiss = { showOutputDeviceSheet = false }
-    ) {
-        OutputDeviceSheetContent(
-            onDismiss = { showOutputDeviceSheet = false },
-            onOpenEq = { showHomeEqDialog = true },
-            onOpenAudioSettings = { showSettingsScreen = true }
-        )
-    }
     if (showHomeEqDialog) EqDialog(onDismiss = { showHomeEqDialog = false })
 
     val receivedNfcTrack by NfcSongShareManager.pendingReceivedTrack.collectAsState()
@@ -3224,30 +3834,6 @@ fun MusicAppScreen(
 
     BackHandler(enabled = searchQuery.isNotEmpty() && !showFullScreenPlayer) { searchQuery = "" }
 
-    if (showSleepTimerDialog) {
-        AlertDialog(
-            onDismissRequest = { showSleepTimerDialog = false },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = dialogGlassFill,
-            tonalElevation = 0.dp,
-            title = { Text(stringResource(R.string.sleep_timer_title), fontWeight = FontWeight.Bold) },
-            text = {
-                SleepTimerContent(
-                    sleepTimerSeconds = sleepTimerSeconds,
-                    onSetSleepTimer = { sleepTimerSeconds = it },
-                    onClose = { showSleepTimerDialog = false },
-                    showHeader = false
-                )
-            },
-            confirmButton = {
-                ApplyDialogBlur()
-                TextButton(onClick = { showSleepTimerDialog = false }) {
-                    Text(stringResource(R.string.action_close), maxLines = 1, softWrap = false)
-                }
-            }
-        )
-    }
-
     AnimatedContent(
         targetState = showSettingsScreen,
         modifier = backdropBlurModifier,
@@ -3260,8 +3846,9 @@ fun MusicAppScreen(
         }, label = "settingsTransition"
     ) { showSettings ->
         if (showSettings) {
-            BackHandler { showSettingsScreen = false }
-            SettingsScreen(
+            BackHandler(enabled = !showSleepTimerDialog && !showOutputDeviceSheet) { showSettingsScreen = false }
+            Box(modifier = Modifier.fillMaxSize().auralisBackdropSource(settingsBackdropState)) {
+                SettingsScreen(
                 onBack = { showSettingsScreen = false },
                 enableReplayGain = enableReplayGain,
                 onReplayGainChange = {
@@ -3355,6 +3942,41 @@ fun MusicAppScreen(
                 onNetworkSources = { showNetworkSourcesScreen = true },
                 onAbout          = { showAboutScreen  = true }
             )
+            }
+        }
+    }
+
+    // Placed outside SharedTransitionLayout (unblurred) AND after Settings (always on top of Settings).
+    // Conditionally composed so LIFO BackHandler stack ALWAYS puts open dialogs ABOVE SettingsScreen!
+    if (showOutputDeviceSheet && !showFullScreenPlayer) {
+        BackHandler { showOutputDeviceSheet = false }
+    }
+    if (showSleepTimerDialog && !showFullScreenPlayer) {
+        BackHandler { showSleepTimerDialog = false }
+    }
+    CompositionLocalProvider(
+        LocalAuralisBackdrop provides if (showSettingsScreen) settingsBackdropState else homeBackdropState
+    ) {
+        InlineOverlayCard(
+            visible = showOutputDeviceSheet && !showFullScreenPlayer,
+            onDismiss = { showOutputDeviceSheet = false }
+        ) {
+            OutputDeviceSheetContent(
+                onDismiss = { showOutputDeviceSheet = false },
+                onOpenEq = { showHomeEqDialog = true },
+                onOpenAudioSettings = { showSettingsScreen = true }
+            )
+        }
+        InlineOverlayCard(
+            visible = showSleepTimerDialog && !showFullScreenPlayer,
+            onDismiss = { showSleepTimerDialog = false }
+        ) {
+            SleepTimerContent(
+                sleepTimerSeconds = sleepTimerSeconds,
+                onSetSleepTimer = { sleepTimerSeconds = it },
+                onClose = { showSleepTimerDialog = false },
+                showHeader = true
+            )
         }
     }
 
@@ -3370,6 +3992,7 @@ fun MusicAppScreen(
                 // 下载中：显示进度弹窗
                 AlertDialog(
                     onDismissRequest = {},  // 下载中不能关闭
+                    modifier = Modifier.auralisGlassDialogBorder(),
                     shape = RoundedCornerShape(24.dp),
                     containerColor = dialogGlassFill,
                     tonalElevation = 0.dp,
@@ -3602,6 +4225,7 @@ fun MusicAppScreen(
                 songToAddToPlaylist = null
                 batchAddTargetSongs = emptyList()
             },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = dialogGlassFill,
             tonalElevation = 0.dp,
@@ -3625,6 +4249,7 @@ fun MusicAppScreen(
                             ListItem(
                                 headlineContent = { Text(playlist.name) },
                                 leadingContent = { Icon(Icons.Filled.QueueMusic, null) },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                 modifier = Modifier.clickable {
                                     scope.launch(Dispatchers.IO) {
                                         try {
@@ -3662,6 +4287,7 @@ fun MusicAppScreen(
         val toDelete = allSongs.filter { it.data in selectedSongPaths }
         AlertDialog(
             onDismissRequest = { showBatchDeleteConfirm = false },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = dialogGlassFill,
             tonalElevation = 0.dp,
@@ -3691,16 +4317,16 @@ fun MusicAppScreen(
     if (showNewPlaylistDialog) {
         AlertDialog(
             onDismissRequest = { showNewPlaylistDialog = false; newPlaylistName = "" },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = dialogGlassFill,
             tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.action_new_playlist)) },
             text = {
-                OutlinedTextField(
+                AuralisTextField(
                     value = newPlaylistName,
                     onValueChange = { newPlaylistName = it },
-                    label = { Text(stringResource(R.string.playlist_name_label)) },
-                    singleLine = true,
+                    placeholder = stringResource(R.string.playlist_name_label),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -3745,6 +4371,7 @@ fun MusicAppScreen(
     playlistToDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { playlistToDelete = null },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = dialogGlassFill,
             tonalElevation = 0.dp,
@@ -3770,17 +4397,17 @@ fun MusicAppScreen(
     playlistToRename?.let { target ->
         AlertDialog(
             onDismissRequest = { playlistToRename = null },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = dialogGlassFill,
             tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.rename_playlist_title)) },
             text = {
                 ApplyDialogBlur()
-                OutlinedTextField(
+                AuralisTextField(
                     value = renamePlaylistText,
                     onValueChange = { renamePlaylistText = it },
-                    label = { Text(stringResource(R.string.playlist_name_label)) },
-                    singleLine = true,
+                    placeholder = stringResource(R.string.playlist_name_label),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -3840,6 +4467,88 @@ fun MusicAppScreen(
             prefs.edit().putBoolean("home_tutorial_seen_v1", true).apply()
         }
     )
+
+    // ── AURALIS 曜石流光启动帷幕：等待曲库首帧与播放控制器就绪（最长 850ms 兜底），彻底消除冷启动黑屏/空闪 ──
+    var launchMinTimeElapsed by remember { mutableStateOf(false) }
+    var launchTimedOut by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(240)
+        launchMinTimeElapsed = true
+        delay(610)
+        launchTimedOut = true
+    }
+    val launchDataReady = !hasPermission || (mediaController != null && (allSongs.isNotEmpty() || launchTimedOut))
+    val showLaunchCurtain = !(launchMinTimeElapsed && launchDataReady) && !launchTimedOut
+    AuralisLaunchCurtain(visible = showLaunchCurtain, palette = albumPalette)
+}
+
+@Composable
+private fun AuralisLaunchCurtain(
+    visible: Boolean,
+    palette: AlbumPalette?
+) {
+    val primary = palette?.primary ?: MaterialTheme.colorScheme.primary
+    val secondary = palette?.secondary ?: MaterialTheme.colorScheme.secondary
+    val infinite = rememberInfiniteTransition(label = "launchPulse")
+    val glowScale by infinite.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "launchGlow"
+    )
+    AnimatedVisibility(
+        visible = visible,
+        enter = EnterTransition.None,
+        exit = fadeOut(tween(340, easing = FastOutSlowInEasing)) +
+            scaleOut(targetScale = 1.04f, animationSpec = tween(360, easing = FastOutSlowInEasing))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF05070C))
+                .drawBehind {
+                    drawRect(
+                        Brush.radialGradient(
+                            colors = listOf(primary.copy(alpha = 0.28f), secondary.copy(alpha = 0.10f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.44f),
+                            radius = size.maxDimension * 0.52f * glowScale
+                        )
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "AURALIS",
+                    color = Color.White.copy(alpha = 0.96f),
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 9.sp
+                )
+                Box(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(2.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color.Transparent, primary.copy(alpha = 0.92f), Color.Transparent)
+                            )
+                        )
+                )
+                Text(
+                    text = "HI-RES · BIT-PERFECT",
+                    color = Color.White.copy(alpha = 0.46f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 3.2.sp
+                )
+            }
+        }
+    }
 }
 
 /** 统一歌曲列表排序，委托给 LibrarySorting。 */

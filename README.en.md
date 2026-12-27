@@ -20,7 +20,7 @@ Bit-perfect · DSD (DoP) · Audio chain self-check · Multi-source lyrics · LAN
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
-[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [v15.3 Changelog](#changelog) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
+[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [v16.0 Changelog](#changelog) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
 
 <img src="docs/screenshots/land.jpg" width="860" alt="AURALIS">
 
@@ -177,7 +177,9 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 
 ## Changelog
 
-See **[CHANGELOG.md](CHANGELOG.md)** for full release notes across `v13.6`, `v14.0`, `v15.0`, `v15.1`, and `v15.3`.
+See **[CHANGELOG.md](CHANGELOG.md)** for full release notes across `v13.6`, `v14.0`, `v15.0`, `v15.1`, `v15.3`, and `v16.0`.
+
+> **`v16.0` Highlights**: **3-Layer Liquid Glass Design System & Smooth Tablet/Phone Orientation Transitions**, **Audiophile DSP 2.0** (True N-Band PEQ / exact AutoEQ, L/R Balance & Mono Mix, Click-Free 140ms Micro-Fades, Per-Device Safe Volume Memory, Auto-Resume on Connect, Pitch-Lock & 432 Hz Tuning), **Full-Track Waveform Seekbar with Magnetic Chorus Snap & Haptics**, **Browse by Wiki Category Wall (Genre/Mood/Language/BPM) & Clickable Wiki Tags**, **Lyrics Snippet Search & Romanization**, **Hot Reviews / Artist Bio & Similar Songs**, plus **Zero-Key International Multi-Region Metadata & Lyrics Routing (`Auto` / `Global` / `CN`: LRCLIB · Deezer · iTunes · MusicBrainz · Wikipedia)** and an upgraded 3-page v16.0 onboarding guide.
 
 > **`v15.3` Highlights**: **NFC Tap-to-Share Song Cards & Card Recipes** (dynamic HCE, always-on passive reader, NTAG sticker writer, smart local library artwork match), **3-Stage Signal Path Topology & Illuminated Bit-Perfect `DIRECT` Badges**, **1080×1440 Listening Digest Posters & Bit-Perfect Seals**, **Glance Widget 2.0** (dedicated 2×2 square poster & adaptive banner widgets), **2/3-Column Bento Smart Mixes Grid & Customizable Home Tab Order/Visibility**, unified `AuralisSheetHeader` / decluttered Settings / always-accessible Lyric Settings with smart empty-state dimming, fixed **Fullscreen Spectrogram** track unfolding & pan bounds, and an inspectable **Permissions & Privacy Transparency** card in About (`RECORD_AUDIO` removed).
 

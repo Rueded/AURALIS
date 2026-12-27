@@ -1,7 +1,14 @@
 package com.auralis.app
 
 import android.content.SharedPreferences
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -13,14 +20,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.dp
 
 /**
- * 全屏播放器的控件风格（胶囊、切换条、工具按钮、歌手标签……共用同一套）：
- *  - GLASS：半透明玻璃底 + 发丝描边，选中时描边和底色带主题色；
- *  - SOLID：实心底，选中时整块填主题色。
+ * 全屏播放器的统一液态玻璃控件风格（v16 起全应用收口为单一 Liquid Glass 体系）。
  */
-enum class ControlStyle { GLASS, SOLID }
+enum class ControlStyle { GLASS }
 
 /** 封面款式：圆角方块 / 黑胶唱片（播放时旋转）/ 融入背景（边缘羽化）。 */
 enum class CoverStyle { CARD, VINYL, FADE }
@@ -73,7 +82,7 @@ fun rememberPrefBoolean(prefs: SharedPreferences, key: String, default: Boolean)
     return value
 }
 
-/** 统一的磨砂玻璃表面 Token，让胶囊、浮层卡片、队列面板、迷你播放器保持同一种质感。 */
+/** 统一的 Apple 风格深邃毛玻璃表面 Token（禁止在半透明 Surface 上叠加 shadowElevation 避免阴影透灰）。 */
 @Immutable
 data class GlassSurfaceStyle(
     val fill: Color,
@@ -83,11 +92,42 @@ data class GlassSurfaceStyle(
 
 @Composable
 fun rememberGlassSurfaceStyle(strong: Boolean = false): GlassSurfaceStyle {
-    return remember(strong) {
+    // 全应用唯一液态玻璃 Token 源（LiquidGlass.kt），微融当前主题主色，彻底消除“下白上黑”与冷灰死板感
+    val tokens = rememberLiquidGlassTokens(
+        tier = if (strong) AuralisGlassTier.REGULAR else AuralisGlassTier.CLEAR
+    )
+    return remember(tokens) {
         GlassSurfaceStyle(
-            fill = if (strong) Color(0xFF141822).copy(alpha = 0.62f) else Color.White.copy(alpha = 0.10f),
-            border = Color.White.copy(alpha = if (strong) 0.20f else 0.15f),
-            highlight = Color.White.copy(alpha = if (strong) 0.14f else 0.08f)
+            fill = tokens.fill,
+            border = tokens.borderColor,
+            highlight = tokens.highlightTop
+        )
+    }
+}
+
+/** 统一弹窗发丝微光边框：均匀 0.5dp 微光细边（零黑白渐变框）。 */
+@Composable
+fun Modifier.auralisGlassDialogBorder(shape: Shape = RoundedCornerShape(24.dp)): Modifier {
+    val tokens = rememberLiquidGlassTokens(tier = AuralisGlassTier.REGULAR)
+    return this.border(width = 0.5.dp, brush = tokens.borderBrush, shape = shape)
+}
+
+/** 统一均匀磨砂文字气泡（无顶部白雾渐变）。 */
+@Composable
+fun AuralisGlassTooltip(text: String) {
+    val glass = rememberGlassSurfaceStyle(strong = true)
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = glass.fill,
+        border = BorderStroke(0.5.dp, glass.border),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.92f),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
         )
     }
 }
@@ -106,41 +146,34 @@ class ControlColors(
 
 @Composable
 fun controlColors(): ControlColors {
-    val style = LocalControlStyle.current
     val vivid = LocalVividBackground.current
     val cs = MaterialTheme.colorScheme
     val primary = cs.primary
     val onSurface = cs.onSurface
-    val onSurfaceVariant = cs.onSurfaceVariant
-    val onPrimary = cs.onPrimary
     val readableAccent = primary.ensureReadableOnDark()
-    return remember(style, vivid, primary, onSurface, onSurfaceVariant, onPrimary, readableAccent) {
+    // 与顶栏 < 展开栏、平板侧栏、弹窗 100% 共享同一套液态玻璃 Token，消除“下白上黑”
+    val tokens = rememberLiquidGlassTokens(tier = AuralisGlassTier.CLEAR, vividBackdrop = vivid)
+    return remember(vivid, primary, onSurface, readableAccent, tokens) {
         if (vivid) {
-            when (style) {
-                ControlStyle.GLASS -> ControlColors(
-                    container = Color.White.copy(alpha = 0.12f), border = Color.White.copy(alpha = 0.22f), content = Color.White.copy(alpha = 0.88f),
-                    selectedContainer = Color.White.copy(alpha = 0.26f), selectedBorder = Color.White.copy(alpha = 0.50f), selectedContent = Color.White,
-                    activeTint = Color.White
-                )
-                ControlStyle.SOLID -> ControlColors(
-                    container = Color.Black.copy(alpha = 0.22f), border = Color.Transparent, content = Color.White.copy(alpha = 0.90f),
-                    selectedContainer = Color.White.copy(alpha = 0.94f), selectedBorder = Color.Transparent, selectedContent = Color.Black.copy(alpha = 0.78f),
-                    activeTint = Color.White
-                )
-            }
+            ControlColors(
+                container = tokens.fill,
+                border = tokens.borderColor,
+                content = Color.White.copy(alpha = 0.90f),
+                selectedContainer = tokens.selectedFill,
+                selectedBorder = tokens.selectedBorderColor,
+                selectedContent = Color.White,
+                activeTint = Color.White
+            )
         } else {
-            when (style) {
-                ControlStyle.GLASS -> ControlColors(
-                    container = onSurface.copy(alpha = 0.07f), border = onSurface.copy(alpha = 0.08f), content = onSurfaceVariant,
-                    selectedContainer = primary.copy(alpha = 0.20f), selectedBorder = primary.copy(alpha = 0.38f), selectedContent = readableAccent,
-                    activeTint = readableAccent
-                )
-                ControlStyle.SOLID -> ControlColors(
-                    container = onSurface.copy(alpha = 0.10f), border = Color.Transparent, content = onSurfaceVariant,
-                    selectedContainer = primary, selectedBorder = Color.Transparent, selectedContent = onPrimary,
-                    activeTint = readableAccent
-                )
-            }
+            ControlColors(
+                container = tokens.fill,
+                border = tokens.borderColor,
+                content = onSurface.copy(alpha = 0.86f),
+                selectedContainer = primary.copy(alpha = 0.22f),
+                selectedBorder = primary.copy(alpha = 0.45f),
+                selectedContent = readableAccent,
+                activeTint = readableAccent
+            )
         }
     }
 }

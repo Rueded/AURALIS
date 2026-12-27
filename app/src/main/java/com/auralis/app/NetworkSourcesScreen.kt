@@ -2,26 +2,39 @@ package com.auralis.app
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -38,6 +51,7 @@ fun NetworkSourcesScreen(
     var profiles by remember { mutableStateOf(NetworkSourceStore.getAll(context)) }
     var activeProfile by remember { mutableStateOf<NetworkSourceProfile?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var pendingDeleteProfile by remember { mutableStateOf<NetworkSourceProfile?>(null) }
 
     var remoteEntries by remember { mutableStateOf<List<RemoteAudioEntry>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
@@ -56,50 +70,46 @@ fun NetworkSourcesScreen(
         }
     }
 
-    BackHandler(enabled = activeProfile != null) {
-        if (activeProfile?.type == NetworkSourceType.WEBDAV && webDavStack.isNotEmpty()) {
-            val next = webDavStack.dropLast(1)
-            webDavStack = next
-            activeProfile?.let { loadActive(it, subPath = next.lastOrNull().orEmpty()) }
+    fun handleBackStep() {
+        if (activeProfile != null) {
+            if (activeProfile?.type == NetworkSourceType.WEBDAV && webDavStack.isNotEmpty()) {
+                val next = webDavStack.dropLast(1)
+                webDavStack = next
+                activeProfile?.let { loadActive(it, subPath = next.lastOrNull().orEmpty()) }
+            } else {
+                activeProfile = null
+                remoteEntries = emptyList()
+                searchQuery = ""
+                webDavStack = emptyList()
+            }
         } else {
-            activeProfile = null
-            remoteEntries = emptyList()
-            searchQuery = ""
-            webDavStack = emptyList()
+            onBack()
         }
     }
 
+    BackHandler(enabled = activeProfile != null) { handleBackStep() }
+
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = activeProfile?.name ?: stringResource(R.string.network_sources_title),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = {
-                        if (activeProfile != null) {
-                            activeProfile = null
-                            remoteEntries = emptyList()
-                            webDavStack = emptyList()
-                            searchQuery = ""
-                        } else onBack()
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
-                    }
-                },
+            SettingsHeroTopBar(
+                onBack = { handleBackStep() },
+                title = activeProfile?.name ?: stringResource(R.string.network_sources_title),
+                subtitle = activeProfile?.type?.displayName ?: "",
                 actions = {
                     if (activeProfile == null) {
-                        IconButton(onClick = { showAddDialog = true }) {
-                            Icon(Icons.Filled.Add, stringResource(R.string.network_add_server))
+                        AuralisMinimalIconButton(
+                            onClick = { showAddDialog = true },
+                            contentDescription = stringResource(R.string.network_add_server)
+                        ) {
+                            Icon(Icons.Filled.Add, stringResource(R.string.network_add_server), modifier = Modifier.size(22.dp))
                         }
                     } else {
-                        IconButton(onClick = { activeProfile?.let { loadActive(it) } }) {
-                            Icon(Icons.Filled.Refresh, stringResource(R.string.audio_diag_refresh))
+                        AuralisMinimalIconButton(
+                            onClick = { activeProfile?.let { loadActive(it) } },
+                            contentDescription = stringResource(R.string.audio_diag_refresh)
+                        ) {
+                            Icon(Icons.Filled.Refresh, stringResource(R.string.audio_diag_refresh), modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -113,47 +123,60 @@ fun NetworkSourcesScreen(
                     modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Icon(Icons.Outlined.CloudQueue, null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
                         Text(stringResource(R.string.network_empty_servers), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FilledTonalButton(onClick = { showAddDialog = true }) {
-                            Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.network_add_server))
-                        }
+                        AuralisActionButton(
+                            text = stringResource(R.string.network_add_server),
+                            style = AuralisButtonStyle.PRIMARY,
+                            pill = true,
+                            leadingIcon = { Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp)) },
+                            onClick = { showAddDialog = true }
+                        )
                     }
                 }
             } else {
-                LazyColumn(
+                Box(
                     modifier = Modifier.fillMaxSize().padding(padding),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentAlignment = Alignment.TopCenter
                 ) {
-                    items(profiles, key = { it.id }) { p ->
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                activeProfile = p
-                                webDavStack = emptyList()
-                                searchQuery = ""
-                                loadActive(p, query = "", subPath = "")
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Filled.Dns, null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(p.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                    Text("${p.type.displayName} · ${p.baseUrl}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp).fillMaxHeight(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(profiles, key = { it.id }) { p ->
+                            AuralisGroupCard(
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    activeProfile = p
+                                    webDavStack = emptyList()
+                                    searchQuery = ""
+                                    loadActive(p, query = "", subPath = "")
                                 }
-                                IconButton(onClick = {
-                                    NetworkSourceStore.remove(context, p.id)
-                                    profiles = NetworkSourceStore.getAll(context)
-                                }) {
-                                    Icon(Icons.Outlined.Delete, stringResource(R.string.action_delete))
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Filled.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(p.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                                        Text("${p.type.displayName} · ${p.baseUrl}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(onClick = { pendingDeleteProfile = p }) {
+                                        Icon(Icons.Outlined.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
                         }
@@ -162,49 +185,81 @@ fun NetworkSourcesScreen(
             }
         } else {
             val audioOnly = remember(remoteEntries) { remoteEntries.filter { !it.isDirectory } }
-            Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp).fillMaxHeight()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
+                    AuralisTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text(stringResource(R.string.network_search_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        placeholder = stringResource(R.string.network_search_hint),
                         modifier = Modifier.weight(1f),
                         trailingIcon = {
-                            IconButton(onClick = { loadActive(sel, query = searchQuery) }) {
-                                Icon(Icons.Filled.Search, stringResource(R.string.action_search))
+                            IconButton(onClick = { loadActive(sel, query = searchQuery) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Filled.Search, stringResource(R.string.action_search), modifier = Modifier.size(18.dp))
                             }
                         }
                     )
                     if (audioOnly.isNotEmpty()) {
-                        FilledTonalButton(onClick = {
-                            audioOnly.forEach { e ->
-                                if (e.authHeaders.isNotEmpty()) NetworkAuthRegistry.register(e.streamUrl, e.authHeaders)
+                        AuralisActionButton(
+                            text = stringResource(R.string.action_play_all),
+                            style = AuralisButtonStyle.PRIMARY,
+                            pill = true,
+                            leadingIcon = { Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp)) },
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            onClick = {
+                                audioOnly.forEach { e ->
+                                    if (e.authHeaders.isNotEmpty()) NetworkAuthRegistry.register(e.streamUrl, e.authHeaders)
+                                }
+                                onPlayRemoteQueue(audioOnly.map { it.toPlayableSong() }, 0)
                             }
-                            onPlayRemoteQueue(audioOnly.map { it.toPlayableSong() }, 0)
-                        }) {
-                            Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
-                        }
+                        )
                     }
                 }
 
                 if (sel.type == NetworkSourceType.WEBDAV && webDavStack.isNotEmpty()) {
-                    TextButton(
-                        onClick = {
-                            val next = webDavStack.dropLast(1)
-                            webDavStack = next
-                            loadActive(sel, subPath = next.lastOrNull().orEmpty())
-                        },
-                        modifier = Modifier.padding(horizontal = 12.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.network_parent_dir))
+                        AuralisChip(
+                            label = sel.name,
+                            selected = false,
+                            onClick = {
+                                webDavStack = emptyList()
+                                loadActive(sel, subPath = "")
+                            }
+                        )
+                        webDavStack.forEachIndexed { idx, segmentPath ->
+                            val segLabel = segmentPath.trimEnd('/').substringAfterLast('/').ifBlank { "/" }
+                            Icon(
+                                Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            AuralisChip(
+                                label = segLabel,
+                                selected = idx == webDavStack.lastIndex,
+                                onClick = {
+                                    if (idx < webDavStack.lastIndex) {
+                                        val next = webDavStack.take(idx + 1)
+                                        webDavStack = next
+                                        loadActive(sel, subPath = next.last())
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -215,34 +270,99 @@ fun NetworkSourcesScreen(
                     }
                     else -> {
                         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                            itemsIndexed(remoteEntries, key = { _, e -> e.id }) { _, entry ->
+                            itemsIndexed(remoteEntries, key = { _, e -> e.id }) { idx, entry ->
+                                val primary = MaterialTheme.colorScheme.primary
                                 if (entry.isDirectory) {
-                                    ListItem(
-                                        headlineContent = { Text(entry.title, fontWeight = FontWeight.Medium) },
-                                        leadingContent = { Icon(Icons.Outlined.Folder, null, tint = MaterialTheme.colorScheme.primary) },
-                                        modifier = Modifier.clickable {
-                                            val next = webDavStack + entry.directorySubPath
-                                            webDavStack = next
-                                            loadActive(sel, subPath = entry.directorySubPath)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val next = webDavStack + entry.directorySubPath
+                                                webDavStack = next
+                                                loadActive(sel, subPath = entry.directorySubPath)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(primary.copy(alpha = 0.14f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Outlined.Folder, null, tint = primary, modifier = Modifier.size(19.dp))
                                         }
-                                    )
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(
+                                            entry.title,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(
+                                            Icons.Filled.ChevronRight,
+                                            null,
+                                            tint = Color.White.copy(alpha = 0.34f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 } else {
                                     val metaParts = buildList {
                                         add(entry.artist)
                                         if (entry.extension.isNotBlank()) add(entry.extension.uppercase())
                                         if (entry.sampleRate > 0) add("${entry.sampleRate / 1000.0}kHz")
                                     }.joinToString(" · ")
-                                    ListItem(
-                                        headlineContent = { Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        supportingContent = { Text(metaParts, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        leadingContent = { Icon(Icons.Filled.MusicNote, null, tint = MaterialTheme.colorScheme.primary) },
-                                        modifier = Modifier.clickable {
-                                            audioOnly.forEach { e ->
-                                                if (e.authHeaders.isNotEmpty()) NetworkAuthRegistry.register(e.streamUrl, e.authHeaders)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                audioOnly.forEach { e ->
+                                                    if (e.authHeaders.isNotEmpty()) NetworkAuthRegistry.register(e.streamUrl, e.authHeaders)
+                                                }
+                                                val playIdx = audioOnly.indexOfFirst { it.id == entry.id }.coerceAtLeast(0)
+                                                onPlayRemoteQueue(audioOnly.map { it.toPlayableSong() }, playIdx)
                                             }
-                                            val idx = audioOnly.indexOfFirst { it.id == entry.id }.coerceAtLeast(0)
-                                            onPlayRemoteQueue(audioOnly.map { it.toPlayableSong() }, idx)
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.White.copy(alpha = 0.06f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Filled.MusicNote, null, tint = primary, modifier = Modifier.size(18.dp))
                                         }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                entry.title,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (metaParts.isNotBlank()) {
+                                                Text(
+                                                    metaParts,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (idx < remoteEntries.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 64.dp, end = 16.dp),
+                                        thickness = 0.5.dp,
+                                        color = Color.White.copy(alpha = 0.08f)
                                     )
                                 }
                             }
@@ -250,7 +370,36 @@ fun NetworkSourcesScreen(
                     }
                 }
             }
+            }
         }
+    }
+
+    pendingDeleteProfile?.let { toDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProfile = null },
+            modifier = Modifier.auralisGlassDialogBorder(),
+            shape = RoundedCornerShape(24.dp),
+            containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+            tonalElevation = 0.dp,
+            title = { Text(stringResource(R.string.action_delete), fontWeight = FontWeight.Bold) },
+            text = { Text("${toDelete.name}\n${toDelete.baseUrl}", style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                ApplyDialogBlur()
+                Button(
+                    onClick = {
+                        NetworkSourceStore.remove(context, toDelete.id)
+                        profiles = NetworkSourceStore.getAll(context)
+                        pendingDeleteProfile = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text(stringResource(R.string.action_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteProfile = null }) {
+                    Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
+                }
+            }
+        )
     }
 
     if (showAddDialog) {
@@ -259,33 +408,47 @@ fun NetworkSourcesScreen(
         var baseUrl by remember { mutableStateOf("http://") }
         var username by remember { mutableStateOf("") }
         var password by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
         var testing by remember { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.network_add_server), fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         NetworkSourceType.entries.forEach { t ->
-                            FilterChip(
+                            AuralisChip(
+                                label = t.displayName.substringBefore(' '),
                                 selected = selectedType == t,
-                                onClick = { selectedType = t },
-                                label = { Text(t.displayName.substringBefore(' '), maxLines = 1) }
+                                onClick = { selectedType = t }
                             )
                         }
                     }
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.network_server_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text(stringResource(R.string.network_server_url)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.network_username)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(
+                    AuralisTextField(value = name, onValueChange = { name = it }, placeholder = stringResource(R.string.network_server_name), modifier = Modifier.fillMaxWidth())
+                    AuralisTextField(value = baseUrl, onValueChange = { baseUrl = it }, placeholder = stringResource(R.string.network_server_url), modifier = Modifier.fillMaxWidth())
+                    AuralisTextField(value = username, onValueChange = { username = it }, placeholder = stringResource(R.string.network_username), modifier = Modifier.fillMaxWidth())
+                    AuralisTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text(stringResource(R.string.network_password)) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
+                        placeholder = stringResource(R.string.network_password),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

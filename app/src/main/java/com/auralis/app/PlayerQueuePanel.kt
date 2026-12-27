@@ -64,7 +64,9 @@ fun PlayerQueuePanel(
     mediaController: MediaController?,
     modifier: Modifier = Modifier,
     showHeader: Boolean = true,
+    isPlaybackActive: Boolean? = null,
     externalSaveTrigger: Int = 0,
+    externalLocateTrigger: Int = 0,
     onPick: () -> Unit = {},
     onClose: () -> Unit = {}
 ) {
@@ -82,6 +84,8 @@ fun PlayerQueuePanel(
     val nextUidRef = remember { longArrayOf(1L) }
     val currentList = remember { mutableStateListOf<QueueEntry>() }
     var playingMediaId by remember(mediaController) { mutableStateOf(mediaController?.currentMediaItem?.mediaId) }
+    var controllerIsPlaying by remember(mediaController) { mutableStateOf(mediaController?.isPlaying == true) }
+    val effectivePlaybackActive = isPlaybackActive ?: controllerIsPlaying
 
     fun syncFromController() {
         val controller = mediaController ?: return
@@ -111,6 +115,9 @@ fun PlayerQueuePanel(
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 playingMediaId = mediaItem?.mediaId
             }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                controllerIsPlaying = isPlaying
+            }
         }
         controller.addListener(listener)
         onDispose { controller.removeListener(listener) }
@@ -121,6 +128,12 @@ fun PlayerQueuePanel(
 
     LaunchedEffect(externalSaveTrigger) {
         if (externalSaveTrigger > 0) showSavePrompt = true
+    }
+
+    LaunchedEffect(externalLocateTrigger) {
+        if (externalLocateTrigger > 0 && currentIndex >= 0) {
+            playlistState.animateScrollToItem(maxOf(0, currentIndex - 2))
+        }
     }
 
     LaunchedEffect(undoRemoved) {
@@ -342,6 +355,7 @@ fun PlayerQueuePanel(
                                 title = item.mediaMetadata.title?.toString() ?: stringResource(R.string.unknown_value),
                                 artist = item.mediaMetadata.artist?.toString(),
                                 isPlaying = isCurrentPlaying,
+                                isPlaybackActive = isCurrentPlaying && effectivePlaybackActive,
                                 modifier = Modifier.weight(1f)
                             )
                             Icon(
@@ -367,11 +381,13 @@ fun PlayerQueuePanel(
         ) {
             val removed = undoRemoved
             if (removed != null) {
+                val undoGlass = rememberGlassSurfaceStyle(strong = true)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = rememberGlassSurfaceStyle(strong = true).fill.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, cc.border),
-                    shadowElevation = 6.dp
+                    color = undoGlass.fill,
+                    border = BorderStroke(0.75.dp, undoGlass.border),
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp
                 ) {
                     Row(
                         modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
@@ -417,6 +433,7 @@ fun PlayerQueuePanel(
         var playlistName by remember { mutableStateOf(defaultName) }
         AlertDialog(
             onDismissRequest = { showSavePrompt = false },
+            modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = rememberGlassSurfaceStyle(strong = true).fill,
             tonalElevation = 0.dp,
@@ -424,11 +441,10 @@ fun PlayerQueuePanel(
             text = {
                 Column {
                     ApplyDialogBlur()
-                    OutlinedTextField(
+                    AuralisTextField(
                         value = playlistName,
                         onValueChange = { playlistName = it },
-                        singleLine = true,
-                        label = { Text(stringResource(R.string.playlist_name_label)) },
+                        placeholder = stringResource(R.string.playlist_name_label),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

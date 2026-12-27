@@ -105,7 +105,7 @@ object NeteaseLyricsFetcher {
         return if (!customCookie.isNullOrBlank()) customCookie else defaultCookie
     }
 
-    private fun makeNeteaseRequest(context: Context, url: String): String? {
+    internal fun makeNeteaseRequest(context: Context, url: String): String? {
         val finalCookie = buildCookie(context)
         val randomIp = "114.114.${(1..254).random()}.${(1..254).random()}"
 
@@ -125,14 +125,18 @@ object NeteaseLyricsFetcher {
         }
     }
 
-    // 歌词专用：走 weapi 加密 POST，不再用那个经常"假成功"的明文 GET 接口
-    private fun makeNeteaseWeapiRequest(context: Context, path: String, params: Map<String, String>): String? {
+    // 歌词与元数据共用：走 weapi 加密 POST，不再用那个经常"假成功"的明文 GET 接口
+    internal fun makeNeteaseWeapiRequest(context: Context, path: String, params: Map<String, String>): String? {
+        val paramsJson = JSONObject().apply { params.forEach { (k, v) -> put(k, v) } }
+        return makeNeteaseWeapiRequestAny(context, path, paramsJson)
+    }
+
+    internal fun makeNeteaseWeapiRequestAny(context: Context, path: String, params: JSONObject): String? {
         val finalCookie = buildCookie(context)
         val randomIp = "114.114.${(1..254).random()}.${(1..254).random()}"
 
         return try {
-            val paramsJson = JSONObject().apply { params.forEach { (k, v) -> put(k, v) } }.toString()
-            val (encParams, encSecKey) = buildWeapiBody(paramsJson)
+            val (encParams, encSecKey) = buildWeapiBody(params.toString())
             val formBody = FormBody.Builder()
                 .add("params", encParams)
                 .add("encSecKey", encSecKey)
@@ -147,13 +151,97 @@ object NeteaseLyricsFetcher {
                 .addHeader("X-Real-IP", randomIp)
                 .addHeader("X-Forwarded-For", randomIp)
                 .build()
-            val response = client.newCall(req).execute()
-            if (response.isSuccessful) response.body?.string() else {
-                android.util.Log.w(TAG, "weapi 请求 HTTP 非 200: ${response.code}")
-                null
+            client.newCall(req).execute().use { response ->
+                if (response.isSuccessful) response.body?.string() else {
+                    android.util.Log.w(TAG, "weapi 请求 HTTP 非 200 ($path): ${response.code}")
+                    null
+                }
             }
         } catch (e: Exception) {
-            android.util.Log.w(TAG, "weapi 请求异常: ${e.message}")
+            android.util.Log.w(TAG, "weapi 请求异常 ($path): ${e.message}")
+            null
+        }
+    }
+
+    private const val EAPI_AES_KEY = "e82ckenh8dichen8"
+
+    private fun md5HexLower(text: String): String {
+        val md = java.security.MessageDigest.getInstance("MD5")
+        val bytes = md.digest(text.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun eapiEncryptHex(apiPath: String, paramsJson: String): String {
+        val message = "nobody${apiPath}use${paramsJson}md5forencrypt"
+        val digest = md5HexLower(message)
+        val payload = "${apiPath}-36cd479b6b5-${paramsJson}-36cd479b6b5-${digest}"
+        val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(EAPI_AES_KEY.toByteArray(Charsets.UTF_8), "AES"))
+        val encrypted = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
+        return encrypted.joinToString("") { "%02X".format(it) }
+    }
+
+    private fun eapiDecryptUtf8(encryptedBytes: ByteArray): String? = runCatching {
+        val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(EAPI_AES_KEY.toByteArray(Charsets.UTF_8), "AES"))
+        String(cipher.doFinal(encryptedBytes), Charsets.UTF_8)
+    }.getOrNull()
+
+    /**
+     * NetEase EAPI encrypted POST (used by `/api/song/wiki/summary/get`, `/api/artist/head/info/get`, etc.
+     * which return empty/404 on plain weapi). Sends standard `header` + `e_r: false` and automatically
+     * decrypts AES-128-ECB responses if the server still returns ciphertext.
+     */
+    internal fun makeNeteaseEapiRequest(context: Context, apiPath: String, params: JSONObject): String? {
+        val prefs = context.getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+        val stableDeviceId = getOrCreateFakeDeviceId(prefs)
+        val finalCookie = buildCookie(context)
+        val randomIp = "114.114.${(1..254).random()}.${(1..254).random()}"
+        val cleanPath = if (apiPath.startsWith("/")) apiPath else "/$apiPath"
+        val urlPath = if (cleanPath.startsWith("/api/")) cleanPath.removePrefix("/api") else cleanPath
+
+        return try {
+            val payloadJson = JSONObject(params.toString())
+            val eapiHeader = JSONObject().apply {
+                put("os", "android")
+                put("appver", "8.10.90")
+                put("deviceId", stableDeviceId)
+                put("channel", "xiaomi")
+                put("requestId", "${System.currentTimeMillis()}_${(1000..9999).random()}")
+            }
+            payloadJson.put("header", eapiHeader.toString())
+            payloadJson.put("e_r", false)
+
+            val encParams = eapiEncryptHex(cleanPath, payloadJson.toString())
+            val formBody = FormBody.Builder()
+                .add("params", encParams)
+                .build()
+            val req = Request.Builder()
+                .url("https://interface3.music.163.com/eapi$urlPath")
+                .post(formBody)
+                .addHeader("User-Agent", "NeteaseMusic/8.10.90 (Linux; Android 13)")
+                .addHeader("Referer", "https://music.163.com/")
+                .addHeader("Cookie", finalCookie)
+                .addHeader("X-Real-IP", randomIp)
+                .addHeader("X-Forwarded-For", randomIp)
+                .build()
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    android.util.Log.w(TAG, "eapi 请求 HTTP 非 200 ($cleanPath): ${response.code}")
+                    return null
+                }
+                val bytes = response.body?.bytes() ?: return null
+                if (bytes.isEmpty()) return null
+                // If response starts with '{' (0x7B) or whitespace+brace, treat as plaintext JSON; otherwise AES-ECB decrypt
+                val firstNonWs = bytes.firstOrNull { it != ' '.code.toByte() && it != '\n'.code.toByte() && it != '\r'.code.toByte() && it != '\t'.code.toByte() }
+                if (firstNonWs == '{'.code.toByte() || firstNonWs == '['.code.toByte()) {
+                    String(bytes, Charsets.UTF_8)
+                } else {
+                    eapiDecryptUtf8(bytes)
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "eapi 请求异常 ($cleanPath): ${e.message}")
             null
         }
     }
@@ -171,12 +259,14 @@ object NeteaseLyricsFetcher {
                 val id = song.optString("id")
                 val name = song.optString("name")
                 val artists = song.optJSONArray("artists")
-                val artistName = if (artists != null && artists.length() > 0) artists.optJSONObject(0)?.optString("name") ?: "" else ""
+                val artistObj = if (artists != null && artists.length() > 0) artists.optJSONObject(0) else null
+                val artistName = artistObj?.optString("name") ?: ""
+                val artistId = artistObj?.optLong("id", 0L) ?: 0L
                 val albumName = song.optJSONObject("album")?.optString("name") ?: ""
                 val duration = song.optInt("duration", 0) / 1000
 
                 candidates.add(LyricCandidate(
-                    platform = "网易云", id = id, title = name, artist = artistName, album = albumName, durationSec = duration, score = 0.0, previewLrc = ""
+                    platform = "网易云", id = id, title = name, artist = artistName, album = albumName, durationSec = duration, score = 0.0, previewLrc = "", artistId = artistId
                 ))
             }
         } catch (e: Exception) {
@@ -185,20 +275,83 @@ object NeteaseLyricsFetcher {
         return candidates
     }
 
+    data class NeteaseLyricSearchResult(
+        val songId: Long,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val durationMs: Long,
+        val lyricSnippet: String
+    )
+
+    internal fun parseLyricSearchResponse(body: String): List<NeteaseLyricSearchResult> = runCatching {
+        val songs = JSONObject(body).optJSONObject("result")?.optJSONArray("songs") ?: return emptyList()
+        val out = mutableListOf<NeteaseLyricSearchResult>()
+        for (i in 0 until songs.length()) {
+            val s = songs.optJSONObject(i) ?: continue
+            val id = s.optLong("id", 0L)
+            val title = s.optString("name").trim()
+            if (id <= 0L || title.isEmpty()) continue
+            val arArr = s.optJSONArray("artists") ?: s.optJSONArray("ar")
+            val artist = arArr?.optJSONObject(0)?.optString("name").orEmpty().trim()
+            val album = (s.optJSONObject("album") ?: s.optJSONObject("al"))?.optString("name").orEmpty().trim()
+            val duration = s.optLong("duration", s.optLong("dt", 0L)).coerceAtLeast(0L)
+            val rawSnippet = s.optJSONObject("lyrics")?.optString("txt").orEmpty()
+                .ifBlank {
+                    val arr = s.optJSONArray("lyrics")
+                    buildString {
+                        if (arr != null) {
+                            for (j in 0 until arr.length().coerceAtMost(3)) {
+                                val line = arr.optString(j).trim()
+                                if (line.isNotEmpty()) {
+                                    if (isNotEmpty()) append(" ")
+                                    append(line)
+                                }
+                            }
+                        }
+                    }
+                }
+            val cleaned = LyricsSearchIndex.cleanSnippet(rawSnippet)
+            out.add(NeteaseLyricSearchResult(id, title, artist, album, duration, cleaned))
+        }
+        out
+    }.getOrElse { emptyList() }
+
+    /** Search songs by a lyric phrase via NetEase type=1006. */
+    fun searchByLyrics(context: Context, lyricQuery: String, limit: Int = 15): List<NeteaseLyricSearchResult> {
+        val q = lyricQuery.trim()
+        if (q.length < 2) return emptyList()
+        return runCatching {
+            val url = "https://music.163.com/api/search/get?s=${URLEncoder.encode(q, "UTF-8")}&type=1006&limit=$limit"
+            val body = makeNeteaseRequest(context, url)
+            val first = if (body != null) parseLyricSearchResponse(body) else emptyList()
+            if (first.isNotEmpty()) return@runCatching first
+
+            val weapiBody = makeNeteaseWeapiRequestAny(
+                context,
+                "/cloudsearch/get/web",
+                JSONObject().put("s", q).put("type", 1006).put("limit", limit).put("offset", 0)
+            )
+            if (weapiBody != null) parseLyricSearchResponse(weapiBody) else emptyList()
+        }.getOrElse { emptyList() }
+    }
+
     fun fetchLyric(context: Context, id: String): String? {
         return try {
             val body = makeNeteaseWeapiRequest(
                 context,
                 "/song/lyric",
-                mapOf("id" to id, "lv" to "-1", "kv" to "-1", "tv" to "-1", "csrf_token" to "")
+                mapOf("id" to id, "lv" to "-1", "kv" to "-1", "tv" to "-1", "rv" to "-1", "csrf_token" to "")
             ) ?: return null
 
             val json = JSONObject(body)
             val lrc = json.optJSONObject("lrc")?.optString("lyric")
             if (!lrc.isNullOrEmpty()) {
-                // 同一个响应里就带着译文（tlyric），顺手并进来，歌词页可以显示"原文 + 译文"
+                // 同一个响应里就带着译文（tlyric）与罗马音（romalrc），顺手并进来
                 val tl = json.optJSONObject("tlyric")?.optString("lyric")
-                if (!tl.isNullOrBlank()) LrcParser.mergeTranslationRaw(lrc, tl) else lrc
+                val roma = json.optJSONObject("romalrc")?.optString("lyric")
+                val withTr = if (!tl.isNullOrBlank()) LrcParser.mergeTranslationRaw(lrc, tl) else lrc
+                if (!roma.isNullOrBlank()) LrcParser.mergeRomanizationRaw(withTr, roma) else withTr
             } else {
                 // HTTP 200 但 lrc 字段为空——留个记录方便排查，常见于登录态无效或者
                 // 加密参数被网易云那边的风控识别拦截
@@ -221,7 +374,7 @@ object NeteaseLyricsFetcher {
             val body = makeNeteaseWeapiRequest(
                 context,
                 "/song/lyric",
-                mapOf("id" to id, "lv" to "-1", "kv" to "-1", "tv" to "-1", "yv" to "-1", "csrf_token" to "")
+                mapOf("id" to id, "lv" to "-1", "kv" to "-1", "tv" to "-1", "yv" to "-1", "rv" to "-1", "csrf_token" to "")
             ) ?: return null
             val json = JSONObject(body)
             val yrc = json.optJSONObject("yrc")?.optString("lyric")
@@ -229,7 +382,9 @@ object NeteaseLyricsFetcher {
             val enhanced = LrcParser.yrcToEnhancedLrc(yrc)
             if (enhanced.isBlank()) return null
             val tl = json.optJSONObject("tlyric")?.optString("lyric")
-            if (!tl.isNullOrBlank()) LrcParser.mergeTranslationRaw(enhanced, tl) else enhanced
+            val roma = json.optJSONObject("romalrc")?.optString("lyric")
+            val withTr = if (!tl.isNullOrBlank()) LrcParser.mergeTranslationRaw(enhanced, tl) else enhanced
+            if (!roma.isNullOrBlank()) LrcParser.mergeRomanizationRaw(withTr, roma) else withTr
         } catch (e: Exception) {
             android.util.Log.w(TAG, "逐字歌词获取失败: ${e.message}")
             null

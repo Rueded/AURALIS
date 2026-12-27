@@ -16,6 +16,7 @@ import android.media.AudioMixerAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -103,6 +104,13 @@ class PlaybackService : MediaLibraryService() {
         val formatMatched: Boolean = true
     )
 
+    data class AudioSinkSnapshot(
+        val sampleRate: Int = 0,
+        val encoding: Int = AudioFormat.ENCODING_INVALID,
+        val encodingLabel: String = "",
+        val isFloatOutput: Boolean = false
+    )
+
     data class OutputDiagnostics(
         val outputDeviceName: String = "",
         val outputDeviceTypeLabel: String = "",
@@ -139,6 +147,9 @@ class PlaybackService : MediaLibraryService() {
 
         private val _audioSessionIdState = MutableStateFlow(0)
         val audioSessionIdState: StateFlow<Int> = _audioSessionIdState.asStateFlow()
+
+        private val _audioSinkState = MutableStateFlow(AudioSinkSnapshot())
+        val audioSinkState: StateFlow<AudioSinkSnapshot> = _audioSinkState.asStateFlow()
 
         private val _audioRouteState = MutableStateFlow(AudioRouteInfo())
         val audioRouteState: StateFlow<AudioRouteInfo> = _audioRouteState.asStateFlow()
@@ -238,6 +249,8 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var activeMixerEncoding: Int = AudioFormat.ENCODING_INVALID
     @Volatile private var currentSinkSampleRate: Int = 0
     @Volatile private var currentSinkEncoding: Int = C.ENCODING_INVALID
+    @Volatile private var p1SinkSnapshot: AudioSinkSnapshot = AudioSinkSnapshot()
+    @Volatile private var p2SinkSnapshot: AudioSinkSnapshot = AudioSinkSnapshot()
     @Volatile private var p1RoutedDevice: AudioDeviceInfo? = null
     @Volatile private var p2RoutedDevice: AudioDeviceInfo? = null
     private fun currentTrackRoutedDevice(): AudioDeviceInfo? =
@@ -254,6 +267,20 @@ class PlaybackService : MediaLibraryService() {
     private val usbDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
             refreshAudioRouteAndDeviceEq(showToast = true)
+            if (DeviceEqProfileStore.isAutoResumeOnConnectEnabled(this@PlaybackService)) {
+                val hasHeadset = addedDevices.any { dev ->
+                    val rt = DeviceEqProfileStore.routeTypeForDevice(dev)
+                    rt == AudioRouteType.USB_DAC || rt == AudioRouteType.BLUETOOTH || rt == AudioRouteType.WIRED
+                }
+                if (hasHeadset) {
+                    crossfadeHandler.postDelayed({
+                        val active = getActivePlayer()
+                        if (active != null && !active.isPlaying && active.mediaItemCount > 0 && active.playerError == null) {
+                            active.play()
+                        }
+                    }, 350L)
+                }
+            }
             if (!desiredBitPerfect) return
             val prefId = _preferredOutputDeviceId.value
             val usb = addedDevices.firstOrNull {
@@ -307,10 +334,271 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var btLyricsEnabledCached: Boolean = false
     private var wrapperP1: BtLyricsForwardingPlayer? = null
     private var wrapperP2: BtLyricsForwardingPlayer? = null
+    private var transitionWakeLock: PowerManager.WakeLock? = null
+    private var consecutiveErrorCount = 0
+    private var lastErrorTrackPath = ""
+
+    /**
+     * 切歌/错误恢复/通知栏控制时短暂持锁（自动超时释放），防止三星 One UI / Doze 在曲目交界瞬间
+     * 冻结 CPU 导致下一首解码器或 AudioTrack 初始化卡死。
+     */
+    private fun acquireTransitionWakeLock(timeoutMs: Long = 10_000L) {
+        try {
+            val wl = transitionWakeLock ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Auralis:TrackTransition")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { transitionWakeLock = it }
+            wl?.acquire(timeoutMs)
+        } catch (_: Exception) {}
+    }
+
+    private fun clearPauseAfterCurrentFlag() {
+        if (pauseAfterCurrentRequested || pauseAtEndApplied) {
+            pauseAfterCurrentRequested = false
+            pauseAtEndApplied = false
+            try {
+                player?.setPauseAtEndOfMediaItems(false)
+                player2?.setPauseAtEndOfMediaItems(false)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun handleActivePlayerError(p: ExoPlayer, slotIsP2: Boolean, error: androidx.media3.common.PlaybackException) {
+        val isActive = (slotIsP2 == isUsingPlayer2) && (unwrapExoPlayer(mediaSession?.player) === p)
+        Log.e("Auralis-Playback", "Player error (slotP2=$slotIsP2 active=$isActive): ${error.errorCodeName} - ${error.message}", error)
+        if (!isActive || isCrossfading) return
+
+        acquireTransitionWakeLock(10_000L)
+        val failedPath = p.currentMediaItem?.mediaId.orEmpty()
+        val sameTrack = failedPath.isNotEmpty() && failedPath == lastErrorTrackPath
+        lastErrorTrackPath = failedPath
+        consecutiveErrorCount++
+
+        crossfadeHandler.postDelayed({
+            try {
+                if (unwrapExoPlayer(mediaSession?.player) !== p) return@postDelayed
+                if (p.playbackState != Player.STATE_IDLE && p.playerError == null) return@postDelayed
+                clearPauseAfterCurrentFlag()
+                if (!sameTrack && consecutiveErrorCount <= 3) {
+                    // 瞬态解码器 / AudioTrack 切换报错（常见于息屏换采样率或三星 c2.sec.*）：先原地重试一次
+                    Log.w("Auralis-Playback", "尝试原地恢复播放: $failedPath (attempt=$consecutiveErrorCount)")
+                    val pos = p.currentPosition.coerceAtLeast(0L)
+                    if (pos > 0L) p.seekTo(pos)
+                    p.prepare()
+                    p.play()
+                } else if (consecutiveErrorCount <= 3 && p.hasNextMediaItem()) {
+                    // 同一曲目连续失败：自动跳到下一首并重新 prepare，防止后台永久卡死
+                    Log.w("Auralis-Playback", "曲目连续失败，自动跳过到下一首: $failedPath")
+                    p.seekToNextMediaItem()
+                    p.prepare()
+                    p.play()
+                } else {
+                    Log.e("Auralis-Playback", "连续失败次数过多($consecutiveErrorCount)，停止自动重试")
+                }
+            } catch (e: Exception) {
+                Log.e("Auralis-Playback", "错误自动恢复异常: ${e.message}")
+            }
+        }, 280L)
+    }
+
+    private var microFadeRunnable: Runnable? = null
+
+    private fun cancelMicroFade() {
+        microFadeRunnable?.let { crossfadeHandler.removeCallbacks(it) }
+        microFadeRunnable = null
+    }
+
+    private fun shouldUseMicroFade(): Boolean =
+        DeviceEqProfileStore.isMicroFadeEnabled(this) &&
+            !isCurrentlyBitPerfect &&
+            !isCurrentlyOffload &&
+            !isCrossfading
+
+    private fun fadePlayerVolume(
+        targetPlayer: ExoPlayer,
+        fromVol: Float,
+        toVol: Float,
+        durationMs: Long = 140L,
+        onComplete: (() -> Unit)? = null
+    ) {
+        cancelMicroFade()
+        val startMs = android.os.SystemClock.elapsedRealtime()
+        val step = object : Runnable {
+            override fun run() {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startMs
+                val vol = DeviceEqProfileStore.computeMicroFadeVolume(elapsed, durationMs, fromVol, toVol)
+                if (!isCrossfading) {
+                    try { targetPlayer.volume = vol } catch (_: Exception) {}
+                }
+                if (elapsed < durationMs && !isCrossfading) {
+                    crossfadeHandler.postDelayed(this, 16L)
+                } else {
+                    microFadeRunnable = null
+                    if (!isCrossfading) {
+                        try { targetPlayer.volume = toVol } catch (_: Exception) {}
+                    }
+                    onComplete?.invoke()
+                }
+            }
+        }
+        microFadeRunnable = step
+        step.run()
+    }
 
     private inner class BtLyricsForwardingPlayer(val wrappedExo: ExoPlayer) :
         androidx.media3.common.ForwardingPlayer(wrappedExo) {
         private val sessionListeners = java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
+        @Volatile private var pendingPauseFade = false
+
+        override fun isPlaying(): Boolean = if (pendingPauseFade) false else super.isPlaying()
+
+        override fun getPlayWhenReady(): Boolean = if (pendingPauseFade) false else super.getPlayWhenReady()
+
+        private fun reviveIfStopped(forcePlay: Boolean) {
+            pendingPauseFade = false
+            acquireTransitionWakeLock(8_000L)
+            clearPauseAfterCurrentFlag()
+            val needsPrepare = wrappedExo.playbackState == Player.STATE_IDLE || wrappedExo.playerError != null
+            if (needsPrepare) {
+                wrappedExo.prepare()
+            }
+            if (forcePlay || needsPrepare) {
+                wrappedExo.play()
+            }
+        }
+
+        private fun abortRunningCrossfadeForManualSwitch() {
+            if (fadePhase == FadePhase.RUNNING) {
+                activeCrossfadeAbort?.invoke()
+            } else if (fadePhase == FadePhase.PENDING) {
+                val shadow = pendingFadeShadow ?: if (isUsingPlayer2) player else player2
+                if (shadow != null) cancelPendingCrossfade(shadow, "manual track switch")
+            }
+        }
+
+        override fun play() {
+            pendingPauseFade = false
+            acquireTransitionWakeLock(8_000L)
+            clearPauseAfterCurrentFlag()
+            if (wrappedExo.playbackState == Player.STATE_IDLE || wrappedExo.playerError != null) {
+                wrappedExo.prepare()
+            } else if (wrappedExo.playbackState == Player.STATE_ENDED) {
+                wrappedExo.seekTo(0L)
+            }
+            if (isCrossfading) {
+                cancelMicroFade()
+                super.play()
+                return
+            }
+            val targetVol = getSlotTargetVolume(activePlayerSlot)
+            if (shouldUseMicroFade()) {
+                cancelMicroFade()
+                val startVol = minOf(0.02f, targetVol)
+                wrappedExo.volume = startVol
+                super.play()
+                fadePlayerVolume(wrappedExo, startVol, targetVol, 120L)
+            } else {
+                cancelMicroFade()
+                wrappedExo.volume = targetVol
+                super.play()
+            }
+        }
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            if (playWhenReady) {
+                pendingPauseFade = false
+                if (!isCrossfading) {
+                    cancelMicroFade()
+                    try { wrappedExo.volume = getSlotTargetVolume(activePlayerSlot) } catch (_: Exception) {}
+                }
+            }
+            super.setPlayWhenReady(playWhenReady)
+        }
+
+        override fun pause() {
+            if (shouldUseMicroFade() && wrappedExo.isPlaying && !pendingPauseFade) {
+                pendingPauseFade = true
+                // Immediately inform UI listeners so Play/Pause flips ONCE with zero bounce during fade-out
+                sessionListeners.forEach { listener ->
+                    listener.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                    listener.onIsPlayingChanged(false)
+                }
+                fadePlayerVolume(wrappedExo, wrappedExo.volume.coerceIn(0f, 1f), 0f, 90L) {
+                    if (pendingPauseFade) {
+                        pendingPauseFade = false
+                        super.pause()
+                    }
+                    if (!isCrossfading) {
+                        try { wrappedExo.volume = getSlotTargetVolume(activePlayerSlot) } catch (_: Exception) {}
+                    }
+                }
+            } else {
+                pendingPauseFade = false
+                cancelMicroFade()
+                super.pause()
+                if (!isCrossfading) {
+                    try { wrappedExo.volume = getSlotTargetVolume(activePlayerSlot) } catch (_: Exception) {}
+                }
+            }
+        }
+
+        override fun seekToNext() {
+            abortRunningCrossfadeForManualSwitch()
+            val shouldRevive = wrappedExo.playbackState == Player.STATE_IDLE ||
+                wrappedExo.playbackState == Player.STATE_ENDED ||
+                wrappedExo.playerError != null ||
+                !wrappedExo.isPlaying
+            clearPauseAfterCurrentFlag()
+            super.seekToNext()
+            reviveIfStopped(forcePlay = shouldRevive)
+        }
+
+        override fun seekToNextMediaItem() {
+            abortRunningCrossfadeForManualSwitch()
+            val shouldRevive = wrappedExo.playbackState == Player.STATE_IDLE ||
+                wrappedExo.playbackState == Player.STATE_ENDED ||
+                wrappedExo.playerError != null ||
+                !wrappedExo.isPlaying
+            clearPauseAfterCurrentFlag()
+            super.seekToNextMediaItem()
+            reviveIfStopped(forcePlay = shouldRevive)
+        }
+
+        override fun seekToPrevious() {
+            abortRunningCrossfadeForManualSwitch()
+            val shouldRevive = wrappedExo.playbackState == Player.STATE_IDLE ||
+                wrappedExo.playbackState == Player.STATE_ENDED ||
+                wrappedExo.playerError != null ||
+                !wrappedExo.isPlaying
+            clearPauseAfterCurrentFlag()
+            super.seekToPrevious()
+            reviveIfStopped(forcePlay = shouldRevive)
+        }
+
+        override fun seekToPreviousMediaItem() {
+            abortRunningCrossfadeForManualSwitch()
+            val shouldRevive = wrappedExo.playbackState == Player.STATE_IDLE ||
+                wrappedExo.playbackState == Player.STATE_ENDED ||
+                wrappedExo.playerError != null ||
+                !wrappedExo.isPlaying
+            clearPauseAfterCurrentFlag()
+            super.seekToPreviousMediaItem()
+            reviveIfStopped(forcePlay = shouldRevive)
+        }
+
+        override fun seekToDefaultPosition(mediaItemIndex: Int) {
+            abortRunningCrossfadeForManualSwitch()
+            super.seekToDefaultPosition(mediaItemIndex)
+        }
+
+        override fun setMediaItems(
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long
+        ) {
+            abortRunningCrossfadeForManualSwitch()
+            super.setMediaItems(mediaItems, startIndex, startPositionMs)
+        }
 
         override fun addListener(listener: Player.Listener) {
             sessionListeners.add(listener)
@@ -473,9 +761,9 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
         val loadControl1 = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(50000, 100000, 2500, 5000).build()
+            .setBufferDurationsMs(15_000, 50_000, 220, 800).build()
         val loadControl2 = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(50000, 100000, 2500, 5000).build()
+            .setBufferDurationsMs(15_000, 50_000, 220, 800).build()
 
         activePlayerSlot = 0
         player  = createPlayer(createRenderersFactory(activeFloatOutput, isSecondPlayer = false), sharedAudioAttributes, loadControl1, handleAudioFocus = true)
@@ -584,6 +872,8 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         savePlaybackState(getActivePlayer())
         instance = null
+        try { transitionWakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
+        transitionWakeLock = null
         crossfadeHandler.removeCallbacksAndMessages(null)
         try { audioManager.unregisterAudioDeviceCallback(usbDeviceCallback) } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= 26 && audioPlaybackCallback != null) {
@@ -692,9 +982,26 @@ class PlaybackService : MediaLibraryService() {
             _preferredOutputDeviceId.value,
             liveRouted
         )
-        val changed = _audioRouteState.value.deviceKey != route.deviceKey || _audioRouteState.value.displayName != route.displayName
+        val prevRoute = _audioRouteState.value
+        val changed = prevRoute.deviceKey != route.deviceKey || prevRoute.displayName != route.displayName
         _audioRouteState.value = route
         if (changed) {
+            // Per-device safe volume memory: save previous route volume and restore target route volume
+            if (DeviceEqProfileStore.isVolumeMemoryEnabled(this) && prevRoute.deviceKey != route.deviceKey) {
+                try {
+                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    if (prevRoute.deviceKey.isNotBlank()) {
+                        DeviceEqProfileStore.saveDeviceVolume(this, prevRoute.deviceKey, curVol)
+                    }
+                    val savedTarget = DeviceEqProfileStore.getDeviceVolume(this, route.deviceKey)
+                    val safeVol = DeviceEqProfileStore.resolveSafeRestoreVolume(savedTarget, maxVol, route.routeType, curVol)
+                    if (safeVol != curVol) {
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, safeVol, 0)
+                    }
+                } catch (_: SecurityException) {
+                } catch (_: Exception) {}
+            }
             android.os.Handler(android.os.Looper.getMainLooper()).post { updateWidgetState() }
         }
         if (!changed && lastAppliedEqDeviceKey == route.deviceKey) return
@@ -1731,10 +2038,55 @@ class PlaybackService : MediaLibraryService() {
                 enableFloatOutput: Boolean,
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
-                val baseOutputProvider = AudioTrackAudioOutputProvider.Builder(context).build()
+                // 常规与 EQ 模式使用超低延迟 30–60ms (factor=1) PCM 缓冲，配合 DSP 10ms 微块消费实现近乎瞬时的 EQ/Crossfeed 拖动响应；
+                // Bit-Perfect / Offload 保持系统稳健大缓冲防止 USB DAC 断音。
+                val useLowLatencyBuffer = !desiredBitPerfect && !isCurrentlyOffload
+                val outputBuilder = AudioTrackAudioOutputProvider.Builder(context)
+                if (useLowLatencyBuffer) {
+                    outputBuilder.setAudioTrackBufferSizeProvider(
+                        androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
+                            .setMinPcmBufferDurationUs(30_000)
+                            .setMaxPcmBufferDurationUs(60_000)
+                            .setPcmBufferMultiplicationFactor(1)
+                            .build()
+                    )
+                }
+                val baseOutputProvider = outputBuilder.build()
                 val routingMonitorProvider = object : AudioOutputProvider by baseOutputProvider {
                     override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
                         val out = baseOutputProvider.getAudioOutput(config)
+                        try {
+                            val track = out.audioTrack
+                            val slotIdx = if (isSecondPlayer) 1 else 0
+                            if (slotIdx == crossfadeMutedSlot || (slotIdx != activePlayerSlot && isShadowPreloading)) {
+                                try { track.setVolume(0f) } catch (_: Exception) {}
+                            }
+                            val trackSr = track.sampleRate
+                            val trackEnc = track.audioFormat
+                            val snap = AudioSinkSnapshot(
+                                sampleRate = trackSr,
+                                encoding = trackEnc,
+                                encodingLabel = encodingLabel(trackEnc),
+                                isFloatOutput = trackEnc == AudioFormat.ENCODING_PCM_FLOAT
+                            )
+                            if (isSecondPlayer) p2SinkSnapshot = snap else p1SinkSnapshot = snap
+                            if (isSecondPlayer == isUsingPlayer2) {
+                                currentSinkSampleRate = trackSr
+                                currentSinkEncoding = trackEnc
+                                _audioSinkState.value = snap
+                                val st = _bitPerfectStatus.value
+                                if (st.active) {
+                                    val encBits = encodingToBitDepth(trackEnc)
+                                    val matched = (trackSr <= 0 || st.appliedSampleRate <= 0 || trackSr == st.appliedSampleRate) &&
+                                        (encBits <= 0 || st.appliedBitDepth <= 0 || encBits == st.appliedBitDepth)
+                                    _bitPerfectStatus.value = st.copy(
+                                        sinkSampleRate = trackSr,
+                                        sinkEncoding = trackEnc,
+                                        formatMatched = matched
+                                    )
+                                }
+                            }
+                        } catch (_: Exception) {}
                         if (Build.VERSION.SDK_INT >= 24) {
                             try {
                                 val track = out.audioTrack
@@ -1756,9 +2108,10 @@ class PlaybackService : MediaLibraryService() {
                 }
                 // ExoPlayer.addAudioOffloadListener 只会收到 onSleepingForOffloadChanged；
                 // 真实 DSP 硬件接管回调 onOffloadedPlayback 必须挂到 DefaultAudioSink.Builder 上。
+                // 开启 AudioTrack 原生倍速参数：延迟从 ~600ms 降至 ~20–50ms，并根治 Float32 Hi-Res 下倍速静默失效 Bug
                 val originalSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloat)
-                    .setEnableAudioTrackPlaybackParams(false)
+                    .setEnableAudioTrackPlaybackParams(true)
                     .setAudioOutputProvider(routingMonitorProvider)
                     .setAudioProcessors(
                         arrayOf(
@@ -1783,20 +2136,32 @@ class PlaybackService : MediaLibraryService() {
                     })
                     .build()
                 return VisualizerInterceptingAudioSink(originalSink, context) { sr, enc ->
-                    currentSinkSampleRate = sr
-                    currentSinkEncoding = enc
-                    val st = _bitPerfectStatus.value
-                    if (st.active) {
-                        val encBits = encodingToBitDepth(enc)
-                        val matched = (sr <= 0 || st.appliedSampleRate <= 0 || sr == st.appliedSampleRate) &&
-                            (encBits <= 0 || st.appliedBitDepth <= 0 || encBits == st.appliedBitDepth)
-                        _bitPerfectStatus.value = st.copy(
-                            sinkSampleRate = sr,
-                            sinkEncoding = enc,
-                            formatMatched = matched
-                        )
+                    if (isSecondPlayer == isUsingPlayer2) {
+                        if (currentSinkSampleRate <= 0) currentSinkSampleRate = sr
+                        if (currentSinkEncoding == C.ENCODING_INVALID) currentSinkEncoding = enc
+                        val curSnap = _audioSinkState.value
+                        if (curSnap.sampleRate <= 0 || curSnap.encoding == AudioFormat.ENCODING_INVALID) {
+                            val effectiveEnc = if (curSnap.encoding != AudioFormat.ENCODING_INVALID) curSnap.encoding else enc
+                            _audioSinkState.value = AudioSinkSnapshot(
+                                sampleRate = curSnap.sampleRate.takeIf { it > 0 } ?: sr,
+                                encoding = effectiveEnc,
+                                encodingLabel = encodingLabel(effectiveEnc),
+                                isFloatOutput = effectiveEnc == AudioFormat.ENCODING_PCM_FLOAT
+                            )
+                        }
+                        val st = _bitPerfectStatus.value
+                        if (st.active && st.sinkSampleRate <= 0) {
+                            val encBits = encodingToBitDepth(enc)
+                            val matched = (sr <= 0 || st.appliedSampleRate <= 0 || sr == st.appliedSampleRate) &&
+                                (encBits <= 0 || st.appliedBitDepth <= 0 || encBits == st.appliedBitDepth)
+                            _bitPerfectStatus.value = st.copy(
+                                sinkSampleRate = sr,
+                                sinkEncoding = enc,
+                                formatMatched = matched
+                            )
+                        }
                     }
-                    Log.i("Auralis-BitPerfect", "AudioSink.configure: sr=${sr}Hz, pcmEnc=$enc (${encodingLabel(enc)}), mixerRate=$activeMixerRate, mixerEnc=$activeMixerEncoding, float=$enableFloat")
+                    Log.i("Auralis-BitPerfect", "AudioSink.configure: inSr=${sr}Hz, inEnc=${encodingLabel(enc)}, trackSr=$currentSinkSampleRate, trackEnc=${encodingLabel(currentSinkEncoding)}, float=$enableFloat")
                 }
             }
 
@@ -1848,11 +2213,39 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying && !isCrossfading && !isUsingPlayer2) savePlaybackState(p1)
+                if (!isPlaying && !isCrossfading && !isUsingPlayer2) {
+                    if (pauseAfterCurrentRequested && !p1.playWhenReady) {
+                        clearPauseAfterCurrentFlag()
+                    }
+                    savePlaybackState(p1)
+                }
                 updateWidgetState()
             }
 
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (!isUsingPlayer2) {
+                    if (playbackState == Player.STATE_READY) {
+                        consecutiveErrorCount = 0
+                        lastErrorTrackPath = ""
+                    } else if (playbackState == Player.STATE_BUFFERING) {
+                        acquireTransitionWakeLock(8_000L)
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                handleActivePlayerError(p1, slotIsP2 = false, error = error)
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (!isUsingPlayer2) {
+                    acquireTransitionWakeLock(8_000L)
+                    consecutiveErrorCount = 0
+                    lastErrorTrackPath = ""
+                    if (pauseAfterCurrentRequested && !p1.playWhenReady) {
+                        clearPauseAfterCurrentFlag()
+                    }
+                }
                 if (!isCrossfading && !isUsingPlayer2) savePlaybackState(p1)
                 currentBtLyricLine = ""
                 val newPath = mediaItem?.mediaId ?: ""
@@ -1873,6 +2266,12 @@ class PlaybackService : MediaLibraryService() {
                 updateWidgetState()
             }
 
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                if (!isCrossfading && !isUsingPlayer2) savePlaybackState(p1)
+                syncSessionCustomLayout()
+                updateWidgetState()
+            }
+
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 updateWidgetState()
             }
@@ -1887,11 +2286,39 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying && !isCrossfading && isUsingPlayer2) savePlaybackState(p2)
+                if (!isPlaying && !isCrossfading && isUsingPlayer2) {
+                    if (pauseAfterCurrentRequested && !p2.playWhenReady) {
+                        clearPauseAfterCurrentFlag()
+                    }
+                    savePlaybackState(p2)
+                }
                 updateWidgetState()
             }
 
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (isUsingPlayer2) {
+                    if (playbackState == Player.STATE_READY) {
+                        consecutiveErrorCount = 0
+                        lastErrorTrackPath = ""
+                    } else if (playbackState == Player.STATE_BUFFERING) {
+                        acquireTransitionWakeLock(8_000L)
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                handleActivePlayerError(p2, slotIsP2 = true, error = error)
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (isUsingPlayer2) {
+                    acquireTransitionWakeLock(8_000L)
+                    consecutiveErrorCount = 0
+                    lastErrorTrackPath = ""
+                    if (pauseAfterCurrentRequested && !p2.playWhenReady) {
+                        clearPauseAfterCurrentFlag()
+                    }
+                }
                 if (!isCrossfading && isUsingPlayer2) savePlaybackState(p2)
                 currentBtLyricLine = ""
                 val newPath = mediaItem?.mediaId ?: ""
@@ -2114,8 +2541,8 @@ class PlaybackService : MediaLibraryService() {
         p1OffloadActive = false
         p2OffloadActive = false
         _offloadHardwareActive.value = false
-        val lc1 = DefaultLoadControl.Builder().setBufferDurationsMs(50000, 100000, 2500, 5000).build()
-        val lc2 = DefaultLoadControl.Builder().setBufferDurationsMs(50000, 100000, 2500, 5000).build()
+        val lc1 = DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 50_000, 220, 800).build()
+        val lc2 = DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 50_000, 220, 800).build()
         val newP1 = createPlayer(createRenderersFactory(enableFloat, isSecondPlayer = false), sharedAudioAttributes, lc1, handleAudioFocus = true)
         val newP2 = createPlayer(createRenderersFactory(enableFloat, isSecondPlayer = true), sharedAudioAttributes, lc2, handleAudioFocus = false)
 
@@ -2158,8 +2585,52 @@ class PlaybackService : MediaLibraryService() {
     private var pendingFadeListener: Player.Listener? = null
     private var pendingFadeShadow: ExoPlayer? = null
     private var pendingFadeFromId: String? = null
+    @Volatile private var crossfadeMutedSlot: Int = -1
+    private var activeCrossfadeRunnable: Runnable? = null
+    private var activeCrossfadeAbort: (() -> Unit)? = null
     private var lastFadeLogAt = 0L
     private val fadeTag = "Auralis-Fade"
+
+    /** Pre-calculates and assigns ReplayGain for the incoming crossfade slot BEFORE prepare/play. */
+    private fun prepareReplayGainForSlot(path: String, slot: Int) {
+        if (path.isBlank()) return
+        val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
+        val enableRg = prefs.getBoolean("enable_replay_gain", false)
+        val isDsdDopProtected = DsdParser.isDsdPath(path) && (
+            dsdRenderInfo.value.isDop ||
+                (bitPerfectState.value && prefs.getString("dsd_output_mode", "auto") != "pcm")
+            )
+        val isDirectOrOffload = bitPerfectState.value || offloadState.value
+        if (!enableRg || isDsdDopProtected) {
+            ParametricEqEngine.setReplayGainOffsetDb(this, 0f, playerSlot = slot)
+            setSlotTargetVolume(slot, 1.0f)
+            return
+        }
+        serviceScope.launch {
+            val song = AppDatabase.getDatabase(this@PlaybackService).songDao().getSongByPath(path)
+            val rgMode = prefs.getString("replay_gain_mode", "track") ?: "track"
+            var gainDb = when {
+                song == null -> 0f
+                rgMode == "album" && song.albumReplayGain != 0f -> song.albumReplayGain
+                else -> song.replayGain
+            }
+            if (gainDb == 0f) TailSilence.estimatedGainDb(this@PlaybackService, path)?.let { gainDb = it }
+            val usePeqGain = !isDirectOrOffload && ParametricEqEngine.isAttached() && gainDb >= -15f
+            val linearVolume = if (usePeqGain) {
+                1.0f
+            } else {
+                Math.pow(10.0, gainDb / 20.0).toFloat().coerceIn(0.1f, 1.0f)
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                ParametricEqEngine.setReplayGainOffsetDb(
+                    this@PlaybackService,
+                    if (usePeqGain) gainDb else 0f,
+                    playerSlot = slot
+                )
+                setSlotTargetVolume(slot, linearVolume)
+            }
+        }
+    }
 
     /** 日志里用 P1/P2 代替一长串对象地址，一眼看出是哪个播放器。 */
     private fun pid(p: Player?): String = when (unwrapExoPlayer(p) ?: p) {
@@ -2183,7 +2654,8 @@ class PlaybackService : MediaLibraryService() {
         pendingFadeListener = null; pendingFadeShadow = null; pendingFadeFromId = null
         fadeGeneration++
         isShadowPreloading = false
-        try { shadow.pause(); shadow.stop(); shadow.clearMediaItems() } catch (e: Exception) {
+        crossfadeMutedSlot = -1
+        try { shadow.volume = 0f; shadow.pause(); shadow.stop(); shadow.clearMediaItems() } catch (e: Exception) {
             Log.e(fadeTag, "清理影子播放器失败: ${e.message}")
         }
         Log.w(fadeTag, "取消待定淡入淡出: $why")
@@ -2236,10 +2708,13 @@ class PlaybackService : MediaLibraryService() {
         syncPauseAfterCurrent()
         val mainPlayer = if (isUsingPlayer2) player2 else player
         if (mainPlayer == null) return
-        // 已经预约了"播完这首就停"：保持原样让它自然播完。播完后 ExoPlayer 会自己暂停，这里把预约清掉。
+        // 已经预约了"播完这首就停"：保持原样让它自然播完；一旦在边界或曲首暂停，立即清理并解除 setPauseAtEndOfMediaItems
         if (pauseAfterCurrentRequested) {
             val dur = mainPlayer.duration
-            if (!mainPlayer.playWhenReady && dur > 0 && dur - mainPlayer.currentPosition < 1500L) pauseAfterCurrentRequested = false
+            val pos = mainPlayer.currentPosition
+            if (!mainPlayer.playWhenReady && (pos <= 1500L || (dur > 0 && dur - pos < 1500L))) {
+                clearPauseAfterCurrentFlag()
+            }
             return
         }
         if (fadePhase != FadePhase.IDLE) return
@@ -2359,6 +2834,10 @@ class PlaybackService : MediaLibraryService() {
             Log.i(fadeTag, "⏳ 提前缓冲，剩余: ${timeRemaining}ms")
             isShadowPreloading = true
             preloadedNextIndex = mainPlayer.nextMediaItemIndex
+            val inSlotPreload = if (isUsingPlayer2) 0 else 1
+            crossfadeMutedSlot = inSlotPreload
+            val nextPath = mainPlayer.getMediaItemAt(preloadedNextIndex).mediaId
+            prepareReplayGainForSlot(nextPath, inSlotPreload)
             val items = (0 until mainPlayer.mediaItemCount).map { mainPlayer.getMediaItemAt(it) }
             shadowPlayer.repeatMode          = mainPlayer.repeatMode
             shadowPlayer.shuffleModeEnabled  = mainPlayer.shuffleModeEnabled
@@ -2402,6 +2881,13 @@ class PlaybackService : MediaLibraryService() {
                 bassBoost = incomingEffects?.bassBoost
                 loudnessEnhancer = incomingEffects?.loudnessEnhancer
                 _offloadHardwareActive.value = if (isUsingPlayer2) p2OffloadActive else p1OffloadActive
+                val activeSnap = if (isUsingPlayer2) p2SinkSnapshot else p1SinkSnapshot
+                if (activeSnap.sampleRate > 0) {
+                    currentSinkSampleRate = activeSnap.sampleRate
+                    currentSinkEncoding = activeSnap.encoding
+                    _audioSinkState.value = activeSnap
+                }
+                crossfadeMutedSlot = inSlot
                 shadowPlayer.volume = 0f
                 shadowPlayer.play()
                 try {
@@ -2424,13 +2910,17 @@ class PlaybackService : MediaLibraryService() {
                 commit.run()
             } else {
                 if (shadowPlayer.playbackState == Player.STATE_IDLE) {
+                    val nextIdx = mainPlayer.nextMediaItemIndex
+                    crossfadeMutedSlot = inSlot
+                    prepareReplayGainForSlot(mainPlayer.getMediaItemAt(nextIdx).mediaId, inSlot)
                     val items = (0 until mainPlayer.mediaItemCount).map { mainPlayer.getMediaItemAt(it) }
                     shadowPlayer.repeatMode = mainPlayer.repeatMode
                     shadowPlayer.shuffleModeEnabled = mainPlayer.shuffleModeEnabled
                     shadowPlayer.playbackParameters = mainPlayer.playbackParameters
                     shadowPlayer.setAudioAttributes(sharedAudioAttributes, false)
+                    shadowPlayer.playWhenReady = false
                     shadowPlayer.volume = 0f
-                    shadowPlayer.setMediaItems(items, mainPlayer.nextMediaItemIndex, 0L)
+                    shadowPlayer.setMediaItems(items, nextIdx, 0L)
                     shadowPlayer.prepare()
                 }
                 val listener = object : Player.Listener {
@@ -2465,9 +2955,19 @@ class PlaybackService : MediaLibraryService() {
         startVolume: Float
     ) {
         val startTime = System.currentTimeMillis()
+        var finished = false
+        activeCrossfadeRunnable?.let { crossfadeHandler.removeCallbacks(it) }
+        activeCrossfadeRunnable = null
+        fadeInPlayer.volume = 0f
         Log.i(fadeTag, "等功率渐变开始 out=${pid(fadeOutPlayer)}(slot=$outSlot) in=${pid(fadeInPlayer)}(slot=$inSlot) session=${pid(mediaSession?.player)} dur=${durationMs}ms")
 
         fun finishFade(interruptedByPause: Boolean = false) {
+            if (finished) return
+            finished = true
+            activeCrossfadeRunnable?.let { crossfadeHandler.removeCallbacks(it) }
+            activeCrossfadeRunnable = null
+            activeCrossfadeAbort = null
+            crossfadeMutedSlot = -1
             Log.i(fadeTag, "渐变结束 interrupted=$interruptedByPause out=${pid(fadeOutPlayer)} in=${pid(fadeInPlayer)} session=${pid(mediaSession?.player)}")
             try {
                 val finalInVol = getSlotTargetVolume(inSlot)
@@ -2487,8 +2987,9 @@ class PlaybackService : MediaLibraryService() {
                 // 渐变彻底完成后再平滑交接 AudioFocus，避免播放交叠期触发系统 Duck
                 fadeOutPlayer.setAudioAttributes(sharedAudioAttributes, false)
                 fadeInPlayer.setAudioAttributes(sharedAudioAttributes, true)
-                fadeOutPlayer.volume = 1.0f
+                fadeOutPlayer.volume = 0f
                 setSlotTargetVolume(outSlot, 1.0f)
+                ParametricEqEngine.setReplayGainOffsetDb(this@PlaybackService, 0f, playerSlot = outSlot)
                 savePlaybackState(fadeInPlayer)
             } catch (e: Exception) {
                 Log.e(fadeTag, "收尾出错: ${e.message}", e)
@@ -2497,9 +2998,10 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        // 用 crossfadeHandler 而不是新建 Handler：onDestroy 里 removeCallbacksAndMessages 能一并取消
-        crossfadeHandler.post(object : Runnable {
+        activeCrossfadeAbort = { finishFade(interruptedByPause = false) }
+        val fadeRunnable = object : Runnable {
             override fun run() {
+                if (finished) return
                 try {
                     if (!fadeInPlayer.playWhenReady || !fadeOutPlayer.playWhenReady) {
                         finishFade(interruptedByPause = true)
@@ -2516,10 +3018,16 @@ class PlaybackService : MediaLibraryService() {
                     if (progress < 1f) crossfadeHandler.postDelayed(this, 16) else finishFade()
                 } catch (e: Exception) {
                     Log.e(fadeTag, "渐变循环出错: ${e.message}", e)
+                    activeCrossfadeRunnable = null
+                    activeCrossfadeAbort = null
+                    crossfadeMutedSlot = -1
                     setFadePhase(FadePhase.IDLE, "fade loop crashed")
                 }
             }
-        })
+        }
+        activeCrossfadeRunnable = fadeRunnable
+        // Delay first step by 16ms so the freshly started AudioTrack initializes hardware-muted at 0f
+        crossfadeHandler.postDelayed(fadeRunnable, 16L)
     }
 
     // ─────────────────────────────────────────────────────────
@@ -2819,11 +3327,11 @@ class PlaybackService : MediaLibraryService() {
         BitPerfectSelector.encodingToBitDepth(encoding)
 
     private fun encodingLabel(encoding: Int): String = when (encoding) {
-        AudioFormat.ENCODING_PCM_16BIT -> "16bit"
-        AudioFormat.ENCODING_PCM_24BIT_PACKED -> "24bit-packed"
-        AudioFormat.ENCODING_PCM_32BIT -> "32bit"
-        AudioFormat.ENCODING_PCM_FLOAT -> "float32"
-        else -> "enc($encoding)"
+        AudioFormat.ENCODING_PCM_16BIT -> "16-bit PCM"
+        AudioFormat.ENCODING_PCM_24BIT_PACKED, C.ENCODING_PCM_24BIT -> "24-bit PCM"
+        AudioFormat.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT -> "32-bit PCM"
+        AudioFormat.ENCODING_PCM_FLOAT -> "32-bit Float"
+        else -> "PCM"
     }
 
     // ─────────────────────────────────────────────────────────

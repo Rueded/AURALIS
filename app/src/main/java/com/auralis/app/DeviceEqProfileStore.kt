@@ -44,7 +44,91 @@ data class BoundDeviceEqProfile(
 object DeviceEqProfileStore {
     private const val PREFS = "MusicSyncPrefs"
     const val KEY_AUTO_SWITCH_EQ = "auto_switch_eq_by_device"
+    const val KEY_MICRO_FADE_ENABLED = "click_free_micro_fade"
+    const val KEY_DEVICE_VOLUME_MEMORY = "device_volume_memory_enabled"
+    const val KEY_AUTO_RESUME_ON_CONNECT = "auto_resume_on_headset_connect"
     private const val KEY_DEVICE_PROFILES_JSON = "device_eq_profiles_json"
+    private const val KEY_DEVICE_VOLUMES_JSON = "device_volumes_json"
+
+    fun isMicroFadeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MICRO_FADE_ENABLED, true)
+
+    fun setMicroFadeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_MICRO_FADE_ENABLED, enabled).apply()
+    }
+
+    fun isVolumeMemoryEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DEVICE_VOLUME_MEMORY, true)
+
+    fun setVolumeMemoryEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DEVICE_VOLUME_MEMORY, enabled).apply()
+    }
+
+    fun isAutoResumeOnConnectEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_RESUME_ON_CONNECT, false)
+
+    fun setAutoResumeOnConnectEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_RESUME_ON_CONNECT, enabled).apply()
+    }
+
+    /**
+     * Perceptual logarithmic micro-fade volume curve (default 140ms) preventing digital clicks on play/pause.
+     */
+    fun computeMicroFadeVolume(elapsedMs: Long, durationMs: Long, fromVol: Float, toVol: Float): Float {
+        if (durationMs <= 0L || elapsedMs >= durationMs) return toVol.coerceIn(0f, 1f)
+        if (elapsedMs <= 0L) return fromVol.coerceIn(0f, 1f)
+        val t = (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        // Smooth S-curve / squared perceptual ramp (avoids harsh jump near silence)
+        val shaped = if (toVol < fromVol) {
+            1f - (1f - t) * (1f - t)
+        } else {
+            t * t
+        }
+        return (fromVol + (toVol - fromVol) * shaped).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Resolves a safe stream volume index when switching routes.
+     * Unsaved wired/BT/USB routes cap loud speaker volumes to <= 70% of maxIndex to protect ears & IEMs.
+     */
+    fun resolveSafeRestoreVolume(
+        savedIndex: Int?,
+        maxIndex: Int,
+        routeType: AudioRouteType,
+        currentIndex: Int
+    ): Int {
+        val safeMax = maxIndex.coerceAtLeast(1)
+        if (savedIndex != null) return savedIndex.coerceIn(0, safeMax)
+        if (routeType == AudioRouteType.SPEAKER) return currentIndex.coerceIn(0, safeMax)
+        val safeCap = (safeMax * 0.70f).toInt().coerceAtLeast(1)
+        return currentIndex.coerceIn(0, safeCap)
+    }
+
+    fun getDeviceVolume(context: Context, deviceKey: String): Int? {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_DEVICE_VOLUMES_JSON, null) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            if (obj.has(deviceKey)) obj.getInt(deviceKey) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveDeviceVolume(context: Context, deviceKey: String, volumeIndex: Int) {
+        if (deviceKey.isBlank()) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = try {
+            JSONObject(prefs.getString(KEY_DEVICE_VOLUMES_JSON, "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        obj.put(deviceKey, volumeIndex.coerceAtLeast(0))
+        prefs.edit().putString(KEY_DEVICE_VOLUMES_JSON, obj.toString()).apply()
+    }
 
     fun isAutoSwitchEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_SWITCH_EQ, true)

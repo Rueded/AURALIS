@@ -16,8 +16,8 @@ object BitPerfectSelector {
 
     fun encodingToBitDepth(encoding: Int): Int = when (encoding) {
         AudioFormat.ENCODING_PCM_16BIT -> 16
-        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
-        AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
+        AudioFormat.ENCODING_PCM_24BIT_PACKED, 0x20000000 -> 24
+        AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT, 0x30000000 -> 32
         else -> 0
     }
 

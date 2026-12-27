@@ -75,6 +75,7 @@ fun TagEditorDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
+        modifier = Modifier.auralisGlassDialogBorder(),
         shape = RoundedCornerShape(24.dp),
         containerColor = rememberGlassSurfaceStyle(strong = true).fill,
         tonalElevation = 0.dp,
@@ -87,70 +88,68 @@ fun TagEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                AuralisTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text(stringResource(R.string.detail_title)) },
+                    label = stringResource(R.string.detail_title),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                AuralisTextField(
                     value = artist,
                     onValueChange = { artist = it },
-                    label = { Text(stringResource(R.string.detail_artist)) },
+                    label = stringResource(R.string.detail_artist),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                AuralisTextField(
                     value = album,
                     onValueChange = { album = it },
-                    label = { Text(stringResource(R.string.detail_album)) },
+                    label = stringResource(R.string.detail_album),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
+                    AuralisTextField(
                         value = trackStr,
                         onValueChange = { trackStr = it.filter(Char::isDigit) },
-                        label = { Text(stringResource(R.string.tag_track_number)) },
+                        label = stringResource(R.string.tag_track_number),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(
+                    AuralisTextField(
                         value = discStr,
                         onValueChange = { discStr = it.filter(Char::isDigit) },
-                        label = { Text(stringResource(R.string.tag_disc_number)) },
+                        label = stringResource(R.string.tag_disc_number),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = genre,
-                        onValueChange = { genre = it },
-                        label = { Text(stringResource(R.string.tag_genre)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.3f)
-                    )
-                    OutlinedTextField(
-                        value = year,
-                        onValueChange = { year = it.filter(Char::isDigit).take(4) },
-                        label = { Text(stringResource(R.string.tag_year)) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
+                if (!libraryOnly) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        AuralisTextField(
+                            value = genre,
+                            onValueChange = { genre = it },
+                            label = stringResource(R.string.tag_genre),
+                            singleLine = true,
+                            modifier = Modifier.weight(1.3f)
+                        )
+                        AuralisTextField(
+                            value = year,
+                            onValueChange = { year = it.filter(Char::isDigit).take(4) },
+                            label = stringResource(R.string.tag_year),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
                 Spacer(Modifier.height(4.dp))
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                AuralisModalGroup {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -167,7 +166,7 @@ fun TagEditorDialog(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Switch(
+                        AuralisSwitch(
                             checked = libraryOnly,
                             enabled = !mustUseLibraryOnly,
                             onCheckedChange = { libraryOnly = it }
