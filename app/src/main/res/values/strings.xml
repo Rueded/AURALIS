@@ -1305,4 +1305,21 @@
     <string name="reviews_tab_artist_bio">歌手简介</string>
     <string name="tab_artist_bio_short">简介</string>
     <string name="artist_bio_empty">暂无该歌手的在线简介</string>
+    <string name="eq_tab_equalizer">均衡器</string>
+    <string name="eq_tab_output">输出与平衡</string>
+    <string name="eq_mode_graphic_short">10 段图形</string>
+    <string name="eq_mode_parametric_short">参数 PEQ</string>
+    <string name="eq_clip_auto_gain">防削波</string>
+    <string name="eq_auto_gain_label">自动余量</string>
+    <string name="eq_double_tap_reset_hint">双击推子归零</string>
+    <string name="eq_add_band">添加频段</string>
+    <string name="eq_remove_band">删除频段</string>
+    <string name="eq_filter_peak">峰值 PK</string>
+    <string name="eq_filter_low_shelf">低架 LS</string>
+    <string name="eq_filter_high_shelf">高架 HS</string>
+    <string name="eq_param_freq">频率</string>
+    <string name="eq_param_gain">增益</string>
+    <string name="eq_param_q">Q 值</string>
+    <string name="eq_device_binding_desc">连接该设备时自动切换已绑定的 EQ 曲线</string>
+    <string name="eq_engine_spec_badge">64-bit Vicanek 匹配 Biquad · 无奈奎斯特挤压 · 峰值限制保护</string>
 </resources>

@@ -11,9 +11,11 @@ import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.cosh
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log10
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -262,6 +264,20 @@ object ParametricEqEngine {
         version++
     }
 
+    /** Zero-disk-I/O live update for dragging N-band Parametric filters smoothly at 60-120fps. */
+    fun applyLiveExactFilters(enabled: Boolean, filters: List<ParametricFilterBand>, preampDb: Float) {
+        enabledState = enabled
+        preampDbState = preampDb.coerceIn(-12f, 6f)
+        exactFiltersState = filters.map {
+            it.copy(
+                freqHz = it.freqHz.coerceIn(20f, 20000f),
+                gainDb = it.gainDb.coerceIn(-15f, 15f),
+                q = it.q.coerceIn(0.2f, 12f)
+            )
+        }
+        version++
+    }
+
     fun setBypassed(bypassed: Boolean, context: Context? = null) {
         bypassedForDirect = bypassed
         if (!bypassed && context != null) {
@@ -368,6 +384,47 @@ object ParametricEqEngine {
         return 0f
     }
 
+    /**
+     * Canonical filter specification for a 10-band Graphic EQ band.
+     * When [shelfEnds] is enabled, band 0 (31 Hz) uses a Low-Shelf centered at the geometric
+     * octave midpoint (~44 Hz) and band 9 (16 kHz) uses a High-Shelf at ~11.3 kHz so adjacent
+     * bands sum smoothly with zero 11–14 kHz trough.
+     */
+    internal fun graphicBandFilterSpec(
+        bandIndex: Int,
+        gainDb: Float,
+        shelfEnds: Boolean
+    ): ParametricFilterBand {
+        val lastIdx = BAND_FREQS_HZ.lastIndex
+        return when {
+            shelfEnds && bandIndex == 0 -> ParametricFilterBand(
+                type = "LS",
+                freqHz = 44f,
+                gainDb = gainDb,
+                q = 0.707f
+            )
+            shelfEnds && bandIndex == lastIdx -> ParametricFilterBand(
+                type = "HS",
+                freqHz = 11314f,
+                gainDb = gainDb,
+                q = 0.707f
+            )
+            else -> ParametricFilterBand(
+                type = "PK",
+                freqHz = BAND_FREQS_HZ[bandIndex],
+                gainDb = gainDb,
+                q = 1.41f
+            )
+        }
+    }
+
+    /**
+     * Computes second-order digital biquad coefficients.
+     * - Peaking ("PK") uses Martin Vicanek's Nyquist-matched biquad formulation (2016) with
+     *   exact boost/cut reciprocity, eliminating 44.1/48 kHz high-frequency Nyquist cramping.
+     * - Low-Shelf ("LS"/"LSC") and High-Shelf ("HS"/"HSC") use standard RBJ Audio EQ Cookbook
+     *   bilinear shelving filters (exact full gain at DC / Nyquist).
+     */
     internal fun computeBiquadCoeffs(
         type: String,
         fc: Double,
@@ -375,62 +432,134 @@ object ParametricEqEngine {
         q: Double,
         fs: Double
     ): BiquadCoeffs {
-        val w0 = 2.0 * PI * (fc.coerceIn(10.0, fs * 0.48) / fs)
-        val a = 10.0.pow(gainDb / 40.0)
-        val cosW0 = cos(w0)
-        val sinW0 = sin(w0)
-        val alpha = sinW0 / (2.0 * q.coerceAtLeast(0.05))
-        val sqrtA2Alpha = 2.0 * sqrt(a) * alpha
+        if (abs(gainDb) < 1e-4) {
+            return BiquadCoeffs(b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0)
+        }
+        val safeFc = fc.coerceIn(10.0, fs * 0.48)
+        val safeQ = q.coerceIn(0.05, 20.0)
+        val w0 = 2.0 * PI * (safeFc / fs)
 
-        val b0: Double; val b1: Double; val b2: Double
-        val a0: Double; val a1: Double; val a2: Double
         when (type) {
-            "LSC", "LS" -> {
-                b0 = a * ((a + 1) - (a - 1) * cosW0 + sqrtA2Alpha)
-                b1 = 2 * a * ((a - 1) - (a + 1) * cosW0)
-                b2 = a * ((a + 1) - (a - 1) * cosW0 - sqrtA2Alpha)
-                a0 = (a + 1) + (a - 1) * cosW0 + sqrtA2Alpha
-                a1 = -2 * ((a - 1) + (a + 1) * cosW0)
-                a2 = (a + 1) + (a - 1) * cosW0 - sqrtA2Alpha
+            "LSC", "LS", "HSC", "HS" -> {
+                val a = 10.0.pow(gainDb / 40.0)
+                val cosW0 = cos(w0)
+                val sinW0 = sin(w0)
+                val alpha = sinW0 / (2.0 * safeQ)
+                val sqrtA2Alpha = 2.0 * sqrt(a) * alpha
+                val b0: Double; val b1: Double; val b2: Double
+                val a0: Double; val a1: Double; val a2: Double
+                if (type == "LSC" || type == "LS") {
+                    b0 = a * ((a + 1) - (a - 1) * cosW0 + sqrtA2Alpha)
+                    b1 = 2 * a * ((a - 1) - (a + 1) * cosW0)
+                    b2 = a * ((a + 1) - (a - 1) * cosW0 - sqrtA2Alpha)
+                    a0 = (a + 1) + (a - 1) * cosW0 + sqrtA2Alpha
+                    a1 = -2 * ((a - 1) + (a + 1) * cosW0)
+                    a2 = (a + 1) + (a - 1) * cosW0 - sqrtA2Alpha
+                } else {
+                    b0 = a * ((a + 1) + (a - 1) * cosW0 + sqrtA2Alpha)
+                    b1 = -2 * a * ((a - 1) + (a + 1) * cosW0)
+                    b2 = a * ((a + 1) + (a - 1) * cosW0 - sqrtA2Alpha)
+                    a0 = (a + 1) - (a - 1) * cosW0 + sqrtA2Alpha
+                    a1 = 2 * ((a - 1) - (a + 1) * cosW0)
+                    a2 = (a + 1) - (a - 1) * cosW0 - sqrtA2Alpha
+                }
+                val invA0 = 1.0 / a0.coerceAtLeast(1e-12)
+                return BiquadCoeffs(
+                    b0 = b0 * invA0,
+                    b1 = b1 * invA0,
+                    b2 = b2 * invA0,
+                    a1 = a1 * invA0,
+                    a2 = a2 * invA0
+                )
             }
-            "HSC", "HS" -> {
-                b0 = a * ((a + 1) + (a - 1) * cosW0 + sqrtA2Alpha)
-                b1 = -2 * a * ((a - 1) + (a + 1) * cosW0)
-                b2 = a * ((a + 1) + (a - 1) * cosW0 - sqrtA2Alpha)
-                a0 = (a + 1) - (a - 1) * cosW0 + sqrtA2Alpha
-                a1 = 2 * ((a - 1) - (a + 1) * cosW0)
-                a2 = (a + 1) - (a - 1) * cosW0 - sqrtA2Alpha
-            }
-            else -> { // PK peaking EQ
-                b0 = 1.0 + alpha * a
-                b1 = -2.0 * cosW0
-                b2 = 1.0 - alpha * a
-                a0 = 1.0 + alpha / a
-                a1 = -2.0 * cosW0
-                a2 = 1.0 - alpha / a
+            else -> {
+                // Vicanek Matched Peaking Filter: compute boost form for |gainDb|, invert for cuts
+                // so boost(+g) + cut(-g) == 0.000 dB everywhere with zero Nyquist cramping.
+                val isCut = gainDb < 0.0
+                val absGainDb = abs(gainDb)
+                val gLin = 10.0.pow(absGainDb / 20.0) // > 1.0
+                val sqrtG = sqrt(gLin)
+
+                // Pole placement via impulse-invariance matching analog damping d = 1 / (2 * Q * sqrt(G))
+                val d = 1.0 / (2.0 * safeQ * sqrtG)
+                val expNeg = exp(-d * w0)
+                val a1Boost = if (d <= 1.0) {
+                    -2.0 * expNeg * cos(sqrt(1.0 - d * d) * w0)
+                } else {
+                    -2.0 * expNeg * cosh(sqrt(d * d - 1.0) * w0)
+                }
+                val a2Boost = exp(-2.0 * d * w0)
+
+                val sinHalf = sin(w0 * 0.5)
+                val phi1 = (sinHalf * sinHalf).coerceIn(1e-9, 1.0 - 1e-9)
+                val phi0 = 1.0 - phi1
+                val phi2 = 4.0 * phi0 * phi1
+
+                val a0Poly = (1.0 + a1Boost + a2Boost).let { it * it }
+                val a1Poly = (1.0 - a1Boost + a2Boost).let { it * it }
+                val a2Poly = -4.0 * a2Boost
+
+                // Analog prototype magnitude squared at Nyquist (r = pi / w0)
+                val r = PI / w0
+                val oneMinusR2 = 1.0 - r * r
+                val rOverQ = r / safeQ
+                val nyqNum = oneMinusR2 * oneMinusR2 + (rOverQ * sqrtG).let { it * it }
+                val nyqDen = oneMinusR2 * oneMinusR2 + (rOverQ / sqrtG).let { it * it }
+                val nyqMagSq = (nyqNum / nyqDen.coerceAtLeast(1e-18)).coerceAtLeast(1.0)
+
+                val b0Poly = a0Poly // exact 0 dB at DC
+                val b1Poly = a1Poly * nyqMagSq // exact analog magnitude at Nyquist
+                val targetCenter = gLin * gLin * (a0Poly * phi0 + a1Poly * phi1 + a2Poly * phi2)
+                val b2Poly = (targetCenter - b0Poly * phi0 - b1Poly * phi1) / phi2.coerceAtLeast(1e-12)
+
+                val sqrtB0 = sqrt(b0Poly.coerceAtLeast(0.0))
+                val sqrtB1 = sqrt(b1Poly.coerceAtLeast(0.0))
+                val wSum = 0.5 * (sqrtB0 + sqrtB1)
+                val disc = wSum * wSum + b2Poly
+
+                if (!disc.isFinite() || disc < 0.0 || wSum <= 1e-12) {
+                    // Ultra-rare numerical edge fallback to standard RBJ peaking
+                    val a = 10.0.pow(gainDb / 40.0)
+                    val cosW0 = cos(w0)
+                    val alpha = sin(w0) / (2.0 * safeQ)
+                    val b0 = 1.0 + alpha * a
+                    val b1 = -2.0 * cosW0
+                    val b2 = 1.0 - alpha * a
+                    val a0 = 1.0 + alpha / a
+                    val a1 = -2.0 * cosW0
+                    val a2 = 1.0 - alpha / a
+                    val invA0 = 1.0 / a0.coerceAtLeast(1e-12)
+                    return BiquadCoeffs(b0 * invA0, b1 * invA0, b2 * invA0, a1 * invA0, a2 * invA0)
+                }
+
+                val b0Boost = 0.5 * (wSum + sqrt(disc))
+                val b1Boost = 0.5 * (sqrtB0 - sqrtB1)
+                val b2Boost = wSum - b0Boost
+
+                return if (!isCut) {
+                    BiquadCoeffs(
+                        b0 = b0Boost,
+                        b1 = b1Boost,
+                        b2 = b2Boost,
+                        a1 = a1Boost,
+                        a2 = a2Boost
+                    )
+                } else {
+                    val invB0 = 1.0 / b0Boost.coerceAtLeast(1e-12)
+                    BiquadCoeffs(
+                        b0 = invB0,
+                        b1 = a1Boost * invB0,
+                        b2 = a2Boost * invB0,
+                        a1 = b1Boost * invB0,
+                        a2 = b2Boost * invB0
+                    )
+                }
             }
         }
-        val invA0 = 1.0 / a0.coerceAtLeast(1e-12)
-        return BiquadCoeffs(
-            b0 = b0 * invA0,
-            b1 = b1 * invA0,
-            b2 = b2 * invA0,
-            a1 = a1 * invA0,
-            a2 = a2 * invA0
-        )
     }
 
-    /** Computes standard RBJ Audio EQ Cookbook magnitude response (dB) at [evalFreq] for fs=48000 Hz. */
-    private fun biquadMagnitudeDb(type: String, fc: Double, gainDb: Double, q: Double, evalFreq: Double): Double {
-        if (abs(gainDb) < 0.001) return 0.0
-        val fs = 48000.0
-        val c = computeBiquadCoeffs(type, fc, gainDb, q, fs)
-        val w = 2.0 * PI * (evalFreq.coerceIn(10.0, fs * 0.49) / fs)
-        val cosW = cos(w)
-        val sinW = sin(w)
-        val cos2W = cos(2.0 * w)
-        val sin2W = sin(2.0 * w)
-
+    /** Evaluates magnitude response (dB) of precomputed [c] at angular frequency [cosW]/[sinW]. */
+    private fun coeffsMagnitudeDb(c: BiquadCoeffs, cosW: Double, sinW: Double, cos2W: Double, sin2W: Double): Double {
         val numRe = c.b0 + c.b1 * cosW + c.b2 * cos2W
         val numIm = -c.b1 * sinW - c.b2 * sin2W
         val denRe = 1.0 + c.a1 * cosW + c.a2 * cos2W
@@ -439,15 +568,26 @@ object ParametricEqEngine {
         return 10.0 * log10(magSq.coerceAtLeast(1e-18))
     }
 
+    /** Computes magnitude response (dB) of a single filter at [evalFreq] for fs=48000 Hz. */
+    private fun biquadMagnitudeDb(type: String, fc: Double, gainDb: Double, q: Double, evalFreq: Double, fs: Double = 48000.0): Double {
+        if (abs(gainDb) < 0.001) return 0.0
+        val c = computeBiquadCoeffs(type, fc, gainDb, q, fs)
+        val w = 2.0 * PI * (evalFreq.coerceIn(10.0, fs * 0.49) / fs)
+        return coeffsMagnitudeDb(c, cos(w), sin(w), cos(2.0 * w), sin(2.0 * w))
+    }
+
     /**
-     * 预计算 10 段 Biquad 系数后批量采样整条响应曲线（将每帧 650 次三角函数计算降至仅 10 次，彻底消除拖动卡顿）。
+     * Precomputes active biquad coefficients once and samples the combined frequency response across
+     * [[minFreqHz], [maxFreqHz]] logarithmically (zero drag jank, 100% matching audio processor DSP).
      */
     fun evaluateCombinedResponseCurve(
         gainsDb: List<Float>,
-        sampleCount: Int = 64,
+        sampleCount: Int = 128,
         shelfEnds: Boolean = true,
         fs: Double = 48000.0,
-        exactFilters: List<ParametricFilterBand> = emptyList()
+        exactFilters: List<ParametricFilterBand> = emptyList(),
+        minFreqHz: Double = 20.0,
+        maxFreqHz: Double = 20000.0
     ): FloatArray {
         val activeCoeffs = ArrayList<BiquadCoeffs>(maxOf(BAND_FREQS_HZ.size, exactFilters.size))
         if (exactFilters.isNotEmpty()) {
@@ -457,23 +597,18 @@ object ParametricEqEngine {
             }
         } else {
             for (i in BAND_FREQS_HZ.indices) {
-                val g = gainsDb.getOrElse(i) { 0f }.toDouble()
-                if (abs(g) < 0.01) continue
-                val type = when {
-                    shelfEnds && i == 0 -> "LS"
-                    shelfEnds && i == BAND_FREQS_HZ.lastIndex -> "HS"
-                    else -> "PK"
-                }
-                val q = if (type == "PK") 1.41 else 0.707
-                activeCoeffs.add(computeBiquadCoeffs(type, BAND_FREQS_HZ[i].toDouble(), g, q, fs))
+                val g = gainsDb.getOrElse(i) { 0f }
+                if (abs(g) < 0.01f) continue
+                val spec = graphicBandFilterSpec(i, g, shelfEnds)
+                activeCoeffs.add(computeBiquadCoeffs(spec.type, spec.freqHz.toDouble(), spec.gainDb.toDouble(), spec.q.toDouble(), fs))
             }
         }
         val out = FloatArray(sampleCount + 1)
         if (activeCoeffs.isEmpty()) return out
-        val ratio = 16000.0 / 31.0
+        val ratio = maxFreqHz / minFreqHz
         for (s in 0..sampleCount) {
             val t = s.toDouble() / sampleCount
-            val freqHz = (31.0 * ratio.pow(t)).coerceIn(10.0, fs * 0.49)
+            val freqHz = (minFreqHz * ratio.pow(t)).coerceIn(10.0, fs * 0.49)
             val w = 2.0 * PI * (freqHz / fs)
             val cosW = cos(w)
             val sinW = sin(w)
@@ -481,40 +616,81 @@ object ParametricEqEngine {
             val sin2W = sin(2.0 * w)
             var total = 0.0
             for (c in activeCoeffs) {
-                val numRe = c.b0 + c.b1 * cosW + c.b2 * cos2W
-                val numIm = -c.b1 * sinW - c.b2 * sin2W
-                val denRe = 1.0 + c.a1 * cosW + c.a2 * cos2W
-                val denIm = -c.a1 * sinW - c.a2 * sin2W
-                val magSq = (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm).coerceAtLeast(1e-18)
-                total += 10.0 * log10(magSq.coerceAtLeast(1e-18))
+                total += coeffsMagnitudeDb(c, cosW, sinW, cos2W, sin2W)
             }
-            out[s] = total.toFloat().coerceIn(-18f, 18f)
+            out[s] = total.toFloat().coerceIn(-30f, 30f)
         }
         return out
     }
 
+    /** Evaluates a single filter's frequency response curve for shaded band-envelope rendering. */
+    fun evaluateSingleFilterCurve(
+        filter: ParametricFilterBand,
+        sampleCount: Int = 128,
+        fs: Double = 48000.0,
+        minFreqHz: Double = 20.0,
+        maxFreqHz: Double = 20000.0
+    ): FloatArray {
+        val out = FloatArray(sampleCount + 1)
+        if (abs(filter.gainDb) < 0.01f) return out
+        val c = computeBiquadCoeffs(filter.type, filter.freqHz.toDouble(), filter.gainDb.toDouble(), filter.q.toDouble(), fs)
+        val ratio = maxFreqHz / minFreqHz
+        for (s in 0..sampleCount) {
+            val t = s.toDouble() / sampleCount
+            val freqHz = (minFreqHz * ratio.pow(t)).coerceIn(10.0, fs * 0.49)
+            val w = 2.0 * PI * (freqHz / fs)
+            out[s] = coeffsMagnitudeDb(c, cos(w), sin(w), cos(2.0 * w), sin(2.0 * w)).toFloat().coerceIn(-30f, 30f)
+        }
+        return out
+    }
+
+    /** Computes the maximum positive boost (dB) across the full 20 Hz – 20 kHz audible spectrum. */
+    fun computePeakBoostDb(
+        gainsDb: List<Float>,
+        shelfEnds: Boolean = true,
+        exactFilters: List<ParametricFilterBand> = emptyList()
+    ): Float {
+        val curve = evaluateCombinedResponseCurve(
+            gainsDb = gainsDb,
+            sampleCount = 96,
+            shelfEnds = shelfEnds,
+            exactFilters = exactFilters
+        )
+        var peak = 0f
+        for (v in curve) {
+            if (v > peak) peak = v
+        }
+        return peak
+    }
+
+    /** Returns recommended negative preamp (dB, clamped to -12..0 dB) to prevent digital clipping. */
+    fun recommendedAutoPreampDb(
+        gainsDb: List<Float>,
+        shelfEnds: Boolean = true,
+        exactFilters: List<ParametricFilterBand> = emptyList()
+    ): Float {
+        val peak = computePeakBoostDb(gainsDb, shelfEnds, exactFilters)
+        if (peak <= 0.1f) return 0f
+        return (-kotlin.math.ceil(peak * 2f) / 2f).coerceIn(-12f, 0f)
+    }
+
     /**
      * Evaluates the summed biquad response of the 10 PEQ bands at [evalFreqHz].
-     * When [shelfEnds] is true, bands 0 (31 Hz) and 9 (16 kHz) act as Low/High Shelf filters.
      */
     fun evaluateCombinedResponseDb(
         gainsDb: List<Float>,
         evalFreqHz: Float,
-        shelfEnds: Boolean = true
+        shelfEnds: Boolean = true,
+        fs: Double = 48000.0
     ): Float {
         var total = 0.0
         for (i in BAND_FREQS_HZ.indices) {
-            val g = gainsDb.getOrElse(i) { 0f }.toDouble()
-            if (abs(g) < 0.01) continue
-            val type = when {
-                shelfEnds && i == 0 -> "LS"
-                shelfEnds && i == BAND_FREQS_HZ.lastIndex -> "HS"
-                else -> "PK"
-            }
-            val q = if (type == "PK") 1.41 else 0.707
-            total += biquadMagnitudeDb(type, BAND_FREQS_HZ[i].toDouble(), g, q, evalFreqHz.toDouble())
+            val g = gainsDb.getOrElse(i) { 0f }
+            if (abs(g) < 0.01f) continue
+            val spec = graphicBandFilterSpec(i, g, shelfEnds)
+            total += biquadMagnitudeDb(spec.type, spec.freqHz.toDouble(), spec.gainDb.toDouble(), spec.q.toDouble(), evalFreqHz.toDouble(), fs)
         }
-        return total.toFloat().coerceIn(-18f, 18f)
+        return total.toFloat().coerceIn(-30f, 30f)
     }
 }
 
@@ -648,7 +824,7 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
                 val f = exactFilters[b]
                 val g = f.gainDb.toDouble()
                 val fc = f.freqHz.toDouble()
-                if (abs(g) < 0.01 || fc >= sampleRate * 0.45) continue
+                if (abs(g) < 0.01 || fc >= sampleRate * 0.48) continue
                 val c = ParametricEqEngine.computeBiquadCoeffs(f.type, fc, g, f.q.toDouble(), sampleRate.toDouble())
                 b0[b] = c.b0
                 b1[b] = c.b1
@@ -665,9 +841,10 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
         ensureBandCapacity(ParametricEqEngine.BAND_FREQS_HZ.size)
         var any = false
         for (b in 0 until ParametricEqEngine.BAND_FREQS_HZ.size) {
-            val g = if (eqOn) gains.getOrElse(b) { 0f }.toDouble() else 0.0
-            val fc = ParametricEqEngine.BAND_FREQS_HZ[b].toDouble()
-            if (abs(g) < 0.01 || fc >= sampleRate * 0.45) {
+            val g = if (eqOn) gains.getOrElse(b) { 0f } else 0f
+            val spec = ParametricEqEngine.graphicBandFilterSpec(b, g, shelfEnds)
+            val fc = spec.freqHz.toDouble()
+            if (abs(g) < 0.01f || fc >= sampleRate * 0.48) {
                 if (bandActive[b]) {
                     bandActive[b] = false
                     for (ch in 0 until channels) {
@@ -678,13 +855,7 @@ class ParametricEqAudioProcessor(private val playerSlot: Int = 0) : BaseAudioPro
                 }
                 continue
             }
-            val type = when {
-                shelfEnds && b == 0 -> "LS"
-                shelfEnds && b == ParametricEqEngine.BAND_FREQS_HZ.lastIndex -> "HS"
-                else -> "PK"
-            }
-            val q = if (type == "PK") 1.41 else 0.707
-            val c = ParametricEqEngine.computeBiquadCoeffs(type, fc, g, q, sampleRate.toDouble())
+            val c = ParametricEqEngine.computeBiquadCoeffs(spec.type, fc, g.toDouble(), spec.q.toDouble(), sampleRate.toDouble())
             b0[b] = c.b0
             b1[b] = c.b1
             b2[b] = c.b2

@@ -1314,4 +1314,21 @@
     <string name="reviews_tab_artist_bio">Artist Bio</string>
     <string name="tab_artist_bio_short">Bio</string>
     <string name="artist_bio_empty">No artist biography found online</string>
+    <string name="eq_tab_equalizer">Equalizer</string>
+    <string name="eq_tab_output">Output</string>
+    <string name="eq_mode_graphic_short">10-Band</string>
+    <string name="eq_mode_parametric_short">Parametric</string>
+    <string name="eq_clip_auto_gain">Clip Fix</string>
+    <string name="eq_auto_gain_label">Auto Gain</string>
+    <string name="eq_double_tap_reset_hint">Double-tap fader to zero</string>
+    <string name="eq_add_band">Add band</string>
+    <string name="eq_remove_band">Remove band</string>
+    <string name="eq_filter_peak">Peak (PK)</string>
+    <string name="eq_filter_low_shelf">Low Shelf</string>
+    <string name="eq_filter_high_shelf">High Shelf</string>
+    <string name="eq_param_freq">Freq</string>
+    <string name="eq_param_gain">Gain</string>
+    <string name="eq_param_q">Q</string>
+    <string name="eq_device_binding_desc">Auto-switch to this EQ curve whenever this device connects</string>
+    <string name="eq_engine_spec_badge">64-bit Vicanek Matched Biquad · Cramp-Free · True Peak Limiter</string>
 </resources>

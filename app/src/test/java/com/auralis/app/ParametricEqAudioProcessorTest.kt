@@ -357,4 +357,51 @@ class ParametricEqAudioProcessorTest {
         ParametricEqEngine.setMonoMix(context, false)
         proc.reset()
     }
+
+    @Test
+    fun allTenBandsBoostHasNoHighFrequencyDipBetween8kAnd16k() {
+        val allBoost = List(10) { 15f }
+        // Shelf Ends ON: verify 10k-16k stays high and smooth with ZERO 11-14kHz notch
+        val resp8k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 8000f, shelfEnds = true, fs = 48000.0)
+        val resp11k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 11000f, shelfEnds = true, fs = 48000.0)
+        val resp12k5 = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 12500f, shelfEnds = true, fs = 48000.0)
+        val resp14k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 14000f, shelfEnds = true, fs = 48000.0)
+        val resp16k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 16000f, shelfEnds = true, fs = 48000.0)
+        val minMidHigh = minOf(resp11k, resp12k5, resp14k)
+        assertTrue(
+            "Expected NO 11-14kHz dip when all bands boosted (8k=$resp8k, 11k=$resp11k, 12.5k=$resp12k5, 14k=$resp14k, 16k=$resp16k)",
+            minMidHigh >= 15.0f && abs(resp12k5 - resp16k) < 5.0f
+        )
+
+        // Shelf Ends OFF (pure Vicanek matched peaking bands): verify 12.5k stays high too
+        val pk12k5 = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 12500f, shelfEnds = false, fs = 48000.0)
+        val pk16k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 16000f, shelfEnds = false, fs = 48000.0)
+        assertTrue(
+            "Expected smooth Vicanek peaking summing at 12.5k=$pk12k5 and 16k=$pk16k",
+            pk12k5 >= 14.5f && pk16k >= 14.5f
+        )
+    }
+
+    @Test
+    fun vicanekMatchedPeakingExactReciprocityAndHeadroomCalculation() {
+        val boost = ParametricEqEngine.ParametricFilterBand("PK", 12000f, 6f, 1.41f)
+        val cut = ParametricEqEngine.ParametricFilterBand("PK", 12000f, -6f, 1.41f)
+        val boostCurve = ParametricEqEngine.evaluateSingleFilterCurve(boost, sampleCount = 64, fs = 48000.0)
+        val cutCurve = ParametricEqEngine.evaluateSingleFilterCurve(cut, sampleCount = 64, fs = 48000.0)
+        // Exact boost/cut reciprocity across every frequency bin
+        for (i in boostCurve.indices) {
+            assertEquals("Reciprocity mismatch at bin $i", 0f, boostCurve[i] + cutCurve[i], 0.02f)
+        }
+        // Peak boost at 12kHz must reach ~+6.0 dB
+        assertTrue("Expected ~+6dB peak, got ${boostCurve.max()}", boostCurve.max() in 5.8f..6.15f)
+
+        // Headroom & Auto-Gain check
+        val flatPeak = ParametricEqEngine.computePeakBoostDb(List(10) { 0f })
+        assertEquals(0f, flatPeak, 0.01f)
+        assertEquals(0f, ParametricEqEngine.recommendedAutoPreampDb(List(10) { 0f }), 0.01f)
+
+        val bassBoost = listOf(6f, 5f, 2f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        val autoPreamp = ParametricEqEngine.recommendedAutoPreampDb(bassBoost, shelfEnds = true)
+        assertTrue("Expected negative auto-preamp <= -6dB, got $autoPreamp", autoPreamp <= -6f && autoPreamp >= -12f)
+    }
 }
