@@ -47,5 +47,6 @@ class AuralisApp : Application() {
         })
         DriveSyncManager.startWatchingForChanges(this)
         DriveSyncManager.retryPendingBackupIfNeeded(this) // 补跑没成功的那次
+        DriveSyncManager.syncOnAppLaunchIfEnabled(this)   // 启动自动拉取另一台设备的新歌单/红心/EQ
     }
 }

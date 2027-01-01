@@ -365,6 +365,11 @@ fun PremiumMiniPlayerBar(
     val lockSlopPx = with(density) { 16.dp.toPx() }
     val dragClampX = with(density) { 44.dp.toPx() }
     val dragClampY = with(density) { 56.dp.toPx() }
+    val currentOnNextClick by rememberUpdatedState(onNextClick)
+    val currentOnPreviousClick by rememberUpdatedState(onPreviousClick)
+    val currentOnBarClick by rememberUpdatedState(onBarClick)
+    val currentOnDragUpProgress by rememberUpdatedState(onDragUpProgress)
+    val currentOnDraggingChange by rememberUpdatedState(onDraggingChange)
 
     Box(
         modifier = Modifier
@@ -387,41 +392,47 @@ fun PremiumMiniPlayerBar(
                         totalX = 0f
                         totalY = 0f
                         axis = 0
-                        onDraggingChange?.invoke(true)
+                        currentOnDraggingChange?.invoke(true)
                     },
                     onDragEnd = {
                         val openingFullScreen = axis == 2 && totalY <= -swipeUpPx
                         when {
-                            axis == 1 && totalX <= -swipeSkipPx -> { lastSkipDir = 1; onNextClick() }
-                            axis == 1 && totalX >= swipeSkipPx -> { lastSkipDir = -1; onPreviousClick() }
+                            axis == 1 && totalX <= -swipeSkipPx -> { lastSkipDir = 1; currentOnNextClick() }
+                            axis == 1 && totalX >= swipeSkipPx -> { lastSkipDir = -1; currentOnPreviousClick() }
                             openingFullScreen -> {
-                                onDraggingChange?.invoke(false)
-                                onBarClick()
+                                // Keep dragOffsetY intact during the 2-frame sharedElement re-attach handshake
+                                // inside currentOnBarClick() so the cover launches smoothly from the lifted bar!
+                                currentOnBarClick()
                             }
                         }
-                        onDragUpProgress?.invoke(0f)
                         if (!openingFullScreen) {
+                            currentOnDragUpProgress?.invoke(0f)
                             scope.launch {
                                 dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
-                                if (abs(dragOffsetY.value) < 0.5f) onDraggingChange?.invoke(false)
+                                if (abs(dragOffsetY.value) < 0.5f) currentOnDraggingChange?.invoke(false)
                             }
                             scope.launch {
                                 dragOffsetY.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium))
-                                if (abs(dragOffsetX.value) < 0.5f) onDraggingChange?.invoke(false)
+                                if (abs(dragOffsetX.value) < 0.5f) currentOnDraggingChange?.invoke(false)
                             }
                         } else {
-                            scope.launch { dragOffsetX.snapTo(0f); dragOffsetY.snapTo(0f) }
+                            scope.launch {
+                                kotlinx.coroutines.delay(260)
+                                currentOnDragUpProgress?.invoke(0f)
+                                dragOffsetX.snapTo(0f)
+                                dragOffsetY.snapTo(0f)
+                            }
                         }
                     },
                     onDragCancel = {
-                        onDragUpProgress?.invoke(0f)
+                        currentOnDragUpProgress?.invoke(0f)
                         scope.launch {
                             dragOffsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
-                            if (abs(dragOffsetY.value) < 0.5f) onDraggingChange?.invoke(false)
+                            if (abs(dragOffsetY.value) < 0.5f) currentOnDraggingChange?.invoke(false)
                         }
                         scope.launch {
                             dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
-                            if (abs(dragOffsetX.value) < 0.5f) onDraggingChange?.invoke(false)
+                            if (abs(dragOffsetX.value) < 0.5f) currentOnDraggingChange?.invoke(false)
                         }
                     },
                     onDrag = { change, dragAmount ->
@@ -440,7 +451,7 @@ fun PremiumMiniPlayerBar(
                         } else if (axis == 2) {
                             change.consume()
                             val dy = (totalY * 0.65f).coerceIn(-dragClampY, 0f)
-                            onDragUpProgress?.invoke((-dy / dragClampY).coerceIn(0f, 1f))
+                            currentOnDragUpProgress?.invoke((-dy / dragClampY).coerceIn(0f, 1f))
                             scope.launch { dragOffsetY.snapTo(dy) }
                         }
                     }

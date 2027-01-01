@@ -15,7 +15,9 @@ class AuralisNfcHostApduService : HostApduService() {
     }
 
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
-        if (NfcSongShareManager.activeOutgoingPayload == null) {
+        if (NfcSongShareManager.activeOutgoingPayload == null &&
+            NfcSongShareManager.activeOutgoingPairPayload == null
+        ) {
             return byteArrayOf(0x6A, 0x82.toByte())
         }
         val apdu = commandApdu ?: return byteArrayOf(0x6F, 0x00)

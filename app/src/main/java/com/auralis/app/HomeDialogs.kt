@@ -510,28 +510,36 @@ private val roomStateHttpClient by lazy {
 }
 private val roomStateGson = Gson()
 
-/** 房主没开“一起听”或者请求失败，都直接返回 null——附带请求往返耗时 RTT 供访客精确校准。 */
+/** 房主没开“一起听”或者请求失败，都直接返回 null——支持局域网 IPv4 优先与 Cloud Relay 跨公网同步，并附带 RTT 供访客精确校准。 */
 fun fetchRoomState(context: Context, device: DiscoveredDevice): Pair<RoomManager.RoomState, Long>? {
-    return try {
-        val live = NsdHelper.currentDevice(device.deviceId) ?: device
-        val request = Request.Builder()
-            .url(NsdHelper.peerUrl(live.host, live.port, "auralis", "room", "state"))
-            .apply {
-                if (live.authToken.isNotBlank()) header(AuralisServer.HEADER_TOKEN, live.authToken)
-            }
-            .get()
-            .build()
-        val t0 = android.os.SystemClock.elapsedRealtime()
-        LanNet.clientFor(context, roomStateHttpClient, live.host).newCall(request).execute().use { resp ->
-            val rtt = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
-            if (!resp.isSuccessful) return null
-            val body = resp.body?.string() ?: return null
-            val state = roomStateGson.fromJson(body, RoomManager.RoomState::class.java) ?: return null
-            state to rtt
-        }
-    } catch (e: Exception) {
-        null
+    if (AuralisCloudRelay.isCloudDevice(device)) {
+        return kotlinx.coroutines.runBlocking { AuralisCloudRelay.fetchRoomState(device.deviceId) }
     }
+    val live = NsdHelper.currentDevice(device.deviceId) ?: device
+    val hosts = resolveTransferHosts("", live.host, live.altHosts)
+    for (host in hosts) {
+        val hit = try {
+            val request = Request.Builder()
+                .url(NsdHelper.peerUrl(host, live.port, "auralis", "room", "state"))
+                .apply {
+                    if (live.authToken.isNotBlank()) header(AuralisServer.HEADER_TOKEN, live.authToken)
+                }
+                .get()
+                .build()
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            LanNet.clientFor(context, roomStateHttpClient, host).newCall(request).execute().use { resp ->
+                val rtt = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string() ?: return@use null
+                val state = roomStateGson.fromJson(body, RoomManager.RoomState::class.java) ?: return@use null
+                state to rtt
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (hit != null) return hit
+    }
+    return null
 }
 
 suspend fun androidx.compose.foundation.lazy.LazyListState.smoothJumpTo(index: Int, scrollOffset: Int = 0) {

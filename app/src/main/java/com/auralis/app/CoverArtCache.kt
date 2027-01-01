@@ -40,6 +40,14 @@ object CoverArtCache {
     fun getHiResFromMemory(path: String): ImageBitmap? =
         if (path.isEmpty()) null else hiResMemCache.get(path)
 
+    /** 供局域网串流等远程音轨直接注入内存高清封面，避免读本地 File 失败导致封面空白或错配。 */
+    fun putHiResInMemory(path: String, bmp: ImageBitmap) {
+        if (path.isEmpty()) return
+        hiResMemCache.put(path, bmp)
+        AudioCache.putCoverInMemory(path, bmp)
+        _cacheTick.value++
+    }
+
     /** 快速取磁盘缩略图（<2ms）并注入内存，避免切歌/滑动时短暂显示兜底渐变图。 */
     suspend fun loadFastPreview(context: Context, path: String): ImageBitmap? = withContext(Dispatchers.IO) {
         if (path.isEmpty()) return@withContext null
@@ -334,6 +342,21 @@ object CoverArtCache {
                     PlayerStateHolder.updateFromBitmap(cached.asAndroidBitmap(), requestPath, force = false)
                 }
                 return@withContext cached
+            }
+        }
+        // AURALIS Connect 局域网接力串流：优先从发送端直取真实封面，绝不跳过或拿旧歌封面顶替
+        if (path.startsWith("http://") || path.startsWith("https://")) {
+            val remoteCoverUrl = AuralisRemoteStreamRegistry.get(path)?.coverUrl.orEmpty()
+            if (remoteCoverUrl.isNotBlank()) {
+                val remoteBmp = AuralisRemoteClient.fetchCoverBitmapByUrl(context, remoteCoverUrl)
+                if (remoteBmp != null) {
+                    val img = remoteBmp.asImageBitmap()
+                    putHiResInMemory(path, img)
+                    if (updateGlobalTheme && requestPath == PlayerStateHolder.currentPath) {
+                        PlayerStateHolder.updateFromBitmap(remoteBmp, requestPath, force = true)
+                    }
+                    return@withContext img
+                }
             }
         }
         var bitmap: Bitmap? = null

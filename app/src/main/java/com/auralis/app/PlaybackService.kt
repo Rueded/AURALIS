@@ -10,6 +10,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import androidx.compose.ui.graphics.asImageBitmap
 import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.AudioMixerAttributes
@@ -18,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.util.Log
+import kotlin.math.roundToInt
 import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -130,6 +132,27 @@ class PlaybackService : MediaLibraryService() {
         var audioSessionId: Int = 0
         var instance: PlaybackService? = null
 
+        /**
+         * 将本地路径或流媒体 URL 安全转换为 ExoPlayer 可读的 Uri：
+         * 本地路径必须走 Uri.fromFile(File(...)) 做标准百分号编码，避免文件名包含 `%`（如 `1%`）、`#`、`?`
+         * 时被 Uri.parse 误截断或解码损坏而导致 FileNotFoundException 自动跳过。
+         */
+        fun toSafePlaybackUri(pathOrUrl: String): Uri {
+            val trimmed = pathOrUrl.trim()
+            return if (
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("content://", ignoreCase = true) ||
+                trimmed.startsWith("file://", ignoreCase = true)
+            ) {
+                Uri.parse(trimmed)
+            } else if (trimmed.startsWith("/")) {
+                Uri.Builder().scheme("file").authority("").path(trimmed).build()
+            } else {
+                Uri.fromFile(File(trimmed))
+            }
+        }
+
         private val _bitPerfectState = MutableStateFlow(false)
         val bitPerfectState: StateFlow<Boolean> = _bitPerfectState.asStateFlow()
 
@@ -153,6 +176,9 @@ class PlaybackService : MediaLibraryService() {
 
         private val _audioRouteState = MutableStateFlow(AudioRouteInfo())
         val audioRouteState: StateFlow<AudioRouteInfo> = _audioRouteState.asStateFlow()
+
+        private val _isPlayingState = MutableStateFlow(false)
+        val isPlayingState: StateFlow<Boolean> = _isPlayingState.asStateFlow()
 
         private val _availableOutputsState = MutableStateFlow<List<OutputEndpointInfo>>(emptyList())
         val availableOutputsState: StateFlow<List<OutputEndpointInfo>> = _availableOutputsState.asStateFlow()
@@ -680,6 +706,24 @@ class PlaybackService : MediaLibraryService() {
 
     fun currentActivePlayerForDream(): Player? = getActivePlayer()
 
+    /** 供 EQ 控制台等无需绑定 MediaController 的独立浮窗直接切换播放 / 暂停。 */
+    fun togglePlayPauseFromUi() {
+        crossfadeHandler.post {
+            val p = getActivePlayer() ?: return@post
+            if (p.mediaItemCount > 0) {
+                if (p.isPlaying) {
+                    p.pause()
+                    _isPlayingState.value = false
+                } else {
+                    p.play()
+                    _isPlayingState.value = true
+                }
+            } else {
+                restorePlaybackState(autoPlayAfterRestore = true)
+            }
+        }
+    }
+
     private fun updateBtLyricsLine() {
         val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)
         val btEnabled = prefs.getBoolean("bluetooth_lyrics_enabled", false)
@@ -871,6 +915,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         savePlaybackState(getActivePlayer())
+        AuralisCloudRelay.setPlaybackActive(this, false)
         instance = null
         try { transitionWakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         transitionWakeLock = null
@@ -1011,6 +1056,11 @@ class PlaybackService : MediaLibraryService() {
         if (lastAppliedEqDeviceKey == route.deviceKey) return
         lastAppliedEqDeviceKey = route.deviceKey
 
+        if (bound.exactFilters.isNotEmpty()) {
+            ParametricEqEngine.saveExactFilters(this, bound.exactFilters)
+        } else {
+            ParametricEqEngine.clearExactFilters(this)
+        }
         ParametricEqEngine.saveSettings(this, bound.enabled, bound.bandGainsDb, bound.preampDb)
         if (desiredBitPerfect || isCurrentlyOffload) {
             ParametricEqEngine.setBypassed(true)
@@ -1680,7 +1730,690 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun pauseForExternalCast() {
-        crossfadeHandler.post { getActivePlayer()?.pause() }
+        crossfadeHandler.post {
+            getActivePlayer()?.pause()
+            _isPlayingState.value = false
+        }
+    }
+
+    /** Runs [block] synchronously if already on [crossfadeHandler]'s looper, avoiding any Main-thread CountDownLatch deadlock! */
+    private fun <T> runOnPlayerThreadSync(timeoutMs: Long = 500L, defaultValue: T, block: () -> T): T {
+        if (android.os.Looper.myLooper() == crossfadeHandler.looper) {
+            return runCatching { block() }.getOrDefault(defaultValue)
+        }
+        var result = defaultValue
+        val latch = java.util.concurrent.CountDownLatch(1)
+        crossfadeHandler.post {
+            try {
+                result = block()
+            } catch (_: Exception) {
+            } finally {
+                latch.countDown()
+            }
+        }
+        runCatching { latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        return result
+    }
+
+    /** Returns the raw mediaId/URI string of the currently loaded track (local path or http stream URL). */
+    fun currentTrackMediaId(): String = runOnPlayerThreadSync(300L, "") {
+        val p = getActivePlayer()
+        val item = p?.currentMediaItem
+        item?.mediaId?.ifBlank { item.localConfiguration?.uri?.toString().orEmpty() }.orEmpty()
+    }
+
+    /** Returns the active local file path if the currently loaded track is a readable local audio file. */
+    fun currentTrackLocalPath(): String = runOnPlayerThreadSync(300L, "") {
+        val p = getActivePlayer()
+        val item = p?.currentMediaItem
+        val candidate = item?.mediaId?.takeIf { it.isNotBlank() && !it.startsWith("http") }
+            ?: item?.localConfiguration?.uri?.takeIf { it.scheme == "file" }?.path
+            ?: ""
+        if (candidate.isNotBlank() && java.io.File(candidate).let { it.exists() && it.canRead() }) candidate else ""
+    }
+
+    /** Thread-safe playback status snapshot for AURALIS Connect (`GET /auralis/remote/status`). */
+    fun getRemotePlaybackStatus(): RemotePlaybackStatus {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val maxV = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+        val curV = am?.getStreamVolume(AudioManager.STREAM_MUSIC)?.coerceIn(0, maxV) ?: (maxV / 2)
+        val volPct = ((curV.toFloat() / maxV.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+
+        val defaultSnap = RemotePlaybackStatus(
+            deviceName = AuralisDeviceId.getName(this),
+            volumePct = volPct,
+            volumeStep = curV,
+            volumeMaxStep = maxV
+        )
+        val (capturedId, initialSnap) = runOnPlayerThreadSync(500L, "" to defaultSnap) {
+            val p = getActivePlayer()
+            val item = p?.currentMediaItem
+            val id = item?.mediaId?.ifBlank { item.localConfiguration?.uri?.toString().orEmpty() }.orEmpty()
+            val isLocalReadable = id.isNotBlank() && !id.startsWith("http") &&
+                java.io.File(id).let { it.exists() && it.canRead() }
+            val streamKey = if (isLocalReadable) AuralisServer.pinRemoteTrack(this, id) else ""
+            val remoteMeta = AuralisRemoteStreamRegistry.get(id)
+            val coverKey = streamKey.ifBlank {
+                if (id.isNotBlank()) CoverArtCache.pathToKey(id).take(12) else ""
+            }
+            val memSpec = AudioCache.getFromMemory(id)?.spec
+            val extFmt = when {
+                remoteMeta != null && remoteMeta.format.isNotBlank() -> remoteMeta.format
+                isLocalReadable -> java.io.File(id).extension.lowercase()
+                else -> ""
+            }
+            val built = RemotePlaybackStatus(
+                deviceName = AuralisDeviceId.getName(this),
+                title = item?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+                    ?: remoteMeta?.title.orEmpty(),
+                artist = item?.mediaMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
+                    ?: remoteMeta?.artist.orEmpty(),
+                album = item?.mediaMetadata?.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+                    ?: remoteMeta?.album.orEmpty(),
+                fileName = remoteMeta?.fileName?.ifBlank { null }
+                    ?: DriveSyncManager.LocalSongResolver.extractFileName(id),
+                isPlaying = p?.isPlaying == true,
+                positionMs = p?.currentPosition?.coerceAtLeast(0L) ?: 0L,
+                durationMs = p?.duration?.coerceAtLeast(0L) ?: remoteMeta?.durationMs ?: 0L,
+                volumePct = volPct,
+                volumeStep = curV,
+                volumeMaxStep = maxV,
+                shuffleMode = p?.shuffleModeEnabled == true,
+                repeatMode = p?.repeatMode ?: Player.REPEAT_MODE_OFF,
+                queueIndex = p?.currentMediaItemIndex?.coerceAtLeast(0) ?: 0,
+                queueSize = p?.mediaItemCount ?: 0,
+                coverKey = coverKey,
+                streamAvailable = isLocalReadable,
+                streamKey = streamKey,
+                format = extFmt,
+                sampleRate = memSpec?.sampleRate ?: remoteMeta?.sampleRate ?: currentSinkSampleRate.coerceAtLeast(0),
+                bitDepth = memSpec?.bitDepth ?: remoteMeta?.bitDepth ?: 0,
+                bitRate = memSpec?.bitRate ?: remoteMeta?.bitRate ?: 0L,
+                channels = memSpec?.channels ?: remoteMeta?.channels ?: 2
+            )
+            id to built
+        }
+
+        var snap = initialSnap
+        // Off-main-thread Room enrichment when bitDepth/sampleRate/title aren't in memory yet
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper() &&
+            capturedId.isNotBlank() && !capturedId.startsWith("http") &&
+            (snap.bitDepth <= 0 || snap.sampleRate <= 0 || snap.bitRate <= 0L || snap.title.isBlank())
+        ) {
+            val dbSong = runCatching {
+                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    AppDatabase.getDatabase(this@PlaybackService).songDao().getSongByPath(capturedId)
+                }
+            }.getOrNull()
+            if (dbSong != null) {
+                val quick = AudioCache.quickSpec(dbSong)
+                snap = snap.copy(
+                    title = snap.title.ifBlank { dbSong.title },
+                    artist = snap.artist.ifBlank { dbSong.artist },
+                    album = snap.album.ifBlank { dbSong.album },
+                    sampleRate = if (dbSong.samplingRate > 0) dbSong.samplingRate else snap.sampleRate,
+                    bitDepth = if (dbSong.bitDepth > 0) dbSong.bitDepth else snap.bitDepth,
+                    bitRate = if (quick.bitRate > 0L) quick.bitRate else snap.bitRate
+                )
+            }
+        }
+        return snap
+    }
+
+    /**
+     * Thread-safe snapshot of the active playback queue (window of up to [maxItems] tracks centered around
+     * current index). Pins each local readable track via [AuralisServer.pinRemoteTrack] so the peer can
+     * stream the ENTIRE queue seamlessly without falling back to its own queue after 1 song!
+     */
+    fun getRemoteQueueSnapshot(maxItems: Int = 50): RemoteQueueSnapshot {
+        data class RawEntry(
+            val queueIndex: Int,
+            val mediaId: String,
+            val title: String,
+            val artist: String,
+            val album: String
+        )
+        val (curIdx, totalSize, rawList) = runOnPlayerThreadSync(
+            500L,
+            Triple(0, 0, emptyList<RawEntry>())
+        ) {
+            val p = getActivePlayer() ?: return@runOnPlayerThreadSync Triple(0, 0, emptyList())
+            val total = p.mediaItemCount
+            if (total <= 0) return@runOnPlayerThreadSync Triple(0, 0, emptyList())
+            val cur = p.currentMediaItemIndex.coerceIn(0, total - 1)
+            val start = (cur - 5).coerceAtLeast(0)
+            val endExclusive = (start + maxItems).coerceAtMost(total)
+            val list = ArrayList<RawEntry>(endExclusive - start)
+            for (i in start until endExclusive) {
+                val mi = p.getMediaItemAt(i)
+                val id = mi.mediaId.ifBlank { mi.localConfiguration?.uri?.toString().orEmpty() }
+                list += RawEntry(
+                    queueIndex = i,
+                    mediaId = id,
+                    title = mi.mediaMetadata.title?.toString().orEmpty(),
+                    artist = mi.mediaMetadata.artist?.toString().orEmpty(),
+                    album = mi.mediaMetadata.albumTitle?.toString().orEmpty()
+                )
+            }
+            Triple(cur, total, list)
+        }
+        if (rawList.isEmpty()) return RemoteQueueSnapshot(currentIndex = curIdx, totalSize = totalSize, items = emptyList())
+
+        val songMap = if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runCatching {
+                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    AppDatabase.getDatabase(this@PlaybackService).songDao().getAllSongs().first().associateBy { it.data }
+                }
+            }.getOrDefault(emptyMap())
+        } else emptyMap()
+
+        val items = rawList.map { r ->
+            val isHttp = r.mediaId.startsWith("http://") || r.mediaId.startsWith("https://")
+            val remoteMeta = if (isHttp) AuralisRemoteStreamRegistry.get(r.mediaId) else null
+            val dbSong = if (!isHttp) songMap[r.mediaId] else null
+            val memSpec = AudioCache.getFromMemory(r.mediaId)?.spec
+            val quick = dbSong?.let { AudioCache.quickSpec(it) }
+            val streamKey = if (!isHttp && r.mediaId.isNotBlank() && java.io.File(r.mediaId).let { it.exists() && it.canRead() }) {
+                AuralisServer.pinRemoteTrack(this, r.mediaId)
+            } else ""
+            RemoteTrackItem(
+                title = r.title.ifBlank { dbSong?.title ?: remoteMeta?.title ?: DriveSyncManager.LocalSongResolver.extractFileName(r.mediaId) },
+                artist = r.artist.ifBlank { dbSong?.artist ?: remoteMeta?.artist.orEmpty() },
+                album = r.album.ifBlank { dbSong?.album ?: remoteMeta?.album.orEmpty() },
+                fileName = remoteMeta?.fileName?.ifBlank { null } ?: DriveSyncManager.LocalSongResolver.extractFileName(r.mediaId),
+                durationMs = dbSong?.duration ?: remoteMeta?.durationMs ?: 0L,
+                streamKey = streamKey,
+                streamUrl = if (isHttp) (remoteMeta?.streamUrl ?: r.mediaId) else "",
+                coverUrl = remoteMeta?.coverUrl.orEmpty(),
+                format = remoteMeta?.format?.ifBlank { null } ?: if (!isHttp) java.io.File(r.mediaId).extension.lowercase() else "",
+                sampleRate = memSpec?.sampleRate ?: dbSong?.samplingRate?.takeIf { it > 0 } ?: quick?.sampleRate ?: remoteMeta?.sampleRate ?: 0,
+                bitDepth = memSpec?.bitDepth ?: dbSong?.bitDepth?.takeIf { it > 0 } ?: quick?.bitDepth ?: remoteMeta?.bitDepth ?: 0,
+                bitRate = memSpec?.bitRate ?: quick?.bitRate ?: remoteMeta?.bitRate ?: 0L,
+                channels = memSpec?.channels ?: quick?.channels ?: remoteMeta?.channels ?: 2,
+                queueIndex = r.queueIndex
+            )
+        }
+        return RemoteQueueSnapshot(
+            currentIndex = curIdx,
+            totalSize = totalSize,
+            items = items
+        )
+    }
+
+    /** Executes an authenticated AURALIS Connect remote command (`POST /auralis/remote/command`). */
+    fun executeRemoteCommand(cmd: RemoteCommandRequest): Boolean {
+        // Route transport actions through mediaSession.player (SmoothSessionPlayer) so micro-fade volume,
+        // crossfade abort, WakeLock, and UI/notification listeners stay 100% consistent!
+        when (cmd.action) {
+            "play_pause" -> {
+                crossfadeHandler.post {
+                    val sp = mediaSession?.player ?: getActivePlayer() ?: return@post
+                    if (sp.isPlaying) {
+                        sp.pause()
+                        _isPlayingState.value = false
+                    } else {
+                        sp.play()
+                        _isPlayingState.value = true
+                    }
+                }
+                return true
+            }
+            "play" -> {
+                crossfadeHandler.post {
+                    (mediaSession?.player ?: getActivePlayer())?.play()
+                    _isPlayingState.value = true
+                }
+                return true
+            }
+            "pause" -> {
+                crossfadeHandler.post {
+                    (mediaSession?.player ?: getActivePlayer())?.pause()
+                    _isPlayingState.value = false
+                }
+                return true
+            }
+            "next" -> {
+                crossfadeHandler.post {
+                    (mediaSession?.player ?: getActivePlayer())?.seekToNextMediaItem()
+                }
+                return true
+            }
+            "prev" -> {
+                crossfadeHandler.post {
+                    (mediaSession?.player ?: getActivePlayer())?.seekToPreviousMediaItem()
+                }
+                return true
+            }
+            "seek" -> {
+                crossfadeHandler.post {
+                    (mediaSession?.player ?: getActivePlayer())?.seekTo(cmd.positionMs.coerceAtLeast(0L))
+                }
+                return true
+            }
+            "volume" -> {
+                val pct = cmd.volumePct
+                if (pct !in 0..100) return false
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+                val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val target = ((pct / 100f) * maxV).roundToInt().coerceIn(0, maxV)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                return true
+            }
+            "volume_step" -> {
+                val step = cmd.volumeStep
+                if (step < 0) return false
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+                val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, step.coerceIn(0, maxV), 0)
+                return true
+            }
+            "toggle_shuffle" -> {
+                crossfadeHandler.post {
+                    val sp = mediaSession?.player ?: getActivePlayer() ?: return@post
+                    sp.shuffleModeEnabled = !sp.shuffleModeEnabled
+                }
+                return true
+            }
+            "cycle_repeat" -> {
+                crossfadeHandler.post {
+                    val sp = mediaSession?.player ?: getActivePlayer() ?: return@post
+                    sp.repeatMode = when (sp.repeatMode) {
+                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                        else -> Player.REPEAT_MODE_OFF
+                    }
+                }
+                return true
+            }
+            "cycle_play_mode" -> {
+                // Exact 4-state cycle matching FullScreenPlayer: Sequence -> Repeat All -> Repeat One -> Shuffle -> Sequence
+                crossfadeHandler.post {
+                    val sp = mediaSession?.player ?: getActivePlayer() ?: return@post
+                    when {
+                        sp.shuffleModeEnabled -> {
+                            sp.shuffleModeEnabled = false
+                            sp.repeatMode = Player.REPEAT_MODE_OFF
+                        }
+                        sp.repeatMode == Player.REPEAT_MODE_OFF -> {
+                            sp.repeatMode = Player.REPEAT_MODE_ALL
+                        }
+                        sp.repeatMode == Player.REPEAT_MODE_ALL -> {
+                            sp.repeatMode = Player.REPEAT_MODE_ONE
+                        }
+                        else -> {
+                            sp.repeatMode = Player.REPEAT_MODE_ALL
+                            sp.shuffleModeEnabled = true
+                        }
+                    }
+                }
+                return true
+            }
+            "jump_index" -> {
+                if (cmd.queueIndex < 0) return false
+                crossfadeHandler.post {
+                    val p = getActivePlayer() ?: return@post
+                    if (cmd.queueIndex in 0 until p.mediaItemCount) {
+                        cancelMicroFade()
+                        p.seekTo(cmd.queueIndex, 0L)
+                        if (p.playbackState == Player.STATE_IDLE || p.playerError != null) p.prepare()
+                        (mediaSession?.player ?: p).play()
+                        _isPlayingState.value = true
+                    }
+                }
+                return true
+            }
+            "remove_queue" -> {
+                if (cmd.queueIndex < 0) return false
+                crossfadeHandler.post {
+                    val p = getActivePlayer() ?: return@post
+                    if (p.mediaItemCount > 1 && cmd.queueIndex in 0 until p.mediaItemCount) {
+                        p.removeMediaItem(cmd.queueIndex)
+                    }
+                }
+                return true
+            }
+            "play_library_track" -> {
+                val resolvedPath = AuralisServer.resolvePinnedTrack(cmd.streamKey)
+                val allSongs = runCatching {
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                            AppDatabase.getDatabase(this@PlaybackService).songDao().getAllSongs().first()
+                        }
+                    }
+                }.getOrNull().orEmpty()
+                val targetSong = (resolvedPath?.let { p -> allSongs.firstOrNull { it.data == p } })
+                    ?: DriveSyncManager.LocalSongResolver(allSongs).resolve(
+                        path = cmd.fileName,
+                        fileName = cmd.fileName,
+                        title = cmd.title,
+                        artist = cmd.artist,
+                        durationMs = cmd.durationMs
+                    )
+                val fallbackStream = cmd.streamUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                if (targetSong == null && fallbackStream == null) return false
+
+                fun toMediaItem(s: Song): MediaItem = MediaItem.Builder()
+                    .setUri(toSafePlaybackUri(CueSheetParser.sourcePath(s.data)))
+                    .setMediaId(s.data)
+                    .setMediaMetadata(
+                        androidx.media3.common.MediaMetadata.Builder()
+                            .setTitle(s.title)
+                            .setArtist(s.artist)
+                            .setAlbumTitle(s.album)
+                            .build()
+                    )
+                    .build()
+
+                val chosenItem: MediaItem = if (targetSong != null) {
+                    toMediaItem(targetSong)
+                } else {
+                    AuralisRemoteStreamRegistry.put(
+                        RemoteStreamMeta(
+                            streamUrl = fallbackStream!!,
+                            title = cmd.title.ifBlank { cmd.fileName },
+                            artist = cmd.artist,
+                            album = cmd.album,
+                            fileName = cmd.fileName,
+                            durationMs = cmd.durationMs,
+                            format = cmd.format,
+                            sampleRate = cmd.sampleRate,
+                            bitDepth = cmd.bitDepth,
+                            bitRate = cmd.bitRate,
+                            channels = cmd.channels,
+                            coverUrl = cmd.coverUrl
+                        )
+                    )
+                    if (cmd.coverUrl.isNotBlank()) {
+                        serviceScope.launch(Dispatchers.IO) {
+                            val bmp = AuralisRemoteClient.fetchCoverBitmapByUrl(this@PlaybackService, cmd.coverUrl)
+                            if (bmp != null) {
+                                CoverArtCache.putHiResInMemory(fallbackStream, bmp.asImageBitmap())
+                                if (PlayerStateHolder.currentPath == fallbackStream) {
+                                    PlayerStateHolder.updateFromBitmap(bmp, fallbackStream, force = true)
+                                }
+                            }
+                        }
+                    }
+                    MediaItem.Builder()
+                        .setUri(android.net.Uri.parse(fallbackStream))
+                        .setMediaId(fallbackStream)
+                        .setMediaMetadata(
+                            androidx.media3.common.MediaMetadata.Builder()
+                                .setTitle(cmd.title.ifBlank { cmd.fileName })
+                                .setArtist(cmd.artist)
+                                .setAlbumTitle(cmd.album)
+                                .build()
+                        )
+                        .build()
+                }
+
+                crossfadeHandler.post {
+                    val p = getActivePlayer() ?: return@post
+                    cancelMicroFade()
+                    try { p.volume = getSlotTargetVolume(activePlayerSlot) } catch (_: Exception) {}
+                    acquireTransitionWakeLock(10_000L)
+                    clearPauseAfterCurrentFlag()
+                    if (cmd.playNext && p.mediaItemCount > 0) {
+                        val insertIdx = (p.currentMediaItemIndex + 1).coerceIn(0, p.mediaItemCount)
+                        p.addMediaItem(insertIdx, chosenItem)
+                    } else if (targetSong != null) {
+                        // Load surrounding context (up to 60 songs around target) so playback continues naturally!
+                        val idx = allSongs.indexOfFirst { it.data == targetSong.data }.coerceAtLeast(0)
+                        val start = (idx - 10).coerceAtLeast(0)
+                        val endExcl = (start + 60).coerceAtMost(allSongs.size)
+                        val contextItems = allSongs.subList(start, endExcl).map(::toMediaItem)
+                        val startPosIdx = (idx - start).coerceIn(0, (contextItems.size - 1).coerceAtLeast(0))
+                        p.setMediaItems(contextItems, startPosIdx, 0L)
+                        p.prepare()
+                        (mediaSession?.player ?: p).play()
+                        _isPlayingState.value = true
+                    } else {
+                        p.setMediaItem(chosenItem)
+                        p.prepare()
+                        (mediaSession?.player ?: p).play()
+                        _isPlayingState.value = true
+                    }
+                }
+                return true
+            }
+            "handoff_queue" -> {
+                if (cmd.items.isEmpty()) return false
+                val allSongs = runCatching {
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                            AppDatabase.getDatabase(this@PlaybackService).songDao().getAllSongs().first()
+                        }
+                    }
+                }.getOrNull().orEmpty()
+                val resolver = DriveSyncManager.LocalSongResolver(allSongs)
+
+                val builtItems = ArrayList<MediaItem>(cmd.items.size)
+                var mappedStartIdx = 0
+                var startTrackResolved = false
+                var activeCoverUrl = ""
+                var activeStreamUrl = ""
+                cmd.items.forEachIndexed { rawIdx, entry ->
+                    val matched = resolver.resolve(
+                        path = entry.fileName,
+                        fileName = entry.fileName,
+                        title = entry.title,
+                        artist = entry.artist,
+                        durationMs = entry.durationMs
+                    )
+                    val fallbackStream = entry.streamUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                    if (matched == null && fallbackStream == null) return@forEachIndexed
+
+                    val mi = if (matched != null) {
+                        MediaItem.Builder()
+                            .setUri(toSafePlaybackUri(CueSheetParser.sourcePath(matched.data)))
+                            .setMediaId(matched.data)
+                            .setMediaMetadata(
+                                androidx.media3.common.MediaMetadata.Builder()
+                                    .setTitle(matched.title)
+                                    .setArtist(matched.artist)
+                                    .setAlbumTitle(matched.album)
+                                    .build()
+                            )
+                            .build()
+                    } else {
+                        AuralisRemoteStreamRegistry.put(
+                            RemoteStreamMeta(
+                                streamUrl = fallbackStream!!,
+                                title = entry.title.ifBlank { entry.fileName },
+                                artist = entry.artist,
+                                album = entry.album,
+                                fileName = entry.fileName,
+                                durationMs = entry.durationMs,
+                                format = entry.format,
+                                sampleRate = entry.sampleRate,
+                                bitDepth = entry.bitDepth,
+                                bitRate = entry.bitRate,
+                                channels = entry.channels,
+                                coverUrl = entry.coverUrl
+                            )
+                        )
+                        MediaItem.Builder()
+                            .setUri(android.net.Uri.parse(fallbackStream))
+                            .setMediaId(fallbackStream)
+                            .setMediaMetadata(
+                                androidx.media3.common.MediaMetadata.Builder()
+                                    .setTitle(entry.title.ifBlank { entry.fileName })
+                                    .setArtist(entry.artist)
+                                    .setAlbumTitle(entry.album)
+                                    .build()
+                            )
+                            .build()
+                    }
+                    if (rawIdx == cmd.startIndex) {
+                        mappedStartIdx = builtItems.size
+                        startTrackResolved = true
+                        if (matched == null && fallbackStream != null && entry.coverUrl.isNotBlank()) {
+                            activeStreamUrl = fallbackStream
+                            activeCoverUrl = entry.coverUrl
+                        }
+                    }
+                    builtItems.add(mi)
+                }
+                // 严格守卫：若用户点选的当前曲目本身无法匹配且无可用串流，绝不静默跳过并错播队列里别的歌！
+                if (builtItems.isEmpty() || !startTrackResolved) return false
+
+                if (activeStreamUrl.isNotBlank() && activeCoverUrl.isNotBlank()) {
+                    val sUrl = activeStreamUrl
+                    val cUrl = activeCoverUrl
+                    serviceScope.launch(Dispatchers.IO) {
+                        val bmp = AuralisRemoteClient.fetchCoverBitmapByUrl(this@PlaybackService, cUrl)
+                        if (bmp != null) {
+                            CoverArtCache.putHiResInMemory(sUrl, bmp.asImageBitmap())
+                            if (PlayerStateHolder.currentPath == sUrl) {
+                                PlayerStateHolder.updateFromBitmap(bmp, sUrl, force = true)
+                            }
+                        }
+                    }
+                }
+
+                val targetPos = cmd.positionMs.coerceAtLeast(0L)
+                crossfadeHandler.post {
+                    if (fadePhase == FadePhase.RUNNING) {
+                        activeCrossfadeAbort?.invoke()
+                    } else if (fadePhase == FadePhase.PENDING) {
+                        val shadow = pendingFadeShadow ?: if (isUsingPlayer2) player else player2
+                        if (shadow != null) cancelPendingCrossfade(shadow, "remote handoff_queue")
+                    }
+                    val p = getActivePlayer() ?: return@post
+                    cancelMicroFade()
+                    try { p.volume = getSlotTargetVolume(activePlayerSlot) } catch (_: Exception) {}
+                    acquireTransitionWakeLock(10_000L)
+                    clearPauseAfterCurrentFlag()
+
+                    p.setMediaItems(builtItems, mappedStartIdx.coerceIn(0, builtItems.lastIndex), targetPos)
+                    p.prepare()
+                    (mediaSession?.player ?: p).play()
+                    _isPlayingState.value = true
+                }
+                return true
+            }
+            "handoff" -> {
+                val matched = runCatching {
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                            val songs = AppDatabase.getDatabase(this@PlaybackService).songDao().getAllSongs().first()
+                            DriveSyncManager.LocalSongResolver(songs).resolve(
+                                path = cmd.fileName,
+                                fileName = cmd.fileName,
+                                title = cmd.title,
+                                artist = cmd.artist,
+                                durationMs = cmd.durationMs
+                            )
+                        }
+                    }
+                }.getOrNull()
+                val fallbackStream = cmd.streamUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                if (matched == null && fallbackStream == null) return false
+
+                if (matched == null && fallbackStream != null) {
+                    AuralisRemoteStreamRegistry.put(
+                        RemoteStreamMeta(
+                            streamUrl = fallbackStream,
+                            title = cmd.title.ifBlank { cmd.fileName },
+                            artist = cmd.artist,
+                            album = cmd.album,
+                            fileName = cmd.fileName,
+                            durationMs = cmd.durationMs,
+                            format = cmd.format,
+                            sampleRate = cmd.sampleRate,
+                            bitDepth = cmd.bitDepth,
+                            bitRate = cmd.bitRate,
+                            channels = cmd.channels,
+                            coverUrl = cmd.coverUrl
+                        )
+                    )
+                    if (cmd.coverUrl.isNotBlank()) {
+                        serviceScope.launch(Dispatchers.IO) {
+                            val bmp = AuralisRemoteClient.fetchCoverBitmapByUrl(this@PlaybackService, cmd.coverUrl)
+                            if (bmp != null) {
+                                CoverArtCache.putHiResInMemory(fallbackStream, bmp.asImageBitmap())
+                                if (PlayerStateHolder.currentPath == fallbackStream) {
+                                    PlayerStateHolder.updateFromBitmap(bmp, fallbackStream, force = true)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                crossfadeHandler.post {
+                    // Abort any active crossfade & restore normal target volume before starting handoff track!
+                    if (fadePhase == FadePhase.RUNNING) {
+                        activeCrossfadeAbort?.invoke()
+                    } else if (fadePhase == FadePhase.PENDING) {
+                        val shadow = pendingFadeShadow ?: if (isUsingPlayer2) player else player2
+                        if (shadow != null) cancelPendingCrossfade(shadow, "remote handoff")
+                    }
+                    val p = getActivePlayer() ?: return@post
+                    cancelMicroFade()
+                    try { p.volume = getSlotTargetVolume(activePlayerSlot) } catch (_: Exception) {}
+                    acquireTransitionWakeLock(10_000L)
+                    clearPauseAfterCurrentFlag()
+
+                    val targetId = matched?.data ?: fallbackStream!!
+                    val targetPos = cmd.positionMs.coerceAtLeast(0L)
+
+                    // Check if already in current queue -> jump directly without wiping queue or duplicating!
+                    var existingIdx = -1
+                    for (i in 0 until p.mediaItemCount) {
+                        if (p.getMediaItemAt(i).mediaId == targetId) {
+                            existingIdx = i
+                            break
+                        }
+                    }
+                    if (existingIdx >= 0) {
+                        p.seekTo(existingIdx, targetPos)
+                        if (p.playbackState == Player.STATE_IDLE || p.playerError != null) p.prepare()
+                        (mediaSession?.player ?: p).play()
+                    } else {
+                        val item = if (matched != null) {
+                            MediaItem.Builder()
+                                .setUri(toSafePlaybackUri(CueSheetParser.sourcePath(matched.data)))
+                                .setMediaId(matched.data)
+                                .setMediaMetadata(
+                                    androidx.media3.common.MediaMetadata.Builder()
+                                        .setTitle(matched.title)
+                                        .setArtist(matched.artist)
+                                        .setAlbumTitle(matched.album)
+                                        .build()
+                                )
+                                .build()
+                        } else {
+                            MediaItem.Builder()
+                                .setUri(android.net.Uri.parse(fallbackStream))
+                                .setMediaId(fallbackStream!!)
+                                .setMediaMetadata(
+                                    androidx.media3.common.MediaMetadata.Builder()
+                                        .setTitle(cmd.title.ifBlank { cmd.fileName })
+                                        .setArtist(cmd.artist)
+                                        .setAlbumTitle(cmd.album)
+                                        .build()
+                                )
+                                .build()
+                        }
+                        if (p.mediaItemCount > 0) {
+                            // Preserve existing queue by inserting right after current item!
+                            val insertIdx = (p.currentMediaItemIndex + 1).coerceIn(0, p.mediaItemCount)
+                            p.addMediaItem(insertIdx, item)
+                            p.seekTo(insertIdx, targetPos)
+                            if (p.playbackState == Player.STATE_IDLE || p.playerError != null) p.prepare()
+                            (mediaSession?.player ?: p).play()
+                        } else {
+                            p.setMediaItem(item, targetPos)
+                            p.prepare()
+                            (mediaSession?.player ?: p).play()
+                        }
+                    }
+                    _isPlayingState.value = true
+                }
+                return true
+            }
+            else -> return false
+        }
     }
 
     private fun savePlaybackState(targetPlayer: ExoPlayer? = null) {
@@ -1785,7 +2518,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val builder = MediaItem.Builder()
             .setMediaId(song.data)
-            .setUri(physicalPath)
+            .setUri(toSafePlaybackUri(physicalPath))
             .setMediaMetadata(metaBuilder.build())
         if (song.cuePath.isNotEmpty() || song.endMs > song.startMs || song.startMs > 0L) {
             val clip = MediaItem.ClippingConfiguration.Builder()
@@ -2135,7 +2868,11 @@ class PlaybackService : MediaLibraryService() {
                         }
                     })
                     .build()
-                return VisualizerInterceptingAudioSink(originalSink, context) { sr, enc ->
+                return VisualizerInterceptingAudioSink(
+                    delegate = originalSink,
+                    context = context,
+                    playerSlot = if (isSecondPlayer) 1 else 0
+                ) { sr, enc ->
                     if (isSecondPlayer == isUsingPlayer2) {
                         if (currentSinkSampleRate <= 0) currentSinkSampleRate = sr
                         if (currentSinkEncoding == C.ENCODING_INVALID) currentSinkEncoding = enc
@@ -2213,6 +2950,10 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isUsingPlayer2) {
+                    _isPlayingState.value = isPlaying
+                    AuralisCloudRelay.setPlaybackActive(this@PlaybackService, isPlaying)
+                }
                 if (!isPlaying && !isCrossfading && !isUsingPlayer2) {
                     if (pauseAfterCurrentRequested && !p1.playWhenReady) {
                         clearPauseAfterCurrentFlag()
@@ -2286,6 +3027,10 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isUsingPlayer2) {
+                    _isPlayingState.value = isPlaying
+                    AuralisCloudRelay.setPlaybackActive(this@PlaybackService, isPlaying)
+                }
                 if (!isPlaying && !isCrossfading && isUsingPlayer2) {
                     if (pauseAfterCurrentRequested && !p2.playWhenReady) {
                         clearPauseAfterCurrentFlag()
@@ -2592,6 +3337,14 @@ class PlaybackService : MediaLibraryService() {
     private val fadeTag = "Auralis-Fade"
 
     /** Pre-calculates and assigns ReplayGain for the incoming crossfade slot BEFORE prepare/play. */
+    /** 云端恢复或设置变更后立即对当前曲目重算并应用 ReplayGain。 */
+    fun reapplyReplayGain() {
+        val activeSlot = if (isUsingPlayer2) 1 else 0
+        if (currentTrackPath.isNotBlank()) {
+            prepareReplayGainForSlot(currentTrackPath, activeSlot)
+        }
+    }
+
     private fun prepareReplayGainForSlot(path: String, slot: Int) {
         if (path.isBlank()) return
         val prefs = getSharedPreferences("MusicSyncPrefs", Context.MODE_PRIVATE)

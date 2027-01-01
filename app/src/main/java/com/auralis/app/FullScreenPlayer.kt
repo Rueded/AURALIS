@@ -169,7 +169,8 @@ fun FullScreenPlayer(
     allSongs: List<Song> = emptyList(),
     onPlayLocalSong: ((Song) -> Unit)? = null,
     onPlayNextSong: ((Song) -> Unit)? = null,
-    onWikiTagClick: ((String) -> Unit)? = null
+    onWikiTagClick: ((String) -> Unit)? = null,
+    onOpenNearbyDevices: (() -> Unit)? = null
 ) {
     BoxWithConstraints(
         modifier = Modifier
@@ -295,12 +296,21 @@ fun FullScreenPlayer(
 
         val prefKeySkipDelete  = "skip_delete_lyrics_confirm"
         var skipDeleteConfirm  by remember { mutableStateOf(prefs.getBoolean(prefKeySkipDelete,  false)) }
+        val syncRestoreEpoch by DriveSyncManager.restoreEpoch.collectAsState()
+        LaunchedEffect(syncRestoreEpoch) {
+            if (syncRestoreEpoch > 0L) {
+                showTranslation = prefs.getBoolean("bilingual_lyrics_enabled", true)
+                showWords = prefs.getBoolean("word_lyrics_enabled", true)
+                miniLyricMode = prefs.getString("mini_lyric_mode", "original") ?: "original"
+                skipDeleteConfirm = prefs.getBoolean(prefKeySkipDelete, false)
+            }
+        }
 
         var coverRefreshNonce by remember { mutableIntStateOf(0) }
         var coverForceNetwork by remember { mutableStateOf(false) }
         var showAodOverlay by remember { mutableStateOf(false) }
-        var showShareToNearbySheet by remember { mutableStateOf(false) }
-        var showListenTogetherPicker by remember { mutableStateOf(false) }
+        var showConnectHubSheet by remember { mutableStateOf(false) }
+        var connectHubInitialTab by remember { mutableIntStateOf(0) }
         var showShareCardSheet by remember { mutableStateOf(false) }
         var shareCardInitialLyricIndex by remember { mutableStateOf<Int?>(null) }
 
@@ -463,7 +473,7 @@ fun FullScreenPlayer(
             }
         }
 
-        var lyricsFontSize by remember { mutableFloatStateOf(prefs.getFloat("lyrics_font_size", 20f)) }
+        var lyricsFontSize by remember(syncRestoreEpoch) { mutableFloatStateOf(prefs.getFloat("lyrics_font_size", 20f)) }
 
         // 用户调整 A- / A+ 字号后立即持久化
         LaunchedEffect(lyricsFontSize) {
@@ -530,13 +540,31 @@ fun FullScreenPlayer(
         val currentLyricIndex by remember(lrcLines, lyricOffsetMs) {
             derivedStateOf {
                 if (lrcLines.isEmpty()) -1
-                else lrcLines.indexOfLast { it.timeMs <= positionState.longValue + lyricOffsetMs }.coerceAtLeast(0)
+                else {
+                    val effectivePos = if (isDraggingSlider || scrubState.isDragging) {
+                        (sliderProgress * duration.coerceAtLeast(1L)).toLong()
+                    } else {
+                        positionState.longValue
+                    }
+                    lrcLines.indexOfLast { it.timeMs <= effectivePos + lyricOffsetMs }.coerceAtLeast(0)
+                }
             }
         }
 
 // 当前激活的时间戳（用于让同时间戳的所有行都高亮）
         val currentActiveTimeMs = remember(currentLyricIndex, lrcLines) {
             lrcLines.getOrNull(currentLyricIndex)?.timeMs ?: -1L
+        }
+        // 统一实时歌词时间源：黑胶搓盘 / 进度条拖动中及松手缓冲期均平滑跟随，不卡回旧进度
+        val effectiveLyricPositionMs: () -> Long = {
+            val base = if (isDraggingSlider || scrubState.isDragging) {
+                (sliderProgress * duration.coerceAtLeast(1L)).toLong()
+            } else {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now < seekHoldUntilMs) positionState.longValue
+                else mediaController?.currentPosition ?: positionState.longValue
+            }
+            base + lyricOffsetMs
         }
         // 歌词列表上下各留"半个可视区高度"的空白，这样任何一行（包括第一行和最后一行）都能滚到正中间
         val lyricsDensity = androidx.compose.ui.platform.LocalDensity.current
@@ -584,13 +612,14 @@ fun FullScreenPlayer(
         LaunchedEffect(
             currentLyricIndex,
             isLyricsPausedForInteraction,
+            isDraggingSlider,
             isPlaying,
             isFullscreenLyrics,
             isLandscape,
             isCompactLandscape,
             lyricsViewportPx
         ) {
-            if (isLyricsPausedForInteraction || currentLyricIndex < 0 || lrcLines.isEmpty() || isDraggingSlider || lyricsViewportPx <= 0) return@LaunchedEffect
+            if (isLyricsPausedForInteraction || currentLyricIndex < 0 || lrcLines.isEmpty() || lyricsViewportPx <= 0) return@LaunchedEffect
             // 先让目标行被测量出来（不可见就直接跳过去），再按它的真实高度精确定位：
             // - 放得下的行：垂直居中；
             // - 比可视区还高的长句：顶部对齐到 6% 处，保证句子开头完整可见，不会被控制键挡住。
@@ -606,7 +635,14 @@ fun FullScreenPlayer(
             // item.offset 是相对"内容区起点"的；列表有上下内边距时 viewportStartOffset 是负的内边距，
             // 所以屏幕上的真实位置要减去它。以前漏了这一步，当前行会整体偏下约半个屏幕。
             val screenTop = (target.offset - info.viewportStartOffset).toFloat()
-            listState.animateScrollBy(screenTop - desiredTop)
+            val delta = screenTop - desiredTop
+            if (kotlin.math.abs(delta) > 1f) {
+                if (isDraggingSlider) {
+                    listState.animateScrollBy(delta, tween(140, easing = FastOutSlowInEasing))
+                } else {
+                    listState.animateScrollBy(delta)
+                }
+            }
         }
 
         LaunchedEffect(mediaController) {
@@ -803,9 +839,28 @@ fun FullScreenPlayer(
                         }
                     }
 
+                    val remoteStreamMeta = AuralisRemoteStreamRegistry.get(audioPath)
+                    if (remoteStreamMeta != null) {
+                        val fmtStr = remoteStreamMeta.format.ifBlank {
+                            remoteStreamMeta.fileName.substringAfterLast('.', "").lowercase()
+                        }
+                        if (fmtStr.isNotBlank()) {
+                            // Ensure AudioSpec format suffix matches source format (flac/wav/dsf/mp3...)
+                            if (dbSampleRate <= 0 && remoteStreamMeta.sampleRate > 0) dbSampleRate = remoteStreamMeta.sampleRate
+                            if (dbBits <= 0 && remoteStreamMeta.bitDepth > 0) dbBits = remoteStreamMeta.bitDepth
+                            if (br <= 0L && remoteStreamMeta.bitRate > 0L) br = remoteStreamMeta.bitRate
+                            if (remoteStreamMeta.channels > 0) ch = remoteStreamMeta.channels
+                        }
+                    }
+
                     // 2. 更新 Spec 状态
+                    val specFormatHint = when {
+                        isAudioVivid -> "flac"
+                        remoteStreamMeta != null && remoteStreamMeta.format.isNotBlank() -> "remote.${remoteStreamMeta.format}"
+                        else -> physicalAudioPath
+                    }
                     spec = AudioSpec(
-                        format = if (isAudioVivid) "flac" else physicalAudioPath, // 后面展示时我们会截取后缀
+                        format = specFormatHint, // 后面展示时我们会截取后缀
                         bitRate = br,
                         sampleRate = dbSampleRate,
                         bitDepth = dbBits,
@@ -814,14 +869,22 @@ fun FullScreenPlayer(
 
                     // 3. 准备格式化文件数据与时间数据
                     val file = java.io.File(physicalAudioPath)
-                    val sizeStr = String.format(java.util.Locale.US, "%.2f MB", file.length() / (1024.0 * 1024.0))
+                    val sizeStr = if (remoteStreamMeta != null) {
+                        "LAN Stream"
+                    } else {
+                        String.format(java.util.Locale.US, "%.2f MB", file.length() / (1024.0 * 1024.0))
+                    }
 
                     val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
                     val lastModifiedStr = if (file.exists()) sdf.format(java.util.Date(file.lastModified())) else context.getString(R.string.unknown_value)
                     val lastPlayedStr = if (lastPlayedMs > 0) sdf.format(java.util.Date(lastPlayedMs)) else context.getString(R.string.never_played)
 
                     // 安全提取文件后缀名 (比如 flac, wav, mp3)
-                    val extName = if (isAudioVivid) "FLAC-AV3A" else file.extension.uppercase()
+                    val extName = when {
+                        isAudioVivid -> "FLAC-AV3A"
+                        remoteStreamMeta != null && remoteStreamMeta.format.isNotBlank() -> remoteStreamMeta.format.uppercase()
+                        else -> file.extension.uppercase()
+                    }
                     val sampleRateLabel = if (dbSampleRate > 0) String.format(java.util.Locale.US, "%.1f kHz", dbSampleRate / 1000.0) else context.getString(R.string.unknown_value)
                     val bitDepthLabel = if (dbBits > 0) "$dbBits bit" else context.getString(R.string.bit_depth_unknown)
 
@@ -847,7 +910,10 @@ fun FullScreenPlayer(
                         playCount = playCount,
                         lastPlayedStr = lastPlayedStr,
                         lastModifiedStr = lastModifiedStr,
-                        path = audioPath
+                        path = if (audioPath.startsWith("http://") || audioPath.startsWith("https://")) {
+                            if (remoteStreamMeta != null) "AURALIS Connect · LAN Stream (${remoteStreamMeta.fileName.ifBlank { extName }})"
+                            else audioPath.substringBefore('?')
+                        } else audioPath
                     )
                     withContext(Dispatchers.Main) {
                         songDetailsInfo = parsedDetails
@@ -1094,6 +1160,7 @@ fun FullScreenPlayer(
                                     isDraggingSlider = true
                                     scrubState.isDragging = true
                                     scrubState.dragDeltaProgress = 0f
+                                    isLyricsPausedForInteraction = false
                                 },
                                 onDragEnd = {
                                     val target = (basePosMs + deltaMs.toLong()).coerceIn(0L, duration)
@@ -1103,6 +1170,7 @@ fun FullScreenPlayer(
                                     scrubState.dragDeltaProgress = 0f
                                     sliderProgress = (target.toFloat() / duration.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
                                     positionState.longValue = target
+                                    isLyricsPausedForInteraction = false
                                     mediaController?.seekTo(target)
                                     haptics.tap()
                                 },
@@ -1444,142 +1512,167 @@ fun FullScreenPlayer(
             )
         }
 
-        // ───────── 工具区 ─────────
-        @Composable
-        fun ExtraToolChips() {
-            val abLabel = when {
-                abLoopStart < 0 -> "A-B"
-                abLoopEnd < 0 -> "B ?"
-                else -> "A-B ✓"
-            }
-                val isBitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
-                val isOffloadActive by PlaybackService.offloadState.collectAsState()
-                val speedLocked = isBitPerfectActive || isOffloadActive
+        // ───────── 工具区（支持自定义排序、显隐、常驻数量 + 单纯向左让位平滑展开）─────────
+        val playerToolsConfig by remember { PlayerToolsPrefs.observe(context) }.collectAsState()
+        val pinnedTools = playerToolsConfig.pinned
+        val extraTools = playerToolsConfig.extra
+        LaunchedEffect(extraTools.isEmpty()) {
+            if (extraTools.isEmpty()) moreToolsExpanded = false
+        }
 
-                Box(
-                    modifier = Modifier.graphicsLayer {
-                        // 如果开启了独占或硬件卸载，让倍速控制栏略微变淡置灰，视觉上提示不可用
-                        alpha = if (speedLocked) 0.5f else 1.0f
+        @Composable
+        fun RenderPlayerTool(toolId: PlayerToolId) {
+            when (toolId) {
+                PlayerToolId.FAVORITE -> {
+                    ToolIconButton(
+                        icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        description = if (isFavorite) stringResource(R.string.favorite_added) else stringResource(R.string.favorite_add),
+                        selected = isFavorite,
+                        tint = if (isFavorite) AuralisFavoriteRed else null,
+                        onClick = onFavoriteClick
+                    )
+                }
+                PlayerToolId.EQ -> {
+                    PlayerToolChip(label = "EQ", selected = false, onClick = { showEqDialog = true })
+                }
+                PlayerToolId.CONNECT -> {
+                    val discovered by NsdHelper.discovered.collectAsState()
+                    val joinedRoomHost by RoomManager.joinedHost.collectAsState()
+                    val onlinePaired = remember(discovered) {
+                        discovered.count { it.reachable && it.authToken.isNotBlank() }
                     }
-                ) {
-                    SpeedControlChip(
-                        // 当独占或卸载开启时，UI 强制回显 1.0x
-                        playbackSpeed = if (speedLocked) 1.0f else playbackSpeed,
-                        onSpeedSelected = { speed ->
-                            if (isBitPerfectActive) {
-                                Toast.makeText(context, context.getString(R.string.bitperfect_speed_locked), Toast.LENGTH_SHORT).show()
-                            } else if (isOffloadActive) {
-                                Toast.makeText(context, context.getString(R.string.offload_speed_locked), Toast.LENGTH_SHORT).show()
-                            } else {
-                                playbackSpeed = speed
-                                prefs.edit().putFloat("playback_speed", speed).apply()
-                                val targetPitch = PlaybackPitchHelper.computePlaybackPitch(speed, pitchLockEnabled, pitchSemitones, tuning432Hz)
-                                mediaController?.playbackParameters = PlaybackParameters(speed, targetPitch)
+                    Box {
+                        ToolIconButton(
+                            icon = if (joinedRoomHost != null) Icons.Filled.Headset else Icons.Filled.Devices,
+                            description = stringResource(R.string.player_tool_connect),
+                            selected = joinedRoomHost != null,
+                            tint = if (joinedRoomHost != null) MaterialTheme.colorScheme.primary else null,
+                            onClick = {
+                                connectHubInitialTab = if (joinedRoomHost != null) 1 else 0
+                                showConnectHubSheet = true
                             }
-                        },
-                        onOpenSheet = {
-                            if (isBitPerfectActive) {
-                                Toast.makeText(context, context.getString(R.string.bitperfect_speed_locked), Toast.LENGTH_SHORT).show()
-                            } else if (isOffloadActive) {
-                                Toast.makeText(context, context.getString(R.string.offload_speed_locked), Toast.LENGTH_SHORT).show()
-                            } else {
-                                showSpeedSheet = true
+                        )
+                        if (onlinePaired > 0 || joinedRoomHost != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 4.dp, end = 4.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (joinedRoomHost != null) MaterialTheme.colorScheme.primary else Color(0xFF4ADE80))
+                            )
+                        }
+                    }
+                }
+                PlayerToolId.SPEED -> {
+                    val isBitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
+                    val isOffloadActive by PlaybackService.offloadState.collectAsState()
+                    val speedLocked = isBitPerfectActive || isOffloadActive
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            alpha = if (speedLocked) 0.5f else 1.0f
+                        }
+                    ) {
+                        SpeedControlChip(
+                            playbackSpeed = if (speedLocked) 1.0f else playbackSpeed,
+                            onSpeedSelected = { speed ->
+                                if (isBitPerfectActive) {
+                                    Toast.makeText(context, context.getString(R.string.bitperfect_speed_locked), Toast.LENGTH_SHORT).show()
+                                } else if (isOffloadActive) {
+                                    Toast.makeText(context, context.getString(R.string.offload_speed_locked), Toast.LENGTH_SHORT).show()
+                                } else {
+                                    playbackSpeed = speed
+                                    prefs.edit().putFloat("playback_speed", speed).apply()
+                                    val targetPitch = PlaybackPitchHelper.computePlaybackPitch(speed, pitchLockEnabled, pitchSemitones, tuning432Hz)
+                                    mediaController?.playbackParameters = PlaybackParameters(speed, targetPitch)
+                                }
+                            },
+                            onOpenSheet = {
+                                if (isBitPerfectActive) {
+                                    Toast.makeText(context, context.getString(R.string.bitperfect_speed_locked), Toast.LENGTH_SHORT).show()
+                                } else if (isOffloadActive) {
+                                    Toast.makeText(context, context.getString(R.string.offload_speed_locked), Toast.LENGTH_SHORT).show()
+                                } else {
+                                    showSpeedSheet = true
+                                }
+                            }
+                        )
+                    }
+                }
+                PlayerToolId.AB_LOOP -> {
+                    val abLabel = when {
+                        abLoopStart < 0 -> "A-B"
+                        abLoopEnd < 0 -> "B ?"
+                        else -> "A-B ✓"
+                    }
+                    PlayerToolChip(
+                        label = abLabel,
+                        selected = abLoopEnd >= 0,
+                        onClick = {
+                            when {
+                                abLoopStart < 0 -> {
+                                    abLoopStart = positionState.longValue
+                                    Toast.makeText(context, context.getString(R.string.ab_point_a_set), Toast.LENGTH_SHORT).show()
+                                }
+                                abLoopEnd < 0 -> {
+                                    val cur = positionState.longValue
+                                    if (cur > abLoopStart) {
+                                        abLoopEnd = cur
+                                        Toast.makeText(context, context.getString(R.string.ab_point_b_set), Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, context.getString(R.string.ab_point_b_must_after_a), Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                else -> {
+                                    abLoopStart = -1L
+                                    abLoopEnd = -1L
+                                    Toast.makeText(context, context.getString(R.string.ab_cancelled), Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     )
                 }
-                PlayerToolChip(
-                    label = abLabel,
-                    selected = abLoopEnd >= 0,
-                    onClick = {
-                        when {
-                            abLoopStart < 0 -> {
-                                abLoopStart = positionState.longValue
-                                Toast.makeText(context, context.getString(R.string.ab_point_a_set), Toast.LENGTH_SHORT).show()
-                            }
-                            abLoopEnd < 0 -> {
-                                val cur = positionState.longValue
-                                if (cur > abLoopStart) {
-                                    abLoopEnd = cur
-                                    Toast.makeText(context, context.getString(R.string.ab_point_b_set), Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, context.getString(R.string.ab_point_b_must_after_a), Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                            else -> {
-                                abLoopStart = -1L
-                                abLoopEnd = -1L
-                                Toast.makeText(context, context.getString(R.string.ab_cancelled), Toast.LENGTH_SHORT).show()
-                            }
+                PlayerToolId.REVIEWS_SIMILAR -> {
+                    PlayerToolChip(
+                        label = stringResource(R.string.reviews_similar_title),
+                        selected = false,
+                        onClick = { showReviewsSimilarSheet = true },
+                        icon = { Icon(Icons.Filled.Forum, null, modifier = Modifier.size(16.dp)) }
+                    )
+                }
+                PlayerToolId.SLEEP_TIMER -> {
+                    PlayerToolChip(
+                        label = stringResource(R.string.action_timer),
+                        selected = sleepTimerSeconds > 0,
+                        onClick = {
+                            if (onSetSleepTimer != null) showSleepTimerSheet = true else onSleepTimerClick()
+                        },
+                        icon = {
+                            Icon(
+                                Icons.Filled.NightsStay,
+                                null,
+                                modifier = Modifier.size(16.dp),
+                                tint = if (sleepTimerSeconds > 0) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    }
-                )
-                PlayerToolChip(
-                    label = stringResource(R.string.nearby_short_label),
-                    selected = false,
-                    onClick = {
-                        scope.launch {
-                            val liveDevices = NsdHelper.discovered.value
-                            if (liveDevices.isEmpty()) {
-                                Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
-                            } else {
-                                showShareToNearbySheet = true
-                            }
-                        }
-                    },
-                    icon = { Icon(Icons.Filled.Wifi, null, modifier = Modifier.size(16.dp)) }
-                )
-                val joinedRoomHost by RoomManager.joinedHost.collectAsState()
-                PlayerToolChip(
-                    label = if (joinedRoomHost != null) stringResource(R.string.listening_together_active) else stringResource(R.string.listen_along),
-                    selected = joinedRoomHost != null,
-                    onClick = {
-                        if (joinedRoomHost != null) {
-                            RoomManager.leave()
-                        } else {
-                            showListenTogetherPicker = true
-                        }
-                    },
-                    icon = {
-                        Icon(
-                            if (joinedRoomHost != null) Icons.Filled.Headset else Icons.Outlined.Headset,
-                            null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                )
-                PlayerToolChip(
-                    label = stringResource(R.string.reviews_similar_title),
-                    selected = false,
-                    onClick = { showReviewsSimilarSheet = true },
-                    icon = { Icon(Icons.Filled.Forum, null, modifier = Modifier.size(16.dp)) }
-                )
-                PlayerToolChip(
-                    label = stringResource(R.string.action_timer),
-                    selected = sleepTimerSeconds > 0,
-                    onClick = {
-                        if (onSetSleepTimer != null) showSleepTimerSheet = true else onSleepTimerClick()
-                    },
-                    icon = {
-                        Icon(
-                            Icons.Filled.NightsStay,
-                            null,
-                            modifier = Modifier.size(16.dp),
-                            tint = if (sleepTimerSeconds > 0) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                )
-
+                    )
+                }
+            }
         }
 
-        // 底部工具条。收起时：[♡] [EQ] [更多]（居中）。
-        // 点"更多"：♡ 和 EQ 向左收起消失，"更多"自然成了第一个，倍速、A-B、分享、一起听、定时依次向右展开；再点一次恢复。
-        // 放不下时可以横向滑动，右边缘渐隐提示后面还有（只做渐隐，不做任何"探一下"的动画）。
+        // 底部工具条：收起时居中展示常驻可见项 + [>]；点击 [>] 后常驻项不消失，自然向左平滑让位，其余项在 [<] 右侧顺滑展开，支持左右双侧渐隐滑动。
         @Composable
         fun ToolsRow() {
             val scroll = rememberScrollState()
-            LaunchedEffect(moreToolsExpanded) { scroll.animateScrollTo(0) }
+            val arrowRotation by animateFloatAsState(
+                targetValue = if (moreToolsExpanded) 180f else 0f,
+                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                label = "toolsExpandChevron"
+            )
+            LaunchedEffect(moreToolsExpanded) {
+                if (!moreToolsExpanded) scroll.animateScrollTo(0)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1587,9 +1680,20 @@ fun FullScreenPlayer(
                     .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
                     .drawWithContent {
                         drawContent()
-                        if (scroll.canScrollForward) {
+                        val fadeLeft = scroll.canScrollBackward
+                        val fadeRight = scroll.canScrollForward
+                        if (fadeLeft || fadeRight) {
                             drawRect(
-                                brush = Brush.horizontalGradient(0f to Color.Black, 0.86f to Color.Black, 1f to Color.Transparent, startX = 0f, endX = size.width),
+                                brush = Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        0f to if (fadeLeft) Color.Transparent else Color.Black,
+                                        0.10f to Color.Black,
+                                        0.88f to Color.Black,
+                                        1f to if (fadeRight) Color.Transparent else Color.Black
+                                    ),
+                                    startX = 0f,
+                                    endX = size.width
+                                ),
                                 blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
                             )
                         }
@@ -1600,80 +1704,68 @@ fun FullScreenPlayer(
                     modifier = Modifier.horizontalScroll(scroll).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AnimatedVisibility(
-                        visible = !moreToolsExpanded,
-                        enter = fadeIn(tween(200)) + expandHorizontally(tween(280), expandFrom = Alignment.Start),
-                        exit = fadeOut(tween(140)) + shrinkHorizontally(tween(260), shrinkTowards = Alignment.Start)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            ToolIconButton(
-                                icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                description = if (isFavorite) stringResource(R.string.favorite_added) else stringResource(R.string.favorite_add),
-                                selected = isFavorite,
-                                tint = if (isFavorite) AuralisFavoriteRed else null,
-                                onClick = onFavoriteClick
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            PlayerToolChip(label = "EQ", selected = false, onClick = { showEqDialog = true })
-                            Spacer(Modifier.width(8.dp))
+                        pinnedTools.forEach { toolId ->
+                            key(toolId) { RenderPlayerTool(toolId) }
                         }
                     }
-                    ToolIconButton(
-                        icon = if (moreToolsExpanded) Icons.Filled.ChevronLeft else Icons.Filled.MoreHoriz,
-                        description = stringResource(R.string.player_more),
-                        selected = moreToolsExpanded,
-                        onClick = { moreToolsExpanded = !moreToolsExpanded }
-                    )
-                    AnimatedVisibility(
-                        visible = moreToolsExpanded,
-                        enter = fadeIn(tween(220)) + expandHorizontally(tween(280), expandFrom = Alignment.Start),
-                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(240), shrinkTowards = Alignment.Start)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    if (extraTools.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        ToolIconButton(
+                            icon = Icons.Filled.ChevronRight,
+                            description = stringResource(R.string.player_more),
+                            selected = moreToolsExpanded,
+                            iconRotation = arrowRotation,
+                            onClick = { moreToolsExpanded = !moreToolsExpanded }
+                        )
+                        AnimatedVisibility(
+                            visible = moreToolsExpanded,
+                            enter = fadeIn(tween(220)) + expandHorizontally(tween(280, easing = FastOutSlowInEasing), expandFrom = Alignment.Start),
+                            exit = fadeOut(tween(140)) + shrinkHorizontally(tween(240, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Start)
                         ) {
-                            ExtraToolChips()
+                            Row(
+                                modifier = Modifier.padding(start = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                extraTools.forEach { toolId ->
+                                    key(toolId) { RenderPlayerTool(toolId) }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 手机横屏：统一使用 Liquid Glass 控件语言（不再使用裸灰 IconButton）
+        // 手机横屏：严格遵循相同的自定义排序与显隐配置
         @Composable
         fun CompactToolIcons() {
-            val c = controlColors()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                ToolIconButton(
-                    icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    description = stringResource(if (isFavorite) R.string.favorite_added else R.string.favorite_add),
-                    selected = isFavorite,
-                    tint = if (isFavorite) AuralisFavoriteRed else null,
-                    onClick = onFavoriteClick
-                )
-                PlayerToolChip(
-                    label = "EQ",
-                    selected = false,
-                    onClick = { showEqDialog = true }
-                )
-                ToolIconButton(
-                    icon = if (moreToolsExpanded) Icons.Filled.ExpandLess else Icons.Filled.MoreHoriz,
-                    description = stringResource(R.string.a11y_toggle_quick_actions),
-                    selected = moreToolsExpanded,
-                    onClick = { moreToolsExpanded = !moreToolsExpanded }
-                )
+                pinnedTools.forEach { toolId ->
+                    key(toolId) { RenderPlayerTool(toolId) }
+                }
+                if (extraTools.isNotEmpty()) {
+                    ToolIconButton(
+                        icon = if (moreToolsExpanded) Icons.Filled.ExpandLess else Icons.Filled.MoreHoriz,
+                        description = stringResource(R.string.a11y_toggle_quick_actions),
+                        selected = moreToolsExpanded,
+                        onClick = { moreToolsExpanded = !moreToolsExpanded }
+                    )
+                }
             }
         }
 
         @Composable
         fun CompactExtrasRow() {
             AnimatedVisibility(
-                visible = moreToolsExpanded,
+                visible = moreToolsExpanded && extraTools.isNotEmpty(),
                 enter = fadeIn(tween(180)) + expandVertically(tween(220)),
                 exit = fadeOut(tween(120)) + shrinkVertically(tween(180))
             ) {
@@ -1681,7 +1773,11 @@ fun FullScreenPlayer(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
-                ) { ExtraToolChips() }
+                ) {
+                    extraTools.forEach { toolId ->
+                        key(toolId) { RenderPlayerTool(toolId) }
+                    }
+                }
             }
         }
 
@@ -1700,6 +1796,7 @@ fun FullScreenPlayer(
                 }
                 isDraggingSlider = true
                 scrubState.isDragging = true
+                isLyricsPausedForInteraction = false
             }
             val changeDrag = { v: Float ->
                 sliderProgress = v
@@ -1720,6 +1817,7 @@ fun FullScreenPlayer(
                 seekHoldUntilMs = android.os.SystemClock.elapsedRealtime() + 500L
                 mediaController?.seekTo(targetMs)
                 positionState.longValue = targetMs
+                isLyricsPausedForInteraction = false
             }
             Column(modifier = Modifier.fillMaxWidth()) {
                 when (progressBarStyle) {
@@ -2033,7 +2131,7 @@ fun FullScreenPlayer(
                             translation = if (showTranslation) line.translation else null,
                             romanization = line.romanization,
                             showRomanization = showRomanization,
-                            positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
+                            positionProvider = effectiveLyricPositionMs,
                                 isCurrent = lrcLines.getOrNull(index)?.timeMs == currentActiveTimeMs && currentActiveTimeMs >= 0L,
                                 isPausedForInteraction = isLyricsPausedForInteraction,
                                 fontSizeSp = lyricsEffectiveFont,
@@ -2099,7 +2197,7 @@ fun FullScreenPlayer(
 
         val hasInlineCard = showTutorial || showLyricSettings || showQualitySheet || showInfoDialog ||
             showOutputDeviceSheet || showSpeedSheet || showSleepTimerSheet || showReviewsSimilarSheet ||
-            showListenTogetherPicker || showShareToNearbySheet || showArtistPickerSheet || showShareCardSheet
+            showConnectHubSheet || showArtistPickerSheet || showShareCardSheet
         val anyInlineOverlayOpen = hasInlineCard ||
             GlassBackdropTracker.activeDialogCount.intValue > 0 ||
             showEqDialog ||
@@ -2112,8 +2210,7 @@ fun FullScreenPlayer(
                 showArtistPickerSheet -> showArtistPickerSheet = false
                 showSpeedSheet -> showSpeedSheet = false
                 showSleepTimerSheet -> showSleepTimerSheet = false
-                showListenTogetherPicker -> showListenTogetherPicker = false
-                showShareToNearbySheet -> showShareToNearbySheet = false
+                showConnectHubSheet -> showConnectHubSheet = false
                 showLyricSettings -> showLyricSettings = false
                 showInfoDialog -> showInfoDialog = false
                 showQualitySheet -> showQualitySheet = false
@@ -2341,6 +2438,8 @@ fun FullScreenPlayer(
             }
 
             val fsLyricsActive = isFullscreenLyrics && lrcLines.isNotEmpty()
+            // 提升歌手 "+N" 展开状态到持久化舞台层：进出全屏歌词/旋转屏幕不再被重置折叠，仅切歌时复位
+            var artistsExpanded by remember(audioPath, artist) { mutableStateOf(false) }
             val unifiedBpm = neteaseTrackMeta?.bpm?.takeIf { it > 0 }
                 ?: songDetailsInfo?.bpm?.takeIf { it > 0 }
                 ?: spectrogramResult?.bpm?.takeIf { it > 0 }
@@ -2510,6 +2609,8 @@ fun FullScreenPlayer(
                                         onSpecClick = { showQualitySheet = true },
                                         compact = true,
                                         alignStart = true,
+                                        artistsExpanded = artistsExpanded,
+                                        onArtistsExpandedChange = { artistsExpanded = it },
                                         modifier = Modifier.weight(1f)
                                     )
                                     CompactToolIcons()
@@ -3129,6 +3230,8 @@ fun FullScreenPlayer(
                                         onArtistClick = handleArtistTap,
                                         onSpecClick = { showQualitySheet = true },
                                         compact = orientAnim > 0.5f,
+                                        artistsExpanded = artistsExpanded,
+                                        onArtistsExpandedChange = { artistsExpanded = it },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .onSizeChanged { sz ->
@@ -3175,7 +3278,7 @@ fun FullScreenPlayer(
                                                         words = if (!useTr && showWords) line.words else null,
                                                         lineStartMs = line.timeMs,
                                                         lineDurationMs = dur,
-                                                        positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
+                                                        positionProvider = effectiveLyricPositionMs,
                                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                                                         modifier = Modifier.fillMaxWidth()
                                                     )
@@ -3185,7 +3288,7 @@ fun FullScreenPlayer(
                                                             words = null,
                                                             lineStartMs = line.timeMs,
                                                             lineDurationMs = dur,
-                                                            positionProvider = { (mediaController?.currentPosition ?: 0L) + lyricOffsetMs },
+                                                            positionProvider = effectiveLyricPositionMs,
                                                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                                                             small = true,
                                                             modifier = Modifier.fillMaxWidth()
@@ -4644,11 +4747,12 @@ fun FullScreenPlayer(
         InlineOverlayCard(visible = showOutputDeviceSheet, onDismiss = { showOutputDeviceSheet = false }) {
             OutputDeviceSheetContent(
                 onDismiss = { showOutputDeviceSheet = false },
-                onOpenEq = { showEqDialog = true }
+                onOpenEq = { showEqDialog = true },
+                showConnectSection = false
             )
         }
 
-        // ── 统一与倍速面板完全一致的底部磨砂玻璃浮层：睡眠定时器 / 附近分享 / 一起听 ──
+        // ── 统一与倍速面板完全一致的底部磨砂玻璃浮层：睡眠定时器 / 三合一 AURALIS 互联中心 ──
         InlineOverlayCard(visible = showSleepTimerSheet, onDismiss = { showSleepTimerSheet = false }) {
             SleepTimerContent(
                 sleepTimerSeconds = sleepTimerSeconds,
@@ -4659,67 +4763,23 @@ fun FullScreenPlayer(
         }
 
         var shareTargetSong by remember(audioPath) { mutableStateOf<Song?>(null) }
-        LaunchedEffect(showShareToNearbySheet, audioPath) {
-            if (showShareToNearbySheet && shareTargetSong?.data != audioPath) {
+        LaunchedEffect(showConnectHubSheet, audioPath) {
+            if (showConnectHubSheet && shareTargetSong?.data != audioPath) {
                 shareTargetSong = withContext(Dispatchers.IO) {
                     AppDatabase.getDatabase(context).songDao().getSongByPath(audioPath)
                 }
             }
         }
         InlineOverlayCard(
-            visible = showShareToNearbySheet && shareTargetSong != null,
-            onDismiss = { showShareToNearbySheet = false }
+            visible = showConnectHubSheet,
+            onDismiss = { showConnectHubSheet = false }
         ) {
-            shareTargetSong?.let { song ->
-                NearbyShareQuickContent(
-                    song = song,
-                    onDismiss = { showShareToNearbySheet = false }
-                )
-            }
-        }
-
-        InlineOverlayCard(
-            visible = showListenTogetherPicker,
-            onDismiss = { showListenTogetherPicker = false }
-        ) {
-            val liveDevices by NsdHelper.discovered.collectAsState()
-            val boundDevices = remember { BoundDeviceStore.getAll(context) }
-            val candidates = remember(liveDevices, boundDevices) {
-                liveDevices.filter { live -> live.reachable && boundDevices.any { it.deviceId == live.deviceId } }
-            }
-            AuralisSheetHeader(
-                title = stringResource(R.string.pick_listen_together_device_title),
-                onClose = { showListenTogetherPicker = false }
+            AuralisConnectHubContent(
+                currentSong = shareTargetSong,
+                initialTab = connectHubInitialTab,
+                onDismiss = { showConnectHubSheet = false },
+                onOpenNearbyManager = onOpenNearbyDevices
             )
-            Spacer(Modifier.height(10.dp))
-            if (candidates.isEmpty()) {
-                Text(
-                    stringResource(R.string.no_bound_online_devices),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 12.dp)
-                )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    candidates.forEach { device ->
-                        AuralisModalGroup(
-                            onClick = {
-                                RoomManager.join(device)
-                                showListenTogetherPicker = false
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Outlined.Headset, null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(12.dp))
-                                Text(device.deviceName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         // ── 删除歌词确认弹窗 ──────────────────────────────────────────────────────

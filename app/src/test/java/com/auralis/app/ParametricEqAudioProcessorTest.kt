@@ -361,25 +361,48 @@ class ParametricEqAudioProcessorTest {
     @Test
     fun allTenBandsBoostHasNoHighFrequencyDipBetween8kAnd16k() {
         val allBoost = List(10) { 15f }
-        // Shelf Ends ON: verify 10k-16k stays high and smooth with ZERO 11-14kHz notch
-        val resp8k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 8000f, shelfEnds = true, fs = 48000.0)
-        val resp11k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 11000f, shelfEnds = true, fs = 48000.0)
-        val resp12k5 = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 12500f, shelfEnds = true, fs = 48000.0)
-        val resp14k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 14000f, shelfEnds = true, fs = 48000.0)
-        val resp16k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 16000f, shelfEnds = true, fs = 48000.0)
-        val minMidHigh = minOf(resp11k, resp12k5, resp14k)
-        assertTrue(
-            "Expected NO 11-14kHz dip when all bands boosted (8k=$resp8k, 11k=$resp11k, 12.5k=$resp12k5, 14k=$resp14k, 16k=$resp16k)",
-            minMidHigh >= 15.0f && abs(resp12k5 - resp16k) < 5.0f
-        )
+        // Decoupled 10-band Graphic EQ: verify smooth flat ~+15 dB plateau across 31 Hz – 16 kHz
+        // (zero +24 dB runaway bulge, zero 8.6 dB end drop, zero 11-14 kHz notch!)
+        for (shelfEnds in listOf(true, false)) {
+            val testFreqs = listOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 11000f, 12500f, 14000f, 16000f)
+            val vals = testFreqs.map { f ->
+                ParametricEqEngine.evaluateCombinedResponseDb(allBoost, f, shelfEnds = shelfEnds, fs = 48000.0)
+            }
+            val minV = vals.min()
+            val maxV = vals.max()
+            assertTrue(
+                "Expected smooth ~+15 dB plateau (shelfEnds=$shelfEnds), got min=$minV max=$maxV vals=$vals",
+                minV >= 13.0f && maxV <= 16.8f
+            )
+        }
+    }
 
-        // Shelf Ends OFF (pure Vicanek matched peaking bands): verify 12.5k stays high too
-        val pk12k5 = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 12500f, shelfEnds = false, fs = 48000.0)
-        val pk16k = ParametricEqEngine.evaluateCombinedResponseDb(allBoost, 16000f, shelfEnds = false, fs = 48000.0)
-        assertTrue(
-            "Expected smooth Vicanek peaking summing at 12.5k=$pk12k5 and 16k=$pk16k",
-            pk12k5 >= 14.5f && pk16k >= 14.5f
+    @Test
+    fun exactPresetEncodeDecodeAndDeviceProfileExactFiltersRoundTrip() {
+        val filters = listOf(
+            ParametricEqEngine.ParametricFilterBand("LS", 85f, 3.5f, 0.71f),
+            ParametricEqEngine.ParametricFilterBand("PK", 3200f, -2.5f, 2.40f),
+            ParametricEqEngine.ParametricFilterBand("HS", 10500f, 2.0f, 0.71f)
         )
+        val encoded = ParametricEqEngine.encodeExactPreset(-4.5f, filters)
+        assertTrue(encoded.startsWith("PEQEX:"))
+        val decoded = ParametricEqEngine.decodeExactPreset(encoded)
+        assertTrue(decoded != null)
+        assertEquals(-4.5f, decoded!!.first, 0.01f)
+        assertEquals(3, decoded.second.size)
+        assertEquals("PK", decoded.second[1].type)
+        assertEquals(3200f, decoded.second[1].freqHz, 0.1f)
+        assertEquals(-2.5f, decoded.second[1].gainDb, 0.01f)
+        assertEquals(2.40f, decoded.second[1].q, 0.01f)
+
+        // DeviceEqProfileStore preserves exactFilters alongside 10-band gains
+        val route = AudioRouteInfo(AudioRouteType.BLUETOOTH, "bt:test_iem", "Test IEM")
+        DeviceEqProfileStore.bindCurrentProfile(context, route, true, -4.5f, List(10) { 0f }, filters)
+        val restored = DeviceEqProfileStore.getProfile(context, route.deviceKey)
+        assertTrue(restored != null)
+        assertEquals(3, restored!!.exactFilters.size)
+        assertEquals(3200f, restored.exactFilters[1].freqHz, 0.1f)
+        DeviceEqProfileStore.unbindProfile(context, route.deviceKey)
     }
 
     @Test
@@ -403,5 +426,91 @@ class ParametricEqAudioProcessorTest {
         val bassBoost = listOf(6f, 5f, 2f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
         val autoPreamp = ParametricEqEngine.recommendedAutoPreampDb(bassBoost, shelfEnds = true)
         assertTrue("Expected negative auto-preamp <= -6dB, got $autoPreamp", autoPreamp <= -6f && autoPreamp >= -12f)
+    }
+
+    @Test
+    fun rtaLogProjectionLocksTo20Hz20kHzAcrossSampleRates() {
+        fun peakBinFor1kHz(sampleRate: Int, fftSize: Int): Int {
+            val pcm = FloatArray(fftSize) { i ->
+                (0.25 * sin(2.0 * PI * 1000.0 * i / sampleRate)).toFloat()
+            }
+            val mag = VisualizerData.computeFftMagnitude(pcm)
+            val bins = FloatArray(64)
+            VisualizerData.projectLogSpectrumDb(
+                spectrum = mag,
+                sampleRate = sampleRate,
+                minFreq = 20.0,
+                maxFreq = 20_000.0,
+                outDb = bins,
+                smoothing = false
+            )
+            return bins.indices.maxByOrNull { bins[it] } ?: -1
+        }
+
+        val bin44k = peakBinFor1kHz(44_100, 4096)
+        val bin48k = peakBinFor1kHz(48_000, 4096)
+        val bin192k = peakBinFor1kHz(192_000, 8192)
+        // Expected 64-bin index for 1000 Hz on 20..20000 Hz log axis: ln(1000/20)/ln(1000) * 64 ≈ 36.2
+        assertTrue("44.1kHz 1kHz peak bin=$bin44k should be near 36", bin44k in 35..37)
+        assertEquals("48kHz and 44.1kHz must align on the same RTA bin", bin44k, bin48k)
+        assertEquals("192kHz Hi-Res and 44.1kHz must align on the same RTA bin", bin44k, bin192k)
+    }
+
+    @Test
+    fun postEqRtaTracksBoostAndCutInRealTime() {
+        val sr = 48_000
+        val frames = 8192
+        val raw = buildStereoSineFloat(freqHz = 1000.0, sampleRate = sr, frames = frames, amplitude = 0.015f)
+
+        fun analyzeBuffer1kBin(buf: ByteBuffer): Float {
+            val dup = buf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            val fb = dup.asFloatBuffer()
+            val mono = FloatArray(4096)
+            // Skip initial ~2048 frames so biquad transient has fully settled
+            val skipFrames = (fb.remaining() / 2 - 4096).coerceAtLeast(0)
+            fb.position(skipFrames * 2)
+            for (i in 0 until 4096) {
+                val l = fb.get()
+                val r = fb.get()
+                mono[i] = (l + r) * 0.5f
+            }
+            val mag = VisualizerData.computeFftMagnitude(mono)
+            val bins = FloatArray(64)
+            VisualizerData.projectLogSpectrumDb(
+                spectrum = mag,
+                sampleRate = sr,
+                minFreq = 20.0,
+                maxFreq = 20_000.0,
+                outDb = bins,
+                smoothing = false,
+                dbFloor = VisualizerData.EQ_RTA_DB_FLOOR,
+                dbCeil = VisualizerData.EQ_RTA_DB_CEIL
+            )
+            return bins.slice(35..37).max()
+        }
+
+        val preLevel = analyzeBuffer1kBin(raw)
+
+        // +12 dB Peaking boost at 1 kHz
+        val procBoost = ParametricEqAudioProcessor()
+        procBoost.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        ParametricEqEngine.saveSettings(context, enabled = true, gainsDb = List(10) { 0f }, preampDb = 0f)
+        ParametricEqEngine.saveExactFilters(context, listOf(ParametricEqEngine.ParametricFilterBand("PK", 1000f, 12f, 1.41f)))
+        procBoost.flush()
+        val boostedOut = drainAll(procBoost, raw.duplicate().order(ByteOrder.LITTLE_ENDIAN))
+        val postBoostLevel = analyzeBuffer1kBin(boostedOut)
+        procBoost.reset()
+
+        // -12 dB Peaking cut at 1 kHz
+        val procCut = ParametricEqAudioProcessor()
+        procCut.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        ParametricEqEngine.saveExactFilters(context, listOf(ParametricEqEngine.ParametricFilterBand("PK", 1000f, -12f, 1.41f)))
+        procCut.flush()
+        val cutOut = drainAll(procCut, raw.duplicate().order(ByteOrder.LITTLE_ENDIAN))
+        val postCutLevel = analyzeBuffer1kBin(cutOut)
+        procCut.reset()
+
+        assertTrue("Post-EQ +12dB ($postBoostLevel) must clearly exceed Pre-EQ ($preLevel)", postBoostLevel > preLevel + 0.12f)
+        assertTrue("Post-EQ -12dB ($postCutLevel) must clearly drop below Pre-EQ ($preLevel)", postCutLevel < preLevel - 0.12f)
     }
 }

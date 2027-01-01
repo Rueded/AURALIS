@@ -1,5 +1,27 @@
 # Changelog / 更新日志
 
+## v16.1
+
+- **专业母带级 EQ 工作台（Pro DSP Studio）**：
+  - **64-bit Vicanek 匹配 Biquad + 10 段级联去耦**：升级为无高频奈奎斯特挤压的匹配峰值滤波、校正高低架拐点（44 Hz / 11.3 kHz）根治高频凹坑，并保证 10 段全推时曲线平滑；全端统一 `±18 dB` 母带默认纵轴；参量（Parametric）模式下点击内置预设保持留在参量模式不再跳回 10-Band。
+  - **真实双轨 Pre + Post 实时频谱（RTA）**：直接采样经 Preamp + Biquad + 软限幅后的真实音频输出，严格锁定全采样率（44.1k–384kHz）`20 Hz–20 kHz` 对数坐标与 `80 dB` 动态范围（`-84..-4 dB`），支持 `Pre+Post / Post / Pre / Off` 一键切换，暂停自动归零。
+  - **全屏横屏调音 & 窄屏自适应**：新增手机/平板专属全屏横屏 Studio EQ（竖屏自动提示旋转或一键强制横屏）、顶栏实时播停键、双击画布新建频点、A/B 瞬切盲测、一键 Auto-Gain 防削波、参数模式一键重置，以及窄屏手机双行防挤压工具栏。
+- **AURALIS Connect v2 & AURALIS Cloud Relay（局域网 + 跨公网全场景互联）**：
+  - **三合一液态玻璃互联中心**：整合 **跨设备互控（Connect） / 一起听（Listen Along） / 附近传歌（Nearby Send）**，输出胶囊常驻顶栏，不插耳机也能随时打开系统音频输出与跨设备互控。
+  - **AURALIS Cloud Relay（端到端加密跨公网互控）**：新增配套 `cloud-relay/` Cloudflare Workers + Durable Objects（WebSocket Hibernation 免费额度友好）盲转中继服务端，支持浏览器 **30 秒一键免费部署到 Cloudflare**、**AES-256-GCM 端到端加密**、单串配置码一键复制/粘贴导入、Google Drive 加密同步，以及 **LAN 局域网优先 / 跨网 5G 自动接管**（带蓝色 `Cloud` 徽章）；播放或打开互联自动连线，空闲 2 分钟休眠省电。
+  - **双向曲库与整列接力**：LAN 模式下支持整列推送/拉回（对端无本地文件自动 HTTP Range 无损串流，且严格校验目标曲目绝不静默错播队列里别的歌）、远端队列秒切、以及 **`对端曲库 | 本机曲库`** 双向切换与 6 维排序（直接选本机曲库无损投播到对端或加入下一首）；Cloud 模式专注跨网遥控与对端曲库，自动隐藏仅局域网的串流接力按钮。
+  - **统一旗舰控件**：互联控制台全面对齐全屏播放器的 4 态融合播放模式与无框图标设计；音量条升级为按对端真实硬件档位吸附并统一显示百分比。
+  - **一起听（Listen Along）v2（LAN + 异地 Cloud 双模）**：支持同局域网无损串流跟播与 **跨公网 Cloud 版一起听**（纯本机曲库匹配 + RTT/2 毫秒级进度补偿，缺歌自动暂停等待房主切下一首）；未开启房主的设备自动隐藏、房主开关支持重启 App 持久化记忆，打开页面全自动静默刷新。
+- **极速局域网传歌、一贴双向配对与实时云端同步**：
+  - **4 路并发高速局域网传输**：升级为 256 KB 直写 + HTTP Range 断点续传 + 2 MB 异步读写解耦 + 前台服务保活（退出传输页不断流）；修复主页多选传歌只传 1 首的问题；Google 附近分享前置校验蓝牙状态并保留已选曲目。
+  - **NFC 碰一碰 & 一键双向绑定**：修复 HCE 拒收并新增跨品牌 `IsoDep` Type 4 NDEF 直读兜底，支持「广播本机 / 扫描对方」模式切换，一贴自动双向互认；一键配对双端对称大号液态玻璃核对码卡片；已绑定列表升级为 0ms 响应式 `StateFlow` 刷新与 IPv4 快探保活，彻底杜绝配对后设备失联或需重启才显示。
+  - **全屏底栏自定义 & 实时 Google Drive 云恢复**：设置页新增 2 栏编辑器自由定制全屏底栏排序、显隐与常驻数量，展开时常驻图标平滑左移不消失；修复旧版 v15 云备份还原崩溃，升级跨设备听歌历史按 `(归一化文件名, 时间戳)` 精准累加总时长与总次数不重复计数，并打通 **云恢复 0ms 实时刷新**（听歌历史、主页标签、全屏底栏、进度条风格、歌词偏好与 ReplayGain 均免重启生效）。
+- **关键修复与体验打磨**：
+  - 修复含 `%`（如 `1% Battery Girl`）、`#`、`?` 等特殊字符的文件名因 `Uri.parse()` 截断/解码损坏导致无法播放直接跳下一首的严重 Bug；
+  - 重构主页搜索栏为 54dp 单行原地变形搜索栏（彻底消除签名 Release 包展开搜索后的顶栏触控偏移）、修复黑胶搓盘快进时歌词不跟随、修复上滑 Mini Player 展开全屏丢失封面过渡、修复全屏短歌名不居中、修复全屏歌手 `+1` 进出歌词重置折叠、修复听歌历史 `Whole Year` 左侧被渐隐砍半且左拖误切歌单页、修复设置进二级页整体往上缩的过渡动画、修复 Connect 曲库页点不到队列、修复 NFC 分享歌曲切歌后状态卡在已送达的问题；同步全量换新 README 截图，单元测试扩展至 **35 Suites / 149 Tests** 全部通过。
+
+---
+
 ## v16.0
 
 - **旗舰三层 Liquid Glass 视觉系统与全端空间过渡重构**：
@@ -7,9 +29,8 @@
   - **平板与手机横竖屏平滑过渡**：全屏播放器重构为单一持久空间舞台，设置页加入双栏/单栏旋转阻尼过渡并分离标题/副标题动效，主界面横竖屏切换共用持久分页不再闪现重载；修复平板横屏展开无歌词全屏封面斜飞、Mini Player 拖动封面卡滞与横屏队列暂停时律动条误动问题。
   - 精简设置与歌单秩序：支持拖拽手柄自定义主页标签排序与显隐、Smart Mixes 海报墙支持自定义显示或隐藏；全新升级 **3 页 v16.0 新手引导**并同步更新首次授权文案（移除麦克风权限说明）；关于页新增 Ko-fi 赞助支持入口。
 - **发烧级音频 DSP 2.0**：
-  - **专业工作室级 PEQ 控制台（64-bit Vicanek 匹配 Biquad）**：升级为无奈奎斯特挤压的 **Vicanek 匹配峰值滤波**并校正 10 段高低架拐点（44 Hz / 11.3 kHz）根治高频凹坑；重做全宽液态玻璃 EQ 控制台（204dp 实时 FFT 频谱背景 + 128 点单条真实复合频响曲线 + 单段包络 + 悬浮读数 HUD + A/B 瞬切对比 + 峰值余量防削波 / 一键 Auto-Gain + 10 列竖向推子阵 ↔ 真 N 段参数编辑器自由切换与精确 AutoEQ 可编辑导入），新增 **左右声道平衡（L/R Balance）** 与 **合并单声道（Mono Mix）**。
-  - **无爆音微淡入淡出 & 分设备音量记忆**：暂停/恢复启用 140ms 对数微淡入淡出（Bit-Perfect / DoP 自动旁路）；按扬声器、蓝牙、有线耳机与 USB DAC 分别记忆安全音量并支持接入自动续播。
-  - **变速不变调（Pitch-Lock）与 432Hz 调音**：支持变速保原调与半音升降调；修复开启 Crossfade 切歌瞬间的初始音量突增。
+  - **真 N 段参数 EQ + 精确 AutoEQ + 声道平衡**：支持自由增删频段与多段精确 AutoEQ 导入，新增 **左右声道平衡（L/R Balance）** 与 **合并单声道（Mono Mix）**。
+  - **无爆音微淡入淡出 & 分设备音量记忆**：暂停/恢复启用 140ms 对数微淡入淡出（Bit-Perfect / DoP 自动旁路）；按扬声器、蓝牙、有线耳机与 USB DAC 分别记忆安全音量并支持接入自动续播；新增 **变速不变调（Pitch-Lock）与 432Hz 调音**，修复 Crossfade 切歌瞬间的初始音量突增。
 - **高潮磁吸波形进度条、乐理百科分类墙与歌词搜歌**：
   - **三模式进度条 + 高潮点磁吸微震**：支持 **全曲真实振幅波形**、**Live FFT 律动频谱** 与 **极简细线**；拖动经过在线高潮标记点时触发自动磁吸、触感微震与光晕脉冲。
   - **音乐百科分类墙 & 可点击标签跳转**：歌单页新增 **「按百科分类浏览」** 2×2 拼图分类墙（曲风 / 情绪 / 语种 / 节奏 BPM）；在歌曲详情或平板侧栏点击任意百科标签或 BPM 均可一键直达本机全部同风格曲目；内置三层 BPM 检测兜底（在线百科 → Deezer → 本地快速 DSP 估算）。
@@ -19,8 +40,8 @@
   - 设置页新增三档区域策略（**跟随语言 / 国际源 / 华语源**，纳入 Google Drive 同步）：
     - **国际源（Global）**：零 API Key 自动切换为 **LRCLIB** 歌词优先、**iTunes / Deezer** 高清封面优先、**Deezer + iTunes + MusicBrainz** 英文乐理百科/曲风/BPM/相似推荐，以及 **Deezer 高清头像 + Wikipedia 本地化歌手简介**（乐评标签自动切换为歌手简介，非本机相似曲目直达 Deezer / YouTube Music）。
     - **华语源（CN）**：保留网易云 / QQ / 酷狗主力链路，冷门欧美曲目自动回退 Deezer 头像/相似推荐与 Wikipedia 简介。
-- **稳定性与细节打磨**：
-  - 修复设置页定时关闭弹窗无法用系统返回键关闭、全屏多歌手换行后音质标点击误触进度条、搜索展开后顶栏按钮触控偏移、歌手列表滑动头像反复刷新与本地选择译文歌词退出后丢失等问题；单元测试扩展至 **29 Suites / 123 Tests** 全部通过。
+- **关键修复**：
+  - 修复设置页定时关闭弹窗无法用系统返回键关闭、全屏多歌手换行后音质标点击误触进度条、搜索展开后顶栏按钮点击偏移、歌手列表滑动头像反复刷新以及手动选译文歌词退出后丢失等问题。
 
 ---
 
@@ -108,10 +129,11 @@
 
 ### v16.0 Highlights
 - **Flagship 3-Layer Liquid Glass Design System & Smooth Orientation Transitions**: Unified 3-tier Liquid Glass surfaces (Surface / Modal / Pill), refined adaptive album-art backgrounds and real artwork vinyl center labels, synchronized backdrop blur/zoom across all dialogs, rebuilt the Full-Screen Player onto a single persistent spatial stage with smooth Portrait ↔ Landscape gliding for both Player and Settings, fixed Home rotation flicker, tablet landscape no-lyrics cover flight, Mini Player cover drag-freeze, and paused Queue EQ bars; upgraded the onboarding experience to a **3-page v16.0 guide** (removing outdated microphone permission copy) and added a Ko-fi sponsor link in About.
-- **Audiophile DSP 2.0**: Rebuilt EQ with **64-bit Vicanek Matched Biquads** (eliminating 48 kHz high-frequency Nyquist cramping & 11–14 kHz shelf dip) and a full-width studio **Pro EQ Console** (204dp live FFT RTA spectrum backdrop, single 128-point real response curve + solo band envelope + floating telemetry HUD, A/B instant compare, Headroom Clip-Guard + 1-tap Auto-Gain, 10-column Vertical Fader Bank ↔ editable True N-Band Parametric PEQ with PK/LS/HS & AutoEQ import, **L/R Channel Balance**, and **Mono Mix**); added **Click-Free 140ms Micro-Fades** (auto-bypassed in Bit-Perfect/DoP), **Per-Device Safe Volume Memory**, **Auto-Resume on Connect**, and **Pitch-Lock / Semitone Shift / 432 Hz Tuning**; eliminated Crossfade initial volume spikes on track change.
+- **Audiophile DSP 2.0 & Full-Screen Studio EQ Desk**: Rebuilt EQ with **64-bit Vicanek Matched Biquads** + iterative **10-band graphic cascade decoupling**, full-width obsidian Liquid Glass **Pro EQ Console** with dedicated **Phone Landscape vs. Tablet Landscape Full-Screen Mastering Desks** (portrait rotate prompt + 1-tap Force Landscape), true **Dual-Trace Pre + Post-EQ Real-Time FFT RTA** (frequency-locked `20 Hz–20 kHz` across 44.1k–384kHz sample rates, 80 dB studio range `-84..-4 dB`, flat zero when paused), unified `±18 dB` default scale, in-console **Play/Pause transport**, A/B blind compare, 1-tap Auto-Gain Clip-Guard, editable True N-Band Parametric PEQ (double-tap to add bands, exact AutoEQ import, full-screen Reset), per-device N-band EQ persistence, **L/R Channel Balance**, **Mono Mix**, **Click-Free 140ms Micro-Fades**, **Per-Device Safe Volume Memory**, **Auto-Resume on Connect**, and **Pitch-Lock / Semitone Shift / 432 Hz Tuning**.
+- **AURALIS Connect LAN Remote & Cross-Device Drive Playlist Sync**: Made the Output/Connect pill **always accessible** on Home and Full-Screen Player (even on Speaker), redesigned the Output Sheet into a clean scrollable **2-tab (`This Device` / `Connect & Cast`)** Liquid Glass panel featuring **AURALIS Connect** (live remote album art, status summaries instead of raw IPs, drag-locked seek & volume, Wi-Fi socket binding via `LanNet`, and **bidirectional handoff — `Play on Device` & `Pull Here` with automatic LAN HTTP Range streaming fallback** when a track isn't stored locally) alongside DLNA/UPnP; upgraded **Google Drive Sync** with 3-tier cross-device track matching, playlist deletion tombstones, and throttled launch auto-pull.
 - **Chorus Magnetic Seekbar, Wiki Category Wall & Lyrics Search**: Added **Full-Track Waveform / Live FFT / Classic Line** seekbar styles with **magnetic chorus-dot snapping, haptic tick, and glow pulse**; introduced a **Browse by Wiki Category Wall** (Genre, Mood, Language, BPM) in Playlists plus **clickable Wiki & BPM tags** in Song Details / tablet side panel to jump straight to all matching local tracks; added **Lyrics Snippet Search**, **Romanization lyrics**, **Hot Reviews / Artist Bio & Similar Songs** with fast O(N) local matching (`Play Local` / `Play Next`), strict self-dedup, and pull-up-to-load-more.
 - **Zero-Key International Multi-Region Metadata & Lyrics Routing (`Auto` / `Global` / `CN`)**: Added a 3-mode Region Strategy in Settings (synced via Google Drive). **Global mode** automatically prioritizes **LRCLIB** lyrics, **iTunes / Deezer** HD covers, **Deezer + iTunes + MusicBrainz** Wiki genres/moods/BPM/similar tracks, and **Deezer HD artist avatars + localized Wikipedia artist biographies** (adapting the Reviews tab into **Artist Bio** and routing external similar tracks to Deezer / YouTube Music); **CN mode** preserves NetEase / QQ / KuGou primary routing with automatic Deezer & Wikipedia fallbacks for Western/indie tracks.
-- **Reliability & Polish**: Fixed system Back handling on Settings Sleep Timer, multi-artist wrapped quality-badge vs seekbar overlap, expanded search header button hit-area shift, Artist list avatar flicker on scroll, and manual translated lyrics persistence; expanded JVM unit tests to **29 Suites / 123 Tests (0 failures)**.
+- **Reliability & Polish**: Rebuilt Home search into a **single-row 54dp inline morphing bar** with Back gesture support (eliminating Release APK header hit-area offset), fixed live lyrics tracking during Vinyl spin/scrub, restored shared-cover morph on Mini Player swipe-up expand, fixed centered title alignment with `basicMarquee`, resolved Settings Sleep Timer Back handling, multi-artist wrapped quality-badge vs seekbar overlap, Artist avatar scroll flicker, and manual translated lyrics persistence; expanded JVM unit tests to **30 Suites / 129 Tests (0 failures)**.
 
 ### v15.3 Highlights
 - **NFC Tap-to-Share & Full Song Card Recipes**: Dynamic share-scoped Type 4 HCE + always-on passive foreground reader & NTAG213/215/216 sticker writer (strictly active only when appropriate, auto-disabled on exit, auto-refreshing status upon returning from system NFC settings). Transfers full card recipes (`COVER`/`LYRICS` mode, Obsidian/Aurora theme, bilingual lyric quotes, audio spec), auto-matches your local library with **"Play from Library"** CTA on receipt, and adds **"Share Song"** to Home/detail menus with unified obsidian-platinum styling.

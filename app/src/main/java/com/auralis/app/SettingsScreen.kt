@@ -14,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -120,6 +121,7 @@ fun SettingsScreen(
     val bitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
     val currentPreset by ThemeManager.preset.collectAsState()
     val homeTabConfig by HomeTabPrefs.observe(context).collectAsState()
+    val playerToolsConfig by PlayerToolsPrefs.observe(context).collectAsState()
     val artworkPalette by ThemeManager.artworkPalette.collectAsState()
     val isTabletSmallestWidth = LocalConfiguration.current.smallestScreenWidthDp >= 600
 
@@ -154,7 +156,7 @@ fun SettingsScreen(
             SettingsPage.HUB -> stringResource(R.string.settings_title)
             SettingsPage.AUDIO -> stringResource(R.string.settings_section_audio_quality)
             SettingsPage.APPEARANCE -> stringResource(R.string.settings_section_appearance)
-            SettingsPage.TABS -> stringResource(R.string.settings_section_tabs)
+            SettingsPage.TABS -> stringResource(R.string.settings_nav_and_bar_title)
             SettingsPage.LYRICS -> stringResource(R.string.settings_section_lyrics)
             SettingsPage.LIBRARY -> stringResource(R.string.settings_section_library)
             SettingsPage.CONNECTIVITY -> stringResource(R.string.settings_section_connectivity)
@@ -307,7 +309,7 @@ fun SettingsScreen(
                     SettingsClickRow(
                         icon = Icons.Outlined.ViewCarousel,
                         iconTint = if (selectedPage == SettingsPage.TABS) accent else mutedIcon,
-                        title = stringResource(R.string.settings_section_tabs),
+                        title = stringResource(R.string.settings_nav_and_bar_title),
                         subtitle = visibleTabNames,
                         selected = selectedPage == SettingsPage.TABS,
                         onClick = { currentPage = SettingsPage.TABS }
@@ -1099,189 +1101,446 @@ fun SettingsScreen(
                     }
 
                     SettingsPage.TABS -> {
-                        AuralisGroupCard(
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = stringResource(R.string.settings_hub_tabs_sub),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.tabs_drag_hint),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = accent.copy(alpha = 0.85f)
-                                    )
-                                }
-                                AuralisActionButton(
-                                    text = stringResource(R.string.tabs_reset_default),
-                                    style = AuralisButtonStyle.TONAL,
-                                    pill = true,
-                                    height = 34.dp,
-                                    contentPadding = PaddingValues(horizontal = 12.dp),
-                                    onClick = { HomeTabPrefs.resetDefault(context) }
-                                )
+                        var activeLayoutSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Home Tabs, 1 = Player Bottom Bar
+                        AuralisSegmentedTabs(
+                            items = listOf(
+                                stringResource(R.string.settings_tab_home_bar),
+                                stringResource(R.string.settings_tab_player_bar)
+                            ),
+                            selectedIndex = activeLayoutSubTab,
+                            onSelect = {
+                                isDraggingTabOrder = false
+                                activeLayoutSubTab = it
                             }
-                        }
+                        )
 
                         val density = LocalDensity.current
                         val haptic = LocalHapticFeedback.current
                         val defaultRowHeightPx = with(density) { 64.dp.toPx() }
-                        var measuredRowHeightPx by remember { mutableFloatStateOf(defaultRowHeightPx) }
-                        var localOrder by remember { mutableStateOf(homeTabConfig.order) }
-                        var draggingTabId by remember { mutableStateOf<HomeTabId?>(null) }
-                        var dragOffsetY by remember { mutableFloatStateOf(0f) }
-                        LaunchedEffect(homeTabConfig.order) {
-                            if (draggingTabId == null) {
-                                localOrder = homeTabConfig.order
-                            }
-                        }
                         DisposableEffect(Unit) {
                             onDispose { isDraggingTabOrder = false }
                         }
 
-                        SettingsSection(stringResource(R.string.settings_section_tabs), Icons.Outlined.ViewCarousel, accent) {
-                            localOrder.forEachIndexed { idx, tabId ->
-                                key(tabId) {
-                                    if (idx > 0) SettingsDivider()
-                                    val isHidden = tabId.canHide && tabId in homeTabConfig.hidden
-                                    val visiblePos = homeTabConfig.visible.indexOf(tabId)
-                                    val isDragged = draggingTabId == tabId
-                                    val currentOrder by rememberUpdatedState(localOrder)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .onSizeChanged { sz ->
-                                                if (sz.height > 0) measuredRowHeightPx = sz.height.toFloat()
-                                            }
-                                            .zIndex(if (isDragged) 2f else 0f)
-                                            .graphicsLayer {
-                                                translationY = if (isDragged) dragOffsetY else 0f
-                                                scaleX = if (isDragged) 1.02f else 1f
-                                                scaleY = if (isDragged) 1.02f else 1f
-                                            }
-                                            .background(if (isDragged) accent.copy(alpha = 0.14f) else Color.Transparent)
-                                            .padding(horizontal = 16.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background((if (isHidden) mutedIcon else accent).copy(alpha = if (isHidden) 0.06f else 0.12f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = tabId.activeIcon,
-                                                contentDescription = null,
-                                                tint = if (isHidden) mutedIcon.copy(alpha = 0.45f) else accent,
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = stringResource(tabId.titleRes),
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (isHidden) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                                                else MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = when {
-                                                    !tabId.canHide && visiblePos >= 0 -> "${stringResource(R.string.tabs_position_label, visiblePos + 1)} · ${stringResource(R.string.tabs_pinned_badge)}"
-                                                    visiblePos >= 0 -> stringResource(R.string.tabs_position_label, visiblePos + 1)
-                                                    else -> stringResource(R.string.state_off)
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        AuralisSwitch(
-                                            checked = !isHidden,
-                                            enabled = tabId.canHide,
-                                            onCheckedChange = { visible ->
-                                                HomeTabPrefs.setHidden(context, tabId, !visible)
-                                            }
+                        if (activeLayoutSubTab == 0) {
+                            AuralisGroupCard(
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.settings_hub_tabs_sub),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Box(
+                                        Text(
+                                            text = stringResource(R.string.tabs_drag_hint),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accent.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                    AuralisActionButton(
+                                        text = stringResource(R.string.tabs_reset_default),
+                                        style = AuralisButtonStyle.TONAL,
+                                        pill = true,
+                                        height = 34.dp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp),
+                                        onClick = { HomeTabPrefs.resetDefault(context) }
+                                    )
+                                }
+                            }
+
+                            var measuredRowHeightPx by remember { mutableFloatStateOf(defaultRowHeightPx) }
+                            var localOrder by remember { mutableStateOf(homeTabConfig.order) }
+                            var draggingTabId by remember { mutableStateOf<HomeTabId?>(null) }
+                            var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                            LaunchedEffect(homeTabConfig.order) {
+                                if (draggingTabId == null) {
+                                    localOrder = homeTabConfig.order
+                                }
+                            }
+
+                            SettingsSection(stringResource(R.string.settings_tab_home_bar), Icons.Outlined.ViewCarousel, accent) {
+                                localOrder.forEachIndexed { idx, tabId ->
+                                    key(tabId) {
+                                        if (idx > 0) SettingsDivider()
+                                        val isHidden = tabId.canHide && tabId in homeTabConfig.hidden
+                                        val visiblePos = homeTabConfig.visible.indexOf(tabId)
+                                        val isDragged = draggingTabId == tabId
+                                        val currentOrder by rememberUpdatedState(localOrder)
+                                        Row(
                                             modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .pointerInput(tabId) {
-                                                    awaitEachGesture {
-                                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                                        down.consume()
-                                                        draggingTabId = tabId
-                                                        isDraggingTabOrder = true
-                                                        dragOffsetY = 0f
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        var cancelled = false
-                                                        try {
-                                                            while (true) {
-                                                                val event = awaitPointerEvent()
-                                                                val change = event.changes.firstOrNull { it.id == down.id }
-                                                                    ?: event.changes.firstOrNull()
-                                                                    ?: break
-                                                                if (!change.pressed) {
-                                                                    change.consume()
-                                                                    break
-                                                                }
-                                                                val dy = change.positionChange().y
-                                                                if (dy != 0f) {
-                                                                    change.consume()
-                                                                    dragOffsetY += dy
-                                                                    val stepPx = measuredRowHeightPx.coerceAtLeast(1f)
-                                                                    val list = currentOrder.toMutableList()
-                                                                    val from = list.indexOf(tabId)
-                                                                    if (from >= 0 && dragOffsetY > stepPx * 0.62f && from < list.lastIndex) {
-                                                                        val item = list.removeAt(from)
-                                                                        list.add(from + 1, item)
-                                                                        localOrder = list
-                                                                        dragOffsetY -= stepPx
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    } else if (from >= 0 && dragOffsetY < -stepPx * 0.62f && from > 0) {
-                                                                        val item = list.removeAt(from)
-                                                                        list.add(from - 1, item)
-                                                                        localOrder = list
-                                                                        dragOffsetY += stepPx
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                .fillMaxWidth()
+                                                .onSizeChanged { sz ->
+                                                    if (sz.height > 0) measuredRowHeightPx = sz.height.toFloat()
+                                                }
+                                                .zIndex(if (isDragged) 2f else 0f)
+                                                .graphicsLayer {
+                                                    translationY = if (isDragged) dragOffsetY else 0f
+                                                    scaleX = if (isDragged) 1.02f else 1f
+                                                    scaleY = if (isDragged) 1.02f else 1f
+                                                }
+                                                .background(if (isDragged) accent.copy(alpha = 0.14f) else Color.Transparent)
+                                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background((if (isHidden) mutedIcon else accent).copy(alpha = if (isHidden) 0.06f else 0.12f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = tabId.activeIcon,
+                                                    contentDescription = null,
+                                                    tint = if (isHidden) mutedIcon.copy(alpha = 0.45f) else accent,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = stringResource(tabId.titleRes),
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (isHidden) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                                    else MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        !tabId.canHide && visiblePos >= 0 -> "${stringResource(R.string.tabs_position_label, visiblePos + 1)} · ${stringResource(R.string.tabs_pinned_badge)}"
+                                                        visiblePos >= 0 -> stringResource(R.string.tabs_position_label, visiblePos + 1)
+                                                        else -> stringResource(R.string.state_off)
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            AuralisSwitch(
+                                                checked = !isHidden,
+                                                enabled = tabId.canHide,
+                                                onCheckedChange = { visible ->
+                                                    HomeTabPrefs.setHidden(context, tabId, !visible)
+                                                }
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .pointerInput(tabId) {
+                                                        awaitEachGesture {
+                                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                                            down.consume()
+                                                            draggingTabId = tabId
+                                                            isDraggingTabOrder = true
+                                                            dragOffsetY = 0f
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            var cancelled = false
+                                                            try {
+                                                                while (true) {
+                                                                    val event = awaitPointerEvent()
+                                                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                                                        ?: event.changes.firstOrNull()
+                                                                        ?: break
+                                                                    if (!change.pressed) {
+                                                                        change.consume()
+                                                                        break
+                                                                    }
+                                                                    val dy = change.positionChange().y
+                                                                    if (dy != 0f) {
+                                                                        change.consume()
+                                                                        dragOffsetY += dy
+                                                                        val stepPx = measuredRowHeightPx.coerceAtLeast(1f)
+                                                                        val list = currentOrder.toMutableList()
+                                                                        val from = list.indexOf(tabId)
+                                                                        if (from >= 0 && dragOffsetY > stepPx * 0.62f && from < list.lastIndex) {
+                                                                            val item = list.removeAt(from)
+                                                                            list.add(from + 1, item)
+                                                                            localOrder = list
+                                                                            dragOffsetY -= stepPx
+                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        } else if (from >= 0 && dragOffsetY < -stepPx * 0.62f && from > 0) {
+                                                                            val item = list.removeAt(from)
+                                                                            list.add(from - 1, item)
+                                                                            localOrder = list
+                                                                            dragOffsetY += stepPx
+                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        }
                                                                     }
                                                                 }
-                                                            }
-                                                        } catch (ce: CancellationException) {
-                                                            cancelled = true
-                                                            throw ce
-                                                        } finally {
-                                                            val finalOrder = currentOrder
-                                                            draggingTabId = null
-                                                            isDraggingTabOrder = false
-                                                            dragOffsetY = 0f
-                                                            if (cancelled) {
-                                                                localOrder = homeTabConfig.order
-                                                            } else {
-                                                                HomeTabPrefs.saveOrder(context, finalOrder)
+                                                            } catch (ce: CancellationException) {
+                                                                cancelled = true
+                                                                throw ce
+                                                            } finally {
+                                                                val finalOrder = currentOrder
+                                                                draggingTabId = null
+                                                                isDraggingTabOrder = false
+                                                                dragOffsetY = 0f
+                                                                if (cancelled) {
+                                                                    localOrder = homeTabConfig.order
+                                                                } else {
+                                                                    HomeTabPrefs.saveOrder(context, finalOrder)
+                                                                }
                                                             }
                                                         }
-                                                    }
-                                                },
-                                            contentAlignment = Alignment.Center
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DragHandle,
+                                                    contentDescription = stringResource(R.string.tabs_drag_hint),
+                                                    tint = if (isDragged) accent else Color.White.copy(alpha = 0.52f),
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // 全屏底栏工具自定义排序、显隐与常驻数量
+                            AuralisGroupCard(
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.player_bar_order_desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.tabs_drag_hint),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accent.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                    AuralisActionButton(
+                                        text = stringResource(R.string.tabs_reset_default),
+                                        style = AuralisButtonStyle.TONAL,
+                                        pill = true,
+                                        height = 34.dp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp),
+                                        onClick = { PlayerToolsPrefs.resetDefault(context) }
+                                    )
+                                }
+                            }
+
+                            AuralisGroupCard(
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.player_bar_pinned_count_title),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.player_bar_pinned_count_desc),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf(2, 3, 4).forEach { count ->
+                                            val sel = playerToolsConfig.safePinnedCount == count
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (sel) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f))
+                                                    .border(
+                                                        0.75.dp,
+                                                        if (sel) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f),
+                                                        CircleShape
+                                                    )
+                                                    .clickable { PlayerToolsPrefs.setPinnedCount(context, count) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "$count",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (sel) accent else Color.White.copy(alpha = 0.78f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            var measuredToolRowPx by remember { mutableFloatStateOf(defaultRowHeightPx) }
+                            var localToolOrder by remember { mutableStateOf(playerToolsConfig.order) }
+                            var draggingToolId by remember { mutableStateOf<PlayerToolId?>(null) }
+                            var toolDragOffsetY by remember { mutableFloatStateOf(0f) }
+                            LaunchedEffect(playerToolsConfig.order) {
+                                if (draggingToolId == null) {
+                                    localToolOrder = playerToolsConfig.order
+                                }
+                            }
+
+                            SettingsSection(stringResource(R.string.settings_tab_player_bar), Icons.Outlined.Tune, accent) {
+                                localToolOrder.forEachIndexed { idx, toolId ->
+                                    key(toolId) {
+                                        if (idx > 0) SettingsDivider()
+                                        val isHidden = toolId in playerToolsConfig.hidden
+                                        val visiblePos = playerToolsConfig.visible.indexOf(toolId)
+                                        val canHideThis = isHidden || playerToolsConfig.visible.size > 1
+                                        val isDragged = draggingToolId == toolId
+                                        val currentOrder by rememberUpdatedState(localToolOrder)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onSizeChanged { sz ->
+                                                    if (sz.height > 0) measuredToolRowPx = sz.height.toFloat()
+                                                }
+                                                .zIndex(if (isDragged) 2f else 0f)
+                                                .graphicsLayer {
+                                                    translationY = if (isDragged) toolDragOffsetY else 0f
+                                                    scaleX = if (isDragged) 1.02f else 1f
+                                                    scaleY = if (isDragged) 1.02f else 1f
+                                                }
+                                                .background(if (isDragged) accent.copy(alpha = 0.14f) else Color.Transparent)
+                                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DragHandle,
-                                                contentDescription = stringResource(R.string.tabs_drag_hint),
-                                                tint = if (isDragged) accent else Color.White.copy(alpha = 0.52f),
-                                                modifier = Modifier.size(22.dp)
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background((if (isHidden) mutedIcon else accent).copy(alpha = if (isHidden) 0.06f else 0.12f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = toolId.icon,
+                                                    contentDescription = null,
+                                                    tint = if (isHidden) mutedIcon.copy(alpha = 0.45f) else accent,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = stringResource(toolId.titleRes),
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (isHidden) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                                    else MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        visiblePos in 0 until playerToolsConfig.safePinnedCount ->
+                                                            "${stringResource(R.string.tabs_position_label, visiblePos + 1)} · ${stringResource(R.string.player_bar_pinned_badge)}"
+                                                        visiblePos >= playerToolsConfig.safePinnedCount ->
+                                                            "${stringResource(R.string.tabs_position_label, visiblePos + 1)} · ${stringResource(R.string.player_bar_expanded_badge)}"
+                                                        else -> stringResource(R.string.state_off)
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            AuralisSwitch(
+                                                checked = !isHidden,
+                                                enabled = canHideThis,
+                                                onCheckedChange = { visible ->
+                                                    if (!visible && !canHideThis) {
+                                                        Toast.makeText(context, context.getString(R.string.player_bar_min_one_hint), Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        PlayerToolsPrefs.setHidden(context, toolId, !visible)
+                                                    }
+                                                }
                                             )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .pointerInput(toolId) {
+                                                        awaitEachGesture {
+                                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                                            down.consume()
+                                                            draggingToolId = toolId
+                                                            isDraggingTabOrder = true
+                                                            toolDragOffsetY = 0f
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            var cancelled = false
+                                                            try {
+                                                                while (true) {
+                                                                    val event = awaitPointerEvent()
+                                                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                                                        ?: event.changes.firstOrNull()
+                                                                        ?: break
+                                                                    if (!change.pressed) {
+                                                                        change.consume()
+                                                                        break
+                                                                    }
+                                                                    val dy = change.positionChange().y
+                                                                    if (dy != 0f) {
+                                                                        change.consume()
+                                                                        toolDragOffsetY += dy
+                                                                        val stepPx = measuredToolRowPx.coerceAtLeast(1f)
+                                                                        val list = currentOrder.toMutableList()
+                                                                        val from = list.indexOf(toolId)
+                                                                        if (from >= 0 && toolDragOffsetY > stepPx * 0.62f && from < list.lastIndex) {
+                                                                            val item = list.removeAt(from)
+                                                                            list.add(from + 1, item)
+                                                                            localToolOrder = list
+                                                                            toolDragOffsetY -= stepPx
+                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        } else if (from >= 0 && toolDragOffsetY < -stepPx * 0.62f && from > 0) {
+                                                                            val item = list.removeAt(from)
+                                                                            list.add(from - 1, item)
+                                                                            localToolOrder = list
+                                                                            toolDragOffsetY += stepPx
+                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } catch (ce: CancellationException) {
+                                                                cancelled = true
+                                                                throw ce
+                                                            } finally {
+                                                                val finalOrder = currentOrder
+                                                                draggingToolId = null
+                                                                isDraggingTabOrder = false
+                                                                toolDragOffsetY = 0f
+                                                                if (cancelled) {
+                                                                    localToolOrder = playerToolsConfig.order
+                                                                } else {
+                                                                    PlayerToolsPrefs.saveOrder(context, finalOrder)
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DragHandle,
+                                                    contentDescription = stringResource(R.string.tabs_drag_hint),
+                                                    tint = if (isDragged) accent else Color.White.copy(alpha = 0.52f),
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -2207,7 +2466,235 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 5. ListenBrainz 听歌记录同步
+                        // 5. AURALIS Cloud Relay（端到端加密跨公网远程互控）
+                        var relayEnabled by remember(syncRestoreEpoch) {
+                            mutableStateOf(prefs.getBoolean(AuralisCloudRelay.KEY_ENABLED, false))
+                        }
+                        var relayUrl by remember(syncRestoreEpoch) {
+                            mutableStateOf(prefs.getString(AuralisCloudRelay.KEY_URL, "") ?: "")
+                        }
+                        var relaySecret by remember(syncRestoreEpoch) {
+                            mutableStateOf(prefs.getString(AuralisCloudRelay.KEY_SECRET, "") ?: "")
+                        }
+                        var showRelaySecret by remember { mutableStateOf(false) }
+                        var testingRelay by remember { mutableStateOf(false) }
+                        val relayState by AuralisCloudRelay.connectionState.collectAsState()
+                        val relayPeers by AuralisCloudRelay.onlinePeers.collectAsState()
+                        val relayErr by AuralisCloudRelay.lastError.collectAsState()
+
+                        DisposableEffect(relayEnabled) {
+                            if (relayEnabled) AuralisCloudRelay.setUiListening(context, true)
+                            onDispose {
+                                if (relayEnabled) AuralisCloudRelay.setUiListening(context, false)
+                            }
+                        }
+
+                        SettingsSection(stringResource(R.string.cloud_relay_section_title), Icons.Outlined.Cloud, accent) {
+                            SettingToggleRow(
+                                item = SettingToggleItem(
+                                    icon = Icons.Outlined.CloudQueue,
+                                    iconTint = accent,
+                                    title = stringResource(R.string.cloud_relay_enable_title),
+                                    subtitle = stringResource(R.string.cloud_relay_enable_subtitle),
+                                    checked = relayEnabled,
+                                    onToggle = { on ->
+                                        relayEnabled = on
+                                        prefs.edit().putBoolean(AuralisCloudRelay.KEY_ENABLED, on).apply()
+                                        if (on && relaySecret.isBlank()) {
+                                            val gen = AuralisCloudRelay.generateSecret()
+                                            relaySecret = gen
+                                            prefs.edit().putString(AuralisCloudRelay.KEY_SECRET, gen).apply()
+                                        }
+                                        AuralisCloudRelay.refreshConfig(context)
+                                    }
+                                )
+                            )
+                            AnimatedVisibility(
+                                visible = relayEnabled,
+                                enter = expandVertically(tween(220)),
+                                exit = shrinkVertically(tween(180))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    val statusColor = when {
+                                        !AuralisCloudRelay.isConfigured(context) -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        relayState == AuralisCloudRelay.RelayState.CONNECTED -> Color(0xFF4ADE80)
+                                        relayState == AuralisCloudRelay.RelayState.CONNECTING -> accent
+                                        relayState == AuralisCloudRelay.RelayState.ERROR -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    val statusLabel = when {
+                                        !AuralisCloudRelay.isConfigured(context) -> stringResource(R.string.cloud_relay_status_incomplete)
+                                        relayState == AuralisCloudRelay.RelayState.CONNECTED -> stringResource(R.string.cloud_relay_status_connected, relayPeers.size)
+                                        relayState == AuralisCloudRelay.RelayState.CONNECTING -> stringResource(R.string.cloud_relay_status_connecting)
+                                        relayState == AuralisCloudRelay.RelayState.ERROR -> stringResource(R.string.cloud_relay_status_error, relayErr.orEmpty())
+                                        else -> stringResource(R.string.cloud_relay_status_standby)
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(statusColor)
+                                        )
+                                        Text(
+                                            text = statusLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = statusColor,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    AuralisTextField(
+                                        value = relayUrl,
+                                        onValueChange = { v ->
+                                            relayUrl = v
+                                            prefs.edit().putString(AuralisCloudRelay.KEY_URL, v.trim()).apply()
+                                            AuralisCloudRelay.refreshConfig(context)
+                                        },
+                                        placeholder = stringResource(R.string.cloud_relay_url_placeholder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    AuralisTextField(
+                                        value = relaySecret,
+                                        onValueChange = { v ->
+                                            relaySecret = v
+                                            prefs.edit().putString(AuralisCloudRelay.KEY_SECRET, v.trim()).apply()
+                                            AuralisCloudRelay.refreshConfig(context)
+                                        },
+                                        placeholder = stringResource(R.string.cloud_relay_secret_placeholder),
+                                        visualTransformation = if (showRelaySecret) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showRelaySecret = !showRelaySecret }, modifier = Modifier.size(32.dp)) {
+                                                Icon(
+                                                    if (showRelaySecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        AuralisActionButton(
+                                            text = stringResource(R.string.cloud_relay_generate),
+                                            style = AuralisButtonStyle.TONAL,
+                                            height = 34.dp,
+                                            pill = true,
+                                            contentPadding = PaddingValues(horizontal = 8.dp),
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                val gen = AuralisCloudRelay.generateSecret()
+                                                relaySecret = gen
+                                                prefs.edit().putString(AuralisCloudRelay.KEY_SECRET, gen).apply()
+                                                AuralisCloudRelay.refreshConfig(context)
+                                            }
+                                        )
+                                        AuralisActionButton(
+                                            text = stringResource(R.string.cloud_relay_copy),
+                                            style = AuralisButtonStyle.TONAL,
+                                            height = 34.dp,
+                                            pill = true,
+                                            enabled = relaySecret.isNotBlank() && relayUrl.isNotBlank(),
+                                            contentPadding = PaddingValues(horizontal = 8.dp),
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                val cfg = AuralisCloudRelay.encodeShareConfig(relayUrl, relaySecret)
+                                                if (cfg.isNotBlank()) {
+                                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("AURALIS Cloud Relay Config", cfg))
+                                                    Toast.makeText(context, context.getString(R.string.cloud_relay_copied), Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        )
+                                        AuralisActionButton(
+                                            text = stringResource(R.string.cloud_relay_paste),
+                                            style = AuralisButtonStyle.TONAL,
+                                            height = 34.dp,
+                                            pill = true,
+                                            contentPadding = PaddingValues(horizontal = 8.dp),
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                                val decoded = AuralisCloudRelay.decodeShareConfig(clipText)
+                                                if (decoded != null) {
+                                                    relayUrl = decoded.first
+                                                    relaySecret = decoded.second
+                                                    prefs.edit()
+                                                        .putString(AuralisCloudRelay.KEY_URL, decoded.first)
+                                                        .putString(AuralisCloudRelay.KEY_SECRET, decoded.second)
+                                                        .apply()
+                                                    AuralisCloudRelay.refreshConfig(context)
+                                                    Toast.makeText(context, context.getString(R.string.cloud_relay_pasted_ok), Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    Toast.makeText(context, context.getString(R.string.cloud_relay_pasted_invalid), Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        AuralisActionButton(
+                                            text = stringResource(R.string.cloud_relay_deploy_one_click),
+                                            style = AuralisButtonStyle.TONAL,
+                                            height = 34.dp,
+                                            pill = true,
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                            modifier = Modifier.weight(1.45f),
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        android.content.Intent(
+                                                            android.content.Intent.ACTION_VIEW,
+                                                            android.net.Uri.parse(AuralisCloudRelay.DEPLOY_WORKERS_URL)
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        )
+                                        AuralisActionButton(
+                                            text = stringResource(R.string.cloud_relay_test),
+                                            style = AuralisButtonStyle.PRIMARY,
+                                            height = 34.dp,
+                                            pill = true,
+                                            enabled = !testingRelay && relayUrl.isNotBlank(),
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                            modifier = Modifier.weight(0.85f),
+                                            onClick = {
+                                                testingRelay = true
+                                                scope.launch {
+                                                    val (ok, msg) = AuralisCloudRelay.testHealth(relayUrl)
+                                                    testingRelay = false
+                                                    if (ok) {
+                                                        AuralisCloudRelay.ensureConnected(context)
+                                                        Toast.makeText(context, context.getString(R.string.cloud_relay_test_ok), Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        Toast.makeText(context, context.getString(R.string.cloud_relay_test_fail, msg), Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.cloud_relay_e2e_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        // 6. ListenBrainz 听歌记录同步
                         var scrobbleOn by remember(syncRestoreEpoch) { mutableStateOf(prefs.getBoolean(ScrobbleManager.KEY_ENABLED, false)) }
                         var scrobbleToken by remember(syncRestoreEpoch) { mutableStateOf(prefs.getString(ScrobbleManager.KEY_TOKEN, "") ?: "") }
                         SettingsSection(stringResource(R.string.scrobble_section_title), Icons.Outlined.History, accent) {
@@ -2281,24 +2768,43 @@ fun SettingsScreen(
                     .padding(padding)
             ) {
                 val availW = maxWidth
+                val hubTargetWidth = if (visualTwoPane) 324.dp else availW
+                val detailTargetWidth = if (visualTwoPane) (availW - 324.dp).coerceAtLeast(1.dp) else availW
                 val hubWidth by animateDpAsState(
-                    targetValue = if (visualTwoPane) 324.dp else availW,
+                    targetValue = hubTargetWidth,
                     animationSpec = spatialSpring,
                     label = "settingsHubPaneWidth"
                 )
-                Row(modifier = Modifier.fillMaxSize()) {
+                val detailWidth by animateDpAsState(
+                    targetValue = detailTargetWidth,
+                    animationSpec = spatialSpring,
+                    label = "settingsDetailPaneWidth"
+                )
+                val detailOffsetX by animateDpAsState(
+                    targetValue = if (visualTwoPane) 324.dp else 0.dp,
+                    animationSpec = spatialSpring,
+                    label = "settingsDetailOffsetX"
+                )
+
+                // 使用独立全宽定位的层级滑动（SharedAxisX 风格）：
+                // 单栏进出二级设置时保持 100% 完整宽度，杜绝原先 shrinkHorizontally/weight 导致的文字重排与整体往上缩！
+                // 同时平板横竖屏切换（visualTwoPane 变化）依然平滑过渡到双栏排版。
+                Box(modifier = Modifier.fillMaxSize()) {
                     AnimatedVisibility(
                         visible = showHubPane,
-                        enter = expandHorizontally(
-                            animationSpec = spatialSizeSpring,
-                            expandFrom = Alignment.Start
-                        ) + fadeIn(tween(260, easing = FastOutSlowInEasing)),
-                        exit = shrinkHorizontally(
-                            animationSpec = spatialSizeSpring,
-                            shrinkTowards = Alignment.Start
-                        ) + fadeOut(tween(190, easing = FastOutSlowInEasing))
+                        enter = slideInHorizontally(
+                            animationSpec = tween(260, easing = FastOutSlowInEasing),
+                            initialOffsetX = { fullW -> if (visualTwoPane) -fullW / 4 else -(fullW * 0.16f).toInt() }
+                        ) + fadeIn(tween(240, easing = FastOutSlowInEasing)),
+                        exit = slideOutHorizontally(
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            targetOffsetX = { fullW -> if (visualTwoPane) -fullW / 4 else -(fullW * 0.16f).toInt() }
+                        ) + fadeOut(tween(180, easing = FastOutSlowInEasing)),
+                        modifier = Modifier
+                            .width(hubWidth)
+                            .fillMaxHeight()
                     ) {
-                        Row(modifier = Modifier.width(hubWidth).fillMaxHeight()) {
+                        Row(modifier = Modifier.fillMaxSize()) {
                             Box(
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                                 contentAlignment = Alignment.TopCenter
@@ -2326,15 +2832,18 @@ fun SettingsScreen(
 
                     AnimatedVisibility(
                         visible = showDetailPane,
-                        enter = expandHorizontally(
-                            animationSpec = spatialSizeSpring,
-                            expandFrom = Alignment.End
-                        ) + fadeIn(tween(260, easing = FastOutSlowInEasing)),
-                        exit = shrinkHorizontally(
-                            animationSpec = spatialSizeSpring,
-                            shrinkTowards = Alignment.End
-                        ) + fadeOut(tween(190, easing = FastOutSlowInEasing)),
-                        modifier = Modifier.weight(1f, fill = true).fillMaxHeight()
+                        enter = slideInHorizontally(
+                            animationSpec = tween(260, easing = FastOutSlowInEasing),
+                            initialOffsetX = { fullW -> (fullW * 0.22f).toInt() }
+                        ) + fadeIn(tween(240, easing = FastOutSlowInEasing)),
+                        exit = slideOutHorizontally(
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            targetOffsetX = { fullW -> (fullW * 0.22f).toInt() }
+                        ) + fadeOut(tween(180, easing = FastOutSlowInEasing)),
+                        modifier = Modifier
+                            .offset(x = detailOffsetX)
+                            .width(detailWidth)
+                            .fillMaxHeight()
                     ) {
                         AnimatedContent(
                             targetState = activeDetailPage,

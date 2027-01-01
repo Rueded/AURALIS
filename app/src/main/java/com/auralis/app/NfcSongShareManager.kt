@@ -10,6 +10,7 @@ import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.cardemulation.CardEmulation
+import android.nfc.tech.IsoDep
 import android.nfc.tech.Ndef
 import android.nfc.tech.NdefFormatable
 import android.os.Build
@@ -233,19 +234,63 @@ class Type4NdefTagSession(private val ndefProvider: () -> ByteArray) {
 object NfcSongShareManager {
     private const val TAG = "Auralis-NFC"
     const val MIME_TRACK = "application/vnd.auralis.track"
+    const val MIME_PAIR = "application/vnd.auralis.pair"
     const val KEY_AUTO_RECEIVE = "nfc_auto_receive_enabled"
     private const val NDEF_AID = "D2760000850101"
+
+    data class NfcPairPayload(
+        val deviceId: String,
+        val deviceName: String,
+        val ip: String,
+        val port: Int = AuralisServer.PORT,
+        val token: String
+    ) {
+        fun toJsonBytes(): ByteArray = JSONObject().apply {
+            put("id", deviceId)
+            put("n", deviceName.take(64))
+            put("ip", ip)
+            put("pt", port)
+            put("tk", token)
+        }.toString().toByteArray(StandardCharsets.UTF_8)
+
+        companion object {
+            fun fromJsonBytes(bytes: ByteArray): NfcPairPayload? = runCatching {
+                val o = JSONObject(String(bytes, StandardCharsets.UTF_8))
+                val id = o.optString("id").trim()
+                val tk = o.optString("tk").trim()
+                if (id.isBlank() || tk.isBlank()) null
+                else NfcPairPayload(
+                    deviceId = id,
+                    deviceName = o.optString("n").trim().ifBlank { id },
+                    ip = o.optString("ip").trim(),
+                    port = o.optInt("pt", AuralisServer.PORT),
+                    token = tk
+                )
+            }.getOrNull()
+        }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val _pendingReceivedTrack = MutableStateFlow<NfcTrackSharePayload?>(null)
     val pendingReceivedTrack: StateFlow<NfcTrackSharePayload?> = _pendingReceivedTrack.asStateFlow()
 
+    private val _pendingReceivedPair = MutableStateFlow<NfcPairPayload?>(null)
+    val pendingReceivedPair: StateFlow<NfcPairPayload?> = _pendingReceivedPair.asStateFlow()
+
     private val _lastTapEventAtMs = MutableStateFlow(0L)
     val lastTapEventAtMs: StateFlow<Long> = _lastTapEventAtMs.asStateFlow()
 
+    /** 发射方收到对端 /auralis/pair/nfc 反向绑定确认时触发，携带 (时间戳, 对端设备名)。 */
+    private val _lastNfcPairCompleted = MutableStateFlow<Pair<Long, String>?>(null)
+    val lastNfcPairCompleted: StateFlow<Pair<Long, String>?> = _lastNfcPairCompleted.asStateFlow()
+
     @Volatile
     var activeOutgoingPayload: NfcTrackSharePayload? = null
+        private set
+
+    @Volatile
+    var activeOutgoingPairPayload: NfcPairPayload? = null
         private set
 
     @Volatile
@@ -270,7 +315,33 @@ object NfcSongShareManager {
     fun startHceBroadcast(activity: Activity?, payload: NfcTrackSharePayload) {
         isExclusiveStudioActive = true
         disableReaderMode(activity)
+        activeOutgoingPairPayload = null
         activeOutgoingPayload = payload
+        if (activity != null) {
+            runCatching {
+                val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return@runCatching
+                val emu = CardEmulation.getInstance(adapter)
+                val comp = ComponentName(activity, AuralisNfcHostApduService::class.java)
+                emu.registerAidsForService(comp, CardEmulation.CATEGORY_OTHER, listOf(NDEF_AID))
+                emu.setPreferredService(activity, comp)
+            }
+        }
+    }
+
+    /** 开启 NFC 碰一碰局域网设备配对广播：无需手输 6 位 PIN，另一台打开 AURALIS 的手机一贴即完成双向绑定。 */
+    fun startHcePairBroadcast(activity: Activity?, context: Context) {
+        isExclusiveStudioActive = true
+        disableReaderMode(activity)
+        activeOutgoingPayload = null
+        AuralisServer.ensureStarted(context)
+        val localIp = LanNet.localIpv4().firstOrNull()?.ip.orEmpty()
+        activeOutgoingPairPayload = NfcPairPayload(
+            deviceId = AuralisDeviceId.getId(context),
+            deviceName = AuralisDeviceId.getName(context),
+            ip = localIp,
+            port = AuralisServer.PORT,
+            token = AuralisServer.getLanToken(context)
+        )
         if (activity != null) {
             runCatching {
                 val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return@runCatching
@@ -284,6 +355,7 @@ object NfcSongShareManager {
 
     fun stopHceBroadcast(activity: Activity?) {
         activeOutgoingPayload = null
+        activeOutgoingPairPayload = null
         if (activity != null) {
             runCatching {
                 val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return@runCatching
@@ -297,7 +369,7 @@ object NfcSongShareManager {
 
     /**
      * Enables passive NFC Reader Mode whenever AURALIS is in the foreground so touching
-     * a peer phone immediately receives their song card without entering any Receive tab.
+     * a peer phone immediately receives their song card or LAN pair card without entering any Receive tab.
      */
     fun syncForegroundPassiveReceive(activity: Activity?) {
         if (activity == null) return
@@ -305,6 +377,20 @@ object NfcSongShareManager {
             if (!isExclusiveStudioActive) disableReaderMode(activity)
             return
         }
+        enableReaderForTagReceive(activity)
+    }
+
+    /**
+     * 在 NFC 配对弹窗内手动切到「主动扫描模式」（解决两台手机同时点开 NFC 配对弹窗导致卡碰卡读不到的情况）。
+     */
+    fun startActivePairScanMode(activity: Activity?) {
+        if (activity == null || !isNfcEnabled(activity)) return
+        isExclusiveStudioActive = true
+        stopHceBroadcast(activity)
+        enableReaderForTagReceive(activity)
+    }
+
+    private fun enableReaderForTagReceive(activity: Activity) {
         val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return
         val flags = NfcAdapter.FLAG_READER_NFC_A or
             NfcAdapter.FLAG_READER_NFC_B or
@@ -314,12 +400,13 @@ object NfcSongShareManager {
         runCatching {
             adapter.enableReaderMode(activity, { tag: Tag ->
                 try {
-                    val ndef = Ndef.get(tag) ?: return@enableReaderMode
-                    val msg = ndef.cachedNdefMessage ?: run {
-                        ndef.connect()
-                        ndef.ndefMessage.also { runCatching { ndef.close() } }
+                    val msg = readNdefMessageFromTag(tag) ?: return@enableReaderMode
+                    val pairPayload = parsePairNdefMessage(msg)
+                    if (pairPayload != null) {
+                        mainHandler.post { _pendingReceivedPair.value = pairPayload }
+                        return@enableReaderMode
                     }
-                    val parsed = msg?.let { parseNdefMessage(it, strictMusicOnly = true) } ?: return@enableReaderMode
+                    val parsed = parseNdefMessage(msg, strictMusicOnly = true) ?: return@enableReaderMode
                     // Only intercept AURALIS track cards or recognized music URLs; silently ignore unrelated NFC tags
                     mainHandler.post {
                         _pendingReceivedTrack.value = parsed
@@ -329,6 +416,86 @@ object NfcSongShareManager {
                 }
             }, flags, null)
         }
+    }
+
+    /**
+     * 读取 NFC 标签或对端 HCE 模拟卡中的 NDEF：
+     * 优先用系统 Ndef tech；三星/小米/OPPO 等机型读另一台手机的 HCE 时常只暴露 IsoDep，
+     * 因此自动降级走 ISO 7816-4 Type 4 NDEF APDU 直读，跨品牌 100% 稳定读取。
+     */
+    private fun readNdefMessageFromTag(tag: Tag): NdefMessage? {
+        val ndef = Ndef.get(tag)
+        if (ndef != null) {
+            val direct = runCatching {
+                ndef.cachedNdefMessage ?: run {
+                    ndef.connect()
+                    try {
+                        ndef.ndefMessage
+                    } finally {
+                        runCatching { ndef.close() }
+                    }
+                }
+            }.getOrNull()
+            if (direct != null) return direct
+        }
+        val iso = IsoDep.get(tag) ?: return null
+        return runCatching {
+            iso.connect()
+            iso.timeout = 2000
+            try {
+                val rawNdef = readNdefViaApdu { cmd -> iso.transceive(cmd) } ?: return@runCatching null
+                NdefMessage(rawNdef)
+            } finally {
+                runCatching { iso.close() }
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * 纯 ISO 7816-4 NFC Forum Type 4 Tag 读取器（SELECT AID D2760000850101 → SELECT E104 → READ BINARY）。
+     * 与 [Type4NdefTagSession] 完全对称，并可直接由单元测试端到端校验。
+     */
+    internal fun readNdefViaApdu(transceive: (ByteArray) -> ByteArray): ByteArray? {
+        fun isSwOk(resp: ByteArray): Boolean =
+            resp.size >= 2 && resp[resp.size - 2] == 0x90.toByte() && resp[resp.size - 1] == 0x00.toByte()
+
+        val selectAid = byteArrayOf(
+            0x00, 0xA4.toByte(), 0x04, 0x00, 0x07,
+            0xD2.toByte(), 0x76, 0x00, 0x00, 0x85.toByte(), 0x01, 0x01, 0x00
+        )
+        if (!isSwOk(transceive(selectAid))) return null
+
+        val selectNdefFile = byteArrayOf(
+            0x00, 0xA4.toByte(), 0x00, 0x0C, 0x02,
+            0xE1.toByte(), 0x04
+        )
+        if (!isSwOk(transceive(selectNdefFile))) return null
+
+        val readLenCmd = byteArrayOf(0x00, 0xB0.toByte(), 0x00, 0x00, 0x02)
+        val lenResp = transceive(readLenCmd)
+        if (!isSwOk(lenResp) || lenResp.size < 4) return null
+        val nlen = ((lenResp[0].toInt() and 0xFF) shl 8) or (lenResp[1].toInt() and 0xFF)
+        if (nlen <= 0 || nlen > 16 * 1024) return null
+
+        val out = ByteArray(nlen)
+        var read = 0
+        while (read < nlen) {
+            val offset = 2 + read
+            val chunk = (nlen - read).coerceAtMost(200)
+            val cmd = byteArrayOf(
+                0x00,
+                0xB0.toByte(),
+                ((offset ushr 8) and 0xFF).toByte(),
+                (offset and 0xFF).toByte(),
+                chunk.toByte()
+            )
+            val r = transceive(cmd)
+            if (!isSwOk(r) || r.size <= 2) return null
+            val payloadLen = (r.size - 2).coerceAtMost(nlen - read)
+            System.arraycopy(r, 0, out, read, payloadLen)
+            read += payloadLen
+        }
+        return out
     }
 
     fun endStudioSession(activity: Activity?) {
@@ -348,8 +515,33 @@ object NfcSongShareManager {
         _lastTapEventAtMs.value = System.currentTimeMillis()
     }
 
+    fun notifyNfcPairCompleted(peerName: String) {
+        _lastNfcPairCompleted.value = System.currentTimeMillis() to peerName
+    }
+
     fun consumeReceivedTrack() {
         _pendingReceivedTrack.value = null
+    }
+
+    fun consumeReceivedPair() {
+        _pendingReceivedPair.value = null
+    }
+
+    fun buildPairNdefMessage(payload: NfcPairPayload): NdefMessage {
+        val mimeRecord = NdefRecord.createMime(MIME_PAIR, payload.toJsonBytes())
+        return NdefMessage(arrayOf(mimeRecord))
+    }
+
+    fun parsePairNdefMessage(message: NdefMessage): NfcPairPayload? {
+        for (rec in message.records) {
+            if (rec.tnf == NdefRecord.TNF_MIME_MEDIA) {
+                val mime = String(rec.type, StandardCharsets.US_ASCII)
+                if (mime.equals(MIME_PAIR, ignoreCase = true)) {
+                    NfcPairPayload.fromJsonBytes(rec.payload)?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     fun buildNdefMessage(payload: NfcTrackSharePayload, includeAuralisRecord: Boolean = true): NdefMessage {
@@ -363,6 +555,7 @@ object NfcSongShareManager {
     }
 
     fun buildOutgoingNdefBytes(): ByteArray {
+        activeOutgoingPairPayload?.let { return buildPairNdefMessage(it).toByteArray() }
         val payload = activeOutgoingPayload ?: return ByteArray(0)
         return buildNdefMessage(payload, includeAuralisRecord = true).toByteArray()
     }
@@ -444,6 +637,11 @@ object NfcSongShareManager {
         } ?: return false
         for (raw in rawMsgs) {
             val msg = raw as? NdefMessage ?: continue
+            val pair = parsePairNdefMessage(msg)
+            if (pair != null) {
+                _pendingReceivedPair.value = pair
+                return true
+            }
             val parsed = parseNdefMessage(msg)
             if (parsed != null) {
                 _pendingReceivedTrack.value = parsed

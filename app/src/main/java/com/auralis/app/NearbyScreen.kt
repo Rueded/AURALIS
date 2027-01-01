@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,7 +66,7 @@ fun NearbyScreen(
 
     // ── 状态 ───────────────────────────────────────────────────
     val discoveredDevices by NsdHelper.discovered.collectAsState()
-    val boundDevices      = remember { mutableStateListOf<BoundDevice>() }
+    val boundDevices      by BoundDeviceStore.observe(context).collectAsState()
     var isScanning        by remember { mutableStateOf(false) }
     // “一起听”当前加入的房主设备（真正的轮询/播放对齐逻辑在 MusicAppScreen 那边做，
     // 这里只负责让用户点按钮来 join/leave）
@@ -80,9 +81,10 @@ fun NearbyScreen(
     var sendResult        by remember { mutableStateOf<String?>(null) }
     var sendSucceeded     by remember { mutableStateOf(false) }
 
-    // 绑定确认
+    // 绑定确认 & NFC 碰一碰配对弹窗
     var deviceToBindDialog by remember { mutableStateOf<DiscoveredDevice?>(null) }
     var showManualDialog   by remember { mutableStateOf(false) }
+    var showNfcPairDialog  by remember { mutableStateOf(false) }
 
     // ── Nearby Connections（不依赖路由器的备用传输）──
     var showNcSheet     by remember { mutableStateOf(false) }
@@ -97,27 +99,35 @@ fun NearbyScreen(
         else android.widget.Toast.makeText(context, context.getString(R.string.nc_err_permission), android.widget.Toast.LENGTH_LONG).show()
     }
     /** 先检查 Google Play 服务 / 蓝牙 / 定位开关，再申请运行时权限，全部就绪后才执行 [action]。 */
-    fun ncRun(action: () -> Unit) {
+    fun ncRun(action: () -> Unit): Boolean {
         val problem = nearbyConnectionsPrecheck(context)
         if (problem != null) {
             android.widget.Toast.makeText(context, problem, android.widget.Toast.LENGTH_LONG).show()
-            return
+            if (!NearbyConnectionsPermissions.bluetoothEnabled(context)) {
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+            return false
         }
         val missing = NearbyConnectionsPermissions.missing(context)
-        if (missing.isEmpty()) action()
-        else { ncPendingAction = action; ncPermLauncher.launch(missing.toTypedArray()) }
+        return if (missing.isEmpty()) {
+            action()
+            true
+        } else {
+            ncPendingAction = action
+            ncPermLauncher.launch(missing.toTypedArray())
+            false
+        }
     }
 
     // ── 初始化 ──────────────────────────────────────────────────
     LaunchedEffect(Unit) {
-        // 读取已绑定列表
-        boundDevices.clear()
-        boundDevices.addAll(BoundDeviceStore.getAll(context))
-        // 启动扫描
-        // 不重复启动，discovery 已在 MusicAppScreen 启动
-// 只刷新一次让 UI 显示 isScanning 状态
+        // 刷新一次让 UI 显示 isScanning 状态，并优先快探已绑定设备 + 扫本网段兜底
         isScanning = true
-        // mDNS 被网络拦截时（校园网/访客网络/部分路由器）扫不到设备，这里同时扫一遍本网段兜底
         scope.launch(Dispatchers.IO) { NsdHelper.scanSubnet(context) }
         delay(4_000)
         isScanning = false
@@ -193,15 +203,50 @@ fun NearbyScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // 若 Google 附近分享正在后台传输，置顶展示可点击恢复的实时进度条
+            item {
+                val ncState by NearbyConnectionsTransport.state.collectAsState()
+                if (ncState.phase == NearbyConnectionsTransport.Phase.CONNECTED && !showNcSheet) {
+                    val pct = (ncState.progress.fraction * 100f).toInt().coerceIn(0, 100)
+                    AuralisGroupCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showNcSheet = true },
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = stringResource(R.string.nc_bg_transfer_banner, pct),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
 
             // ── 不依赖路由器的传输（Google 附近分享）─────────────
             item {
                 NearbyConnectionsEntryCard(
                     onSend = {
-                        scope.launch(Dispatchers.IO) {
-                            allSongs = AppDatabase.getDatabase(context).songDao().getAllSongs().first()
-                            selectedSongs = emptySet()
-                            ncPickingSongs = true
+                        // 先校验蓝牙 / 定位 / 权限，就绪后再进选歌页，彻底杜绝选完一大堆歌才报没开蓝牙被迫重选！
+                        ncRun {
+                            scope.launch(Dispatchers.IO) {
+                                allSongs = AppDatabase.getDatabase(context).songDao().getAllSongs().first()
+                                selectedSongs = emptySet()
+                                ncPickingSongs = true
+                            }
                         }
                     },
                     onReceive = {
@@ -213,40 +258,62 @@ fun NearbyScreen(
                 )
             }
 
-            // ── 局域网安全配对码 ──────────────────────────────
+            // ── 局域网安全配对码 + NFC 碰一碰快捷配对 ──────────────────────────────
             item {
                 var lanPin by remember { mutableStateOf(AuralisServer.getPairingPin(context)) }
                 AuralisGroupCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Filled.Lock, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                stringResource(R.string.lan_pair_pin_label, lanPin),
-                                fontWeight = FontWeight.SemiBold,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                stringResource(R.string.lan_pair_pin_hint),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Lock, null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.lan_pair_pin_label, lanPin),
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    stringResource(R.string.lan_pair_pin_hint),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = {
+                                val (_, newPin) = AuralisServer.rotateCredentials(context)
+                                lanPin = newPin
+                                try {
+                                    NsdHelper.unregister()
+                                    NsdHelper.register(context)
+                                } catch (_: Exception) {}
+                            }) {
+                                Icon(Icons.Filled.Refresh, stringResource(R.string.lan_pair_pin_refresh))
+                            }
                         }
-                        IconButton(onClick = {
-                            val (_, newPin) = AuralisServer.rotateCredentials(context)
-                            lanPin = newPin
-                            try {
-                                NsdHelper.unregister()
-                                NsdHelper.register(context)
-                            } catch (_: Exception) {}
-                        }) {
-                            Icon(Icons.Filled.Refresh, stringResource(R.string.lan_pair_pin_refresh))
+                        if (NfcSongShareManager.isNfcSupported(context)) {
+                            AuralisActionButton(
+                                text = stringResource(R.string.pair_nfc_button),
+                                style = AuralisButtonStyle.TONAL,
+                                pill = true,
+                                height = 36.dp,
+                                leadingIcon = { Icon(Icons.Filled.Nfc, null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    if (!NfcSongShareManager.isNfcEnabled(context)) {
+                                        NfcSongShareManager.openNfcSettings(context)
+                                    } else {
+                                        showNfcPairDialog = true
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
@@ -279,7 +346,7 @@ fun NearbyScreen(
                         }
                         AuralisSwitch(
                             checked = isHosting,
-                            onCheckedChange = { if (it) RoomManager.startHosting() else RoomManager.stopHosting() }
+                            onCheckedChange = { if (it) RoomManager.startHosting(context) else RoomManager.stopHosting(context) }
                         )
                     }
                 }
@@ -299,10 +366,12 @@ fun NearbyScreen(
                 items(boundDevices, key = { it.deviceId }) { bound ->
                     val liveDevice = discoveredDevices.firstOrNull { it.deviceId == bound.deviceId }
                     val isOnline   = liveDevice?.reachable == true
+                    val isHosting  = liveDevice?.hostingRoom == true
                     val isListeningTogether = joinedRoomHost?.deviceId == bound.deviceId
                     BoundDeviceCard(
                         bound      = bound,
                         isOnline   = isOnline,
+                        isHostingRoom = isHosting,
                         isListeningTogether = isListeningTogether,
                         onSend     = {
                             if (liveDevice != null) {
@@ -335,7 +404,6 @@ fun NearbyScreen(
                         },
                         onUnbind   = {
                             BoundDeviceStore.unbind(context, bound.deviceId)
-                            boundDevices.removeAll { it.deviceId == bound.deviceId }
                         },
                         hasCurrent = currentSong != null && isOnline
                     )
@@ -345,7 +413,7 @@ fun NearbyScreen(
 
             // ── 发现的新设备 ───────────────────────────────────
             val newDevices = discoveredDevices.filter { d ->
-                !BoundDeviceStore.isBound(context, d.deviceId)
+                boundDevices.none { it.deviceId == d.deviceId }
             }
 
             item {
@@ -391,10 +459,25 @@ fun NearbyScreen(
         }
     }
 
-    // ── 绑定确认弹窗 ────────────────────────────────────────────
+    // ── 一键请求配对弹窗（支持零输码屏幕确认 + 6 位 PIN 备用回退）────────────────────
     deviceToBindDialog?.let { device ->
+        var usePinMode by remember(device.deviceId) { mutableStateOf(false) }
+        var pinInput by remember(device.deviceId) { mutableStateOf("") }
+        var pairingBusy by remember(device.deviceId) { mutableStateOf(false) }
+        var activeVerifyCode by remember(device.deviceId) { mutableStateOf<String?>(null) }
+        var pairStatusMsg by remember(device.deviceId) { mutableStateOf<String?>(null) }
+        var pairIsError by remember(device.deviceId) { mutableStateOf(false) }
+        var pairJob by remember(device.deviceId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+        DisposableEffect(device.deviceId) {
+            onDispose { pairJob?.cancel() }
+        }
+
         AlertDialog(
-            onDismissRequest = { deviceToBindDialog = null },
+            onDismissRequest = {
+                pairJob?.cancel()
+                deviceToBindDialog = null
+            },
             modifier = Modifier.auralisGlassDialogBorder(),
             shape = RoundedCornerShape(24.dp),
             containerColor = rememberGlassSurfaceStyle(strong = true).fill,
@@ -402,26 +485,304 @@ fun NearbyScreen(
             icon = { Icon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text(stringResource(R.string.bind_device_title)) },
             text  = {
-                Text(stringResource(R.string.bind_device_body, device.deviceName))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        stringResource(R.string.bind_device_body, device.deviceName),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (usePinMode) {
+                        AuralisTextField(
+                            value = pinInput,
+                            onValueChange = { if (it.length <= 6) pinInput = it.filter(Char::isDigit) },
+                            placeholder = stringResource(R.string.lan_pair_pin_input_label),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else if (activeVerifyCode != null) {
+                        val codeDigits = activeVerifyCode!!.toCharArray().joinToString("  ")
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.36f))
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.pair_verify_code_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.4.sp
+                                )
+                                Text(
+                                    text = codeDigits,
+                                    style = MaterialTheme.typography.displaySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(top = 2.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.pair_one_tap_waiting_hint, device.deviceName),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (pairStatusMsg != null && (pairIsError || activeVerifyCode == null)) {
+                        Text(
+                            text = pairStatusMsg!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (pairIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    TextButton(
+                        enabled = !pairingBusy,
+                        onClick = {
+                            usePinMode = !usePinMode
+                            activeVerifyCode = null
+                            pairStatusMsg = null
+                            pairIsError = false
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            text = if (usePinMode) stringResource(R.string.pair_one_tap_action)
+                                else stringResource(R.string.pair_use_pin_instead),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
             },
             confirmButton = {
-            ApplyDialogBlur() // 统一的"背后模糊"（Android 12+），和均衡器对话框一致
-
-                Button(onClick = {
-                    val bound = BoundDevice(
-                        deviceId    = device.deviceId,
-                        displayName = device.deviceName,
-                        lastSeenMs  = System.currentTimeMillis()
+                ApplyDialogBlur()
+                Button(
+                    enabled = !pairingBusy && (!usePinMode || pinInput.length == 6),
+                    onClick = {
+                        pairingBusy = true
+                        pairIsError = false
+                        pairStatusMsg = null
+                        pairJob?.cancel()
+                        pairJob = scope.launch {
+                            if (usePinMode) {
+                                val paired = NsdHelper.connectManually(context, device.host, device.port, pinInput.trim())
+                                pairingBusy = false
+                                if (paired != null && paired.authToken.isNotBlank()) {
+                                    BoundDeviceStore.bind(
+                                        context,
+                                        BoundDevice(
+                                            deviceId = paired.deviceId,
+                                            displayName = paired.deviceName,
+                                            lastSeenMs = System.currentTimeMillis(),
+                                            authToken = paired.authToken,
+                                            lastIp = paired.host
+                                        )
+                                    )
+                                    deviceToBindDialog = null
+                                } else {
+                                    pairIsError = true
+                                    pairStatusMsg = context.getString(R.string.nearby_manual_failed)
+                                }
+                            } else {
+                                val verifyCode = "%03d".format((100..999).random())
+                                val reqId = java.util.UUID.randomUUID().toString().take(12)
+                                activeVerifyCode = verifyCode
+                                val tokenRes = requestOneTapPairing(context, device, reqId, verifyCode)
+                                pairingBusy = false
+                                when (tokenRes.first) {
+                                    "approved" -> {
+                                        val tok = tokenRes.second
+                                        BoundDeviceStore.bind(
+                                            context,
+                                            BoundDevice(
+                                                deviceId = device.deviceId,
+                                                displayName = device.deviceName,
+                                                lastSeenMs = System.currentTimeMillis(),
+                                                authToken = tok,
+                                                lastIp = device.host
+                                            )
+                                        )
+                                        if (tok.isNotBlank()) NsdHelper.updateAuthToken(device.deviceId, tok)
+                                        deviceToBindDialog = null
+                                    }
+                                    "rejected" -> {
+                                        activeVerifyCode = null
+                                        pairIsError = true
+                                        pairStatusMsg = context.getString(R.string.pair_one_tap_rejected, device.deviceName)
+                                    }
+                                    else -> {
+                                        activeVerifyCode = null
+                                        pairIsError = true
+                                        pairStatusMsg = context.getString(R.string.pair_one_tap_timeout)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    if (pairingBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        when {
+                            pairingBusy && !usePinMode -> stringResource(R.string.pair_one_tap_waiting_button)
+                            usePinMode -> stringResource(R.string.action_bind)
+                            else -> stringResource(R.string.pair_one_tap_action)
+                        }
                     )
-                    BoundDeviceStore.bind(context, bound)
-                    boundDevices.clear()
-                    boundDevices.addAll(BoundDeviceStore.getAll(context))
-                    deviceToBindDialog = null
-                }) { Text(stringResource(R.string.action_bind)) }
+                }
             },
             dismissButton = {
-                TextButton(onClick = { deviceToBindDialog = null }) {
+                TextButton(
+                    onClick = {
+                        pairJob?.cancel()
+                        deviceToBindDialog = null
+                    }
+                ) {
                     Text(stringResource(R.string.action_not_now), maxLines = 1, softWrap = false)
+                }
+            }
+        )
+    }
+
+    // ── NFC 碰一碰配对就绪弹窗（支持广播本机 / 主动扫描切换，彻底杜绝双开卡碰卡死锁） ──
+    if (showNfcPairDialog) {
+        val activity = context as? android.app.Activity
+        var nfcScanMode by remember { mutableStateOf(false) }
+        val lastTapAt by NfcSongShareManager.lastTapEventAtMs.collectAsState()
+        val lastCompleted by NfcSongShareManager.lastNfcPairCompleted.collectAsState()
+        val startTapRef = remember { lastTapAt }
+        val startCompletedAtRef = remember { lastCompleted?.first ?: 0L }
+        val pairedPeerName = lastCompleted?.takeIf { it.first > startCompletedAtRef }?.second
+        val tapSucceeded = pairedPeerName != null || lastTapAt > startTapRef
+
+        DisposableEffect(nfcScanMode) {
+            if (nfcScanMode) {
+                NfcSongShareManager.startActivePairScanMode(activity)
+            } else {
+                NfcSongShareManager.startHcePairBroadcast(activity, context)
+            }
+            onDispose { NfcSongShareManager.endStudioSession(activity) }
+        }
+        LaunchedEffect(pairedPeerName, lastTapAt) {
+            if (pairedPeerName != null) {
+                delay(900)
+                showNfcPairDialog = false
+            } else if (lastTapAt > startTapRef) {
+                // 等待最多 1.6 秒接收对端双向回调展示对方名称，超时后自动收起
+                delay(1_600)
+                showNfcPairDialog = false
+            }
+        }
+        // 扫描模式下若对方配对包到达（已被 MusicAppScreen 全局消费并写入 BoundDeviceStore），自动关闭弹窗
+        val initialBoundCount = remember { boundDevices.size }
+        LaunchedEffect(boundDevices.size) {
+            if (nfcScanMode && boundDevices.size > initialBoundCount) {
+                delay(500)
+                showNfcPairDialog = false
+            }
+        }
+
+        val pulseInf = rememberInfiniteTransition(label = "nfcPulse")
+        val pulseScale by pulseInf.animateFloat(
+            initialValue = 0.94f,
+            targetValue = 1.08f,
+            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "nfcPulseScale"
+        )
+
+        AlertDialog(
+            onDismissRequest = { showNfcPairDialog = false },
+            modifier = Modifier.auralisGlassDialogBorder(),
+            shape = RoundedCornerShape(24.dp),
+            containerColor = rememberGlassSurfaceStyle(strong = true).fill,
+            tonalElevation = 0.dp,
+            icon = {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .graphicsLayer {
+                            val s = if (tapSucceeded) 1f else pulseScale
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .clip(CircleShape)
+                        .background(
+                            if (tapSucceeded) Color(0xFF4ADE80).copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (tapSucceeded) Icons.Filled.CheckCircle else Icons.Filled.Nfc,
+                        null,
+                        tint = if (tapSucceeded) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            },
+            title = {
+                Text(
+                    text = when {
+                        pairedPeerName != null -> stringResource(R.string.pair_nfc_paired_done, pairedPeerName)
+                        nfcScanMode -> stringResource(R.string.pair_nfc_scan_title)
+                        else -> stringResource(R.string.pair_nfc_waiting_title)
+                    },
+                    textAlign = TextAlign.Center
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (nfcScanMode) stringResource(R.string.pair_nfc_scan_desc)
+                            else stringResource(R.string.pair_nfc_waiting_desc),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!tapSucceeded) {
+                        AuralisSegmentedTabs(
+                            items = listOf(
+                                stringResource(R.string.pair_nfc_mode_broadcast),
+                                stringResource(R.string.pair_nfc_mode_scan)
+                            ),
+                            selectedIndex = if (nfcScanMode) 1 else 0,
+                            onSelect = { idx -> nfcScanMode = (idx == 1) }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                ApplyDialogBlur()
+                TextButton(onClick = { showNfcPairDialog = false }) {
+                    Text(stringResource(R.string.action_close))
                 }
             }
         )
@@ -429,7 +790,7 @@ fun NearbyScreen(
 
     if (showManualDialog) ManualConnectDialog(onDismiss = { showManualDialog = false })
 
-    // Nearby Connections：发送方先选歌，选好后开始搜索附近设备
+    // Nearby Connections：发送方先选歌，选好后若蓝牙被中途关闭也不清选、不关窗
     if (ncPickingSongs) {
         SongPickerSheet(
             songs      = allSongs,
@@ -442,9 +803,9 @@ fun NearbyScreen(
             onSend     = {
                 val toSend = allSongs.filter { selectedSongs.contains(it.data) }
                 if (toSend.isEmpty()) return@SongPickerSheet
-                ncPickingSongs = false
-                selectedSongs  = emptySet()
                 ncRun {
+                    ncPickingSongs = false
+                    selectedSongs  = emptySet()
                     NearbyConnectionsTransport.startSending(context, toSend)
                     showNcSheet = true
                 }
@@ -476,19 +837,23 @@ fun NearbyScreen(
                 isSending = true
                 sendResult = null
                 sendSucceeded = false
-                scope.launch {
+                // 放到进程级传输协程作用域，防止发送方点返回退出设置页时中断推送！
+                val job = AuralisTransferRuntime.scope.launch {
                     val ok = sendSongs(context, device, toSend, gson)
-                    isSending = false
-                    sendSucceeded = ok
-                    sendResult = if (ok) context.getString(R.string.nearby_sent_waiting_confirm) else context.getString(R.string.transfer_failed_maybe_not_receiving)
-                    if (ok) {
-                        delay(1500)
-                        showSongPicker = false
-                        selectedSongs  = emptySet()
-                        sendResult     = null
-                        sendSucceeded  = false
+                    withContext(Dispatchers.Main) {
+                        isSending = false
+                        sendSucceeded = ok
+                        sendResult = if (ok) context.getString(R.string.nearby_sent_waiting_confirm) else context.getString(R.string.transfer_failed_maybe_not_receiving)
+                        if (ok) {
+                            delay(1500)
+                            showSongPicker = false
+                            selectedSongs  = emptySet()
+                            sendResult     = null
+                            sendSucceeded  = false
+                        }
                     }
                 }
+                job.invokeOnCompletion { /* lifecycle independent of NearbyScreen */ }
             },
             onDismiss = {
                 showSongPicker = false
@@ -506,6 +871,7 @@ fun NearbyScreen(
 private fun BoundDeviceCard(
     bound: BoundDevice,
     isOnline: Boolean,
+    isHostingRoom: Boolean,
     hasCurrent: Boolean,
     isListeningTogether: Boolean,
     onSend: () -> Unit,
@@ -602,11 +968,16 @@ private fun BoundDeviceCard(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    // 一起听：只读跟播对方正在放的歌（不会反过来控制对方）
+                    // 一起听：仅在对方开启「允许一起听」或已加入房间时可点
+                    val canJoinRoom = isOnline && (isHostingRoom || isListeningTogether)
                     AuralisActionButton(
-                        text = if (isListeningTogether) stringResource(R.string.listening_together_active) else stringResource(R.string.listen_along),
+                        text = when {
+                            isListeningTogether -> stringResource(R.string.listening_together_active)
+                            isOnline && !isHostingRoom -> stringResource(R.string.nearby_host_off_label)
+                            else -> stringResource(R.string.listen_along)
+                        },
                         style = if (isListeningTogether) AuralisButtonStyle.PRIMARY else AuralisButtonStyle.TONAL,
-                        enabled = isOnline,
+                        enabled = canJoinRoom,
                         leadingIcon = {
                             Icon(
                                 if (isListeningTogether) Icons.Filled.Headset else Icons.Outlined.Headset,
@@ -696,7 +1067,21 @@ private fun ManualConnectDialog(onDismiss: () -> Unit) {
                         val p = parts.getOrNull(1)?.toIntOrNull() ?: AuralisServer.PORT
                         val dev = NsdHelper.connectManually(context, h, p, pairPin)
                         busy = false
-                        if (dev != null) onDismiss()
+                        if (dev != null) {
+                            if (dev.authToken.isNotBlank()) {
+                                BoundDeviceStore.bind(
+                                    context,
+                                    BoundDevice(
+                                        deviceId = dev.deviceId,
+                                        displayName = dev.deviceName,
+                                        lastSeenMs = System.currentTimeMillis(),
+                                        authToken = dev.authToken,
+                                        lastIp = dev.host
+                                    )
+                                )
+                            }
+                            onDismiss()
+                        }
                         else error = context.getString(R.string.nearby_manual_failed, host.trim())
                     }
                 }
@@ -1212,10 +1597,33 @@ fun IncomingPushDialog(
 // ── 网络操作（suspend） ───────────────────────────────────────────
 
 private val httpClient = OkHttpClient.Builder()
-    .connectTimeout(10, TimeUnit.SECONDS)
-    .readTimeout(120, TimeUnit.SECONDS)
+    .connectionPool(okhttp3.ConnectionPool(8, 2, TimeUnit.MINUTES))
+    .dispatcher(okhttp3.Dispatcher().apply {
+        maxRequests = 16
+        maxRequestsPerHost = 8
+    })
+    .retryOnConnectionFailure(true)
+    .connectTimeout(8, TimeUnit.SECONDS)
+    .readTimeout(90, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
     .build()
+
+/** 将候选地址按 IPv4 优先、去重排序，避免双栈手机走慢速 IPv6 路由器回环。 */
+internal fun resolveTransferHosts(preferredIpv4: String, fallbackIp: String, extraHosts: List<String> = emptyList()): List<String> {
+    val raw = buildList {
+        if (preferredIpv4.isNotBlank()) add(preferredIpv4.trim())
+        if (fallbackIp.isNotBlank()) add(fallbackIp.trim())
+        extraHosts.forEach { if (it.isNotBlank()) add(it.trim()) }
+    }.distinct()
+    val ipv4 = raw.filter { h -> !h.contains(':') && h.all { it.isDigit() || it == '.' } }
+    val others = raw.filter { it !in ipv4 }
+    return ipv4 + others
+}
+
+private fun deviceCandidateHosts(device: DiscoveredDevice): List<String> {
+    val fresh = NsdHelper.currentDevice(device.deviceId) ?: device
+    return resolveTransferHosts("", fresh.host, fresh.altHosts)
+}
 
 /** 一次批量接收的进度。 */
 data class TransferProgress(
@@ -1246,7 +1654,7 @@ fun formatTransferBytes(b: Long): String = when {
 
 /**
  * 一次推送一批歌（只发一条通知，对方只需确认一次）。返回对方是否接受了这次推送。
- * 以前是每首歌单独推送一条：对方要点 N 次"接收"，而且一首传完才开始下一首。
+ * 统一自动优先 IPv4 候选地址，并在请求体附带本机同子网 IPv4（senderIpv4），确保主界面传歌与设置页传歌走完全一致的高速直连链路。
  */
 suspend fun pushSongs(
     context: Context,
@@ -1255,7 +1663,8 @@ suspend fun pushSongs(
     gson: Gson
 ): Boolean = withContext(Dispatchers.IO) {
     try {
-        val existing = songs.filter { java.io.File(it.data).exists() }
+        val freshDevice = NsdHelper.currentDevice(device.deviceId) ?: device
+        val existing = songs.distinctBy { it.data }.filter { java.io.File(it.data).exists() }
         if (existing.isEmpty()) {
             Log.w("NearbyScreen", "要发送的歌曲文件都不存在")
             return@withContext false
@@ -1284,36 +1693,45 @@ suspend fun pushSongs(
             Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
         } else ""
 
-        val body = gson.toJson(
-            PushRequest(
-                senderName     = AuralisDeviceId.getName(context),
-                senderDeviceId = AuralisDeviceId.getId(context),
-                senderIp       = "",                       // 接收方用 TCP 连接的来源地址填写
-                songTitle      = first.title,
-                artist         = first.artist,
-                filename       = items[0].filename,
-                hasLrc         = items[0].hasLrc,
-                coverBase64    = coverB64,
-                items          = items,
-                downloadToken  = AuralisServer.getLanToken(context)
+        val candidates = deviceCandidateHosts(freshDevice)
+        for (targetHost in candidates) {
+            val localIpv4 = LanNet.bestLocalIpv4For(targetHost).orEmpty()
+            val body = gson.toJson(
+                PushRequest(
+                    senderName     = AuralisDeviceId.getName(context),
+                    senderDeviceId = AuralisDeviceId.getId(context),
+                    senderIp       = "",                       // 接收方用 TCP 连接的来源地址填写
+                    songTitle      = first.title,
+                    artist         = first.artist,
+                    filename       = items[0].filename,
+                    hasLrc         = items[0].hasLrc,
+                    coverBase64    = coverB64,
+                    items          = items,
+                    downloadToken  = AuralisServer.getLanToken(context),
+                    senderIpv4     = localIpv4
+                )
             )
-        )
-
-        val req = Request.Builder()
-            .url(NsdHelper.peerUrl(device.host, device.port, "auralis", "push"))
-            .apply {
-                if (device.authToken.isNotBlank()) header(AuralisServer.HEADER_TOKEN, device.authToken)
+            val req = Request.Builder()
+                .url(NsdHelper.peerUrl(targetHost, freshDevice.port, "auralis", "push"))
+                .apply {
+                    if (freshDevice.authToken.isNotBlank()) header(AuralisServer.HEADER_TOKEN, freshDevice.authToken)
+                }
+                .post(body.toRequestBody("application/json".toMediaType()))
+                .build()
+            val result = runCatching {
+                LanNet.clientFor(context, httpClient, targetHost).newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    val accepted = resp.isSuccessful && text.contains("\"ok\":true")
+                    if (!accepted) Log.w("NearbyScreen", "对方没有接受推送 ($targetHost): HTTP ${resp.code} $text")
+                    accepted to resp.isSuccessful
+                }
+            }.getOrNull()
+            if (result != null) {
+                if (result.first) return@withContext true
+                if (result.second) return@withContext false // 对端明确拒绝（如关闭接收），不重复轰炸备用地址
             }
-            .post(body.toRequestBody("application/json".toMediaType()))
-            .build()
-
-        // 要读响应体确认 ok=true（对方关了接收开关时是 200 + ok:false），并关闭响应避免连接泄漏
-        LanNet.clientFor(context, httpClient, device.host).newCall(req).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            val accepted = resp.isSuccessful && text.contains("\"ok\":true")
-            if (!accepted) Log.w("NearbyScreen", "对方没有接受推送: HTTP ${resp.code} $text")
-            accepted
         }
+        false
     } catch (e: Exception) {
         Log.e("NearbyScreen", "推送失败: ${e.javaClass.simpleName}: ${e.message}")
         false
@@ -1324,6 +1742,94 @@ suspend fun pushSongs(
 suspend fun pushSong(context: Context, device: DiscoveredDevice, song: Song, gson: Gson): Boolean =
     pushSongs(context, device, listOf(song), gson)
 
+/** 一键屏幕确认配对：发送配对请求并在最多 45 秒内轮询对端审批状态。返回 ("approved"|"rejected"|"timeout", token)。 */
+suspend fun requestOneTapPairing(
+    context: Context,
+    device: DiscoveredDevice,
+    requestId: String,
+    verifyCode: String
+): Pair<String, String> = withContext(Dispatchers.IO) {
+    val fresh = NsdHelper.currentDevice(device.deviceId) ?: device
+    val hosts = deviceCandidateHosts(fresh)
+    val myId = AuralisDeviceId.getId(context)
+    val myName = AuralisDeviceId.getName(context)
+    val myToken = AuralisServer.getLanToken(context)
+    AuralisServer.ensureStarted(context)
+
+    var activeHost = ""
+    for (host in hosts) {
+        val localIp = LanNet.bestLocalIpv4For(host).orEmpty()
+        val payload = org.json.JSONObject().apply {
+            put("requestId", requestId)
+            put("deviceId", myId)
+            put("deviceName", myName)
+            put("verifyCode", verifyCode)
+            put("requesterIpv4", localIp)
+            put("requesterPort", AuralisServer.PORT)
+            put("requesterToken", myToken)
+        }.toString()
+        val req = Request.Builder()
+            .url(NsdHelper.peerUrl(host, fresh.port, "auralis", "pair", "request"))
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        val sent = runCatching {
+            LanNet.clientFor(context, httpClient, host).newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+        if (sent) {
+            activeHost = host
+            break
+        }
+    }
+    if (activeHost.isBlank()) return@withContext "timeout" to ""
+
+    val client = LanNet.clientFor(context, httpClient, activeHost)
+    val statusUrl = NsdHelper.peerUrl(activeHost, fresh.port, "auralis", "pair", "status")
+        .newBuilder().addQueryParameter("requestId", requestId).build()
+    val deadline = System.currentTimeMillis() + 45_000L
+    while (System.currentTimeMillis() < deadline && isActive) {
+        delay(650L)
+        val poll = runCatching {
+            client.newCall(Request.Builder().url(statusUrl).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                org.json.JSONObject(resp.body?.string().orEmpty())
+            }
+        }.getOrNull() ?: continue
+        when (poll.optString("status")) {
+            "approved" -> return@withContext "approved" to poll.optString("token")
+            "rejected" -> return@withContext "rejected" to ""
+            "expired" -> return@withContext "timeout" to ""
+        }
+    }
+    "timeout" to ""
+}
+
+/** NFC 碰一碰配对成功后，回连对端登记本机 Token，实现 0.5 秒双向免密绑定。 */
+suspend fun completeNfcPairReciprocal(
+    context: Context,
+    pair: NfcSongShareManager.NfcPairPayload
+): Boolean = withContext(Dispatchers.IO) {
+    val targetIp = NsdHelper.normalizeLanHost(pair.ip)
+        .ifBlank { NsdHelper.currentDevice(pair.deviceId)?.host.orEmpty() }
+    if (targetIp.isBlank() || pair.token.isBlank()) return@withContext false
+    AuralisServer.ensureStarted(context)
+    val localIp = LanNet.bestLocalIpv4For(targetIp).orEmpty()
+    val payload = org.json.JSONObject().apply {
+        put("deviceId", AuralisDeviceId.getId(context))
+        put("deviceName", AuralisDeviceId.getName(context))
+        put("requesterIpv4", localIp)
+        put("requesterPort", AuralisServer.PORT)
+        put("requesterToken", AuralisServer.getLanToken(context))
+    }.toString()
+    val req = Request.Builder()
+        .url(NsdHelper.peerUrl(targetIp, pair.port, "auralis", "pair", "nfc"))
+        .header(AuralisServer.HEADER_TOKEN, pair.token)
+        .post(payload.toRequestBody("application/json".toMediaType()))
+        .build()
+    runCatching {
+        LanNet.clientFor(context, httpClient, targetIp).newCall(req).execute().use { it.isSuccessful }
+    }.getOrDefault(false)
+}
+
 /** 把选中的歌曲一次性通知给对方；对方确认后会自己来我这里拉取。 */
 suspend fun sendSongs(
     context: Context,
@@ -1332,12 +1838,19 @@ suspend fun sendSongs(
     gson: Gson
 ): Boolean = pushSongs(context, device, songs, gson)
 
-/** 同时下载几首。局域网里单个连接常常跑不满带宽（尤其是很多小文件时握手/写入占比高），3 路并发是个稳妥的折中。 */
-private const val DOWNLOAD_CONCURRENCY = 3
+/** 同时下载路数：4 路并发可稳定打满 5GHz Wi-Fi 吞吐，兼顾闪存写入压力。 */
+private const val DOWNLOAD_CONCURRENCY = 4
+
+/** 生产-消费异步写盘队列用的数据块。 */
+private class TransferChunk(val data: ByteArray, val length: Int)
+private val CHUNK_EOF = TransferChunk(ByteArray(0), -1)
 
 /**
- * 批量接收：最多 [DOWNLOAD_CONCURRENCY] 首并发下载，整体按"字节"汇报进度。
- * 单首失败会自动重试一次，且不会影响其他歌曲。
+ * 批量接收：
+ * - 前台服务 + TransferLocks 全程保活，退后台/息屏不断流不降速；
+ * - 优先使用发送方附带的同子网 IPv4（失败自动回退 senderIp），避免 IPv6 路由器回环减速；
+ * - 4 路并发 + 异步网络读/MediaStore FUSE 写解耦（2MB 缓冲队列 + 512KB 输出缓冲）；
+ * - 失败支持 HTTP Range 断点续传重试，不必从 0 重下。
  */
 suspend fun downloadBatch(
     context: Context,
@@ -1346,29 +1859,56 @@ suspend fun downloadBatch(
     onProgress: (TransferProgress) -> Unit
 ): BatchResult = withContext(Dispatchers.IO) {
     val items = push.allItems()
-    val client = LanNet.clientFor(context, httpClient, push.senderIp)
-    TransferLocks.acquire(context, 30 * 60 * 1000L)   // 传输期间保持 CPU/Wi-Fi 不休眠
+    val hostCandidates = resolveTransferHosts(push.senderIpv4, push.senderIp)
+    val initialHost = hostCandidates.firstOrNull().orEmpty()
+    val activeHostRef = java.util.concurrent.atomic.AtomicReference(initialHost)
+    val clientCache = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
+    fun clientForHost(h: String): OkHttpClient =
+        clientCache.getOrPut(h) { LanNet.clientFor(context, httpClient, h) }
+
+    AuralisTransferRuntime.beginSession(
+        context,
+        context.getString(R.string.lan_transfer_receiving_count, 1, items.size)
+    )
     val readNs  = java.util.concurrent.atomic.AtomicLong(0L)
     val writeNs = java.util.concurrent.atomic.AtomicLong(0L)
 
-    // 总大小优先用对方推送里带的 size（不依赖 HTTP 响应头，进度条永远可靠）；
-    // 旧版发送方没有 size 时，拿到响应头的 Content-Length 再补上。
     val totalBytes = java.util.concurrent.atomic.AtomicLong(items.sumOf { it.size.coerceAtLeast(0L) })
     val bytes      = java.util.concurrent.atomic.AtomicLong(0L)
     val done       = java.util.concurrent.atomic.AtomicInteger(0)
     val failed     = java.util.concurrent.atomic.AtomicInteger(0)
     val startNs    = System.nanoTime()
     val lastEmitNs = java.util.concurrent.atomic.AtomicLong(0L)
+    val lastSpeedSampleNs = java.util.concurrent.atomic.AtomicLong(startNs)
+    val lastSpeedSampleBytes = java.util.concurrent.atomic.AtomicLong(0L)
+    val smoothedSpeedBps = java.util.concurrent.atomic.AtomicLong(0L)
 
-    // 进度回调最多每 100ms 一次。以前每读 16KB 就写一次 Compose 状态，
-    // 大文件时每秒几千次状态写入，没必要，还会让界面刷新节奏很不均匀。
     fun emit(force: Boolean = false) {
         val now = System.nanoTime()
-        if (!force && now - lastEmitNs.get() < 100_000_000L) return
+        if (!force && now - lastEmitNs.get() < 120_000_000L) return
         lastEmitNs.set(now)
-        val elapsed = (now - startNs) / 1_000_000_000.0
-        val speed = if (elapsed > 0.5) (bytes.get() / elapsed).toLong() else 0L
-        onProgress(TransferProgress(done.get(), items.size, failed.get(), bytes.get(), totalBytes.get(), speed))
+        val curBytes = bytes.get().coerceAtLeast(0L)
+        val dtNs = now - lastSpeedSampleNs.get()
+        if (dtNs >= 450_000_000L) {
+            val dBytes = (curBytes - lastSpeedSampleBytes.get()).coerceAtLeast(0L)
+            val inst = (dBytes * 1_000_000_000.0 / dtNs).toLong()
+            val prev = smoothedSpeedBps.get()
+            val ema = if (prev <= 0L) inst else ((prev * 0.45) + (inst * 0.55)).toLong()
+            smoothedSpeedBps.set(ema)
+            lastSpeedSampleNs.set(now)
+            lastSpeedSampleBytes.set(curBytes)
+        }
+        val speed = smoothedSpeedBps.get().takeIf { it > 0L } ?: run {
+            val elapsed = (now - startNs) / 1_000_000_000.0
+            if (elapsed > 0.35) (curBytes / elapsed).toLong() else 0L
+        }
+        val p = TransferProgress(done.get(), items.size, failed.get(), curBytes, totalBytes.get(), speed)
+        onProgress(p)
+        AuralisTransferRuntime.updateProgress(
+            label = context.getString(R.string.lan_transfer_receiving_count, minOf(done.get() + 1, items.size), items.size),
+            fraction = if (p.determinate) p.fraction else -1f,
+            speedBps = speed
+        )
     }
 
     emit(force = true)
@@ -1382,18 +1922,29 @@ suspend fun downloadBatch(
                     try {
                         val counted = java.util.concurrent.atomic.AtomicBoolean(item.size > 0)
                         var ok = false
-                        for (attempt in 1..2) {
+                        val orderedHosts = buildList {
+                            val cur = activeHostRef.get()
+                            if (cur.isNotBlank()) add(cur)
+                            hostCandidates.forEach { if (it !in this) add(it) }
+                        }
+                        var hostIdx = 0
+                        for (attempt in 1..3) {
                             if (!isActive) break
+                            val host = orderedHosts.getOrElse(hostIdx) { initialHost }
                             ok = downloadOne(
-                                context, client, push.senderIp, item, saveFolder, counted,
+                                context, clientForHost(host), host, item, saveFolder, counted,
                                 downloadToken = push.downloadToken,
                                 onBytes = { delta -> bytes.addAndGet(delta); emit() },
                                 onTotal = { add -> totalBytes.addAndGet(add) },
                                 readNs = readNs, writeNs = writeNs
                             )
-                            if (ok) break
-                            Log.w("NearbyScreen", "第 $attempt 次下载失败: ${item.filename}")
-                            delay(500)
+                            if (ok) {
+                                activeHostRef.set(host)
+                                break
+                            }
+                            Log.w("NearbyScreen", "第 $attempt 次下载失败 ($host): ${item.filename}")
+                            if (orderedHosts.size > 1) hostIdx = (hostIdx + 1) % orderedHosts.size
+                            delay(400)
                         }
                         if (ok) done.incrementAndGet() else failed.incrementAndGet()
                         emit(force = true)
@@ -1404,7 +1955,7 @@ suspend fun downloadBatch(
             }.awaitAll()
         }
     } finally {
-        TransferLocks.release()   // 无论成功、失败还是被取消都要释放
+        AuralisTransferRuntime.endSession(context)
     }
 
     emit(force = true)
@@ -1412,12 +1963,17 @@ suspend fun downloadBatch(
     val mb = bytes.get() / 1048576.0
     val rn = readNs.get().toDouble(); val wn = writeNs.get().toDouble()
     Log.i("NearbyPerf", "共 ${"%.1f".format(mb)}MB 用时 ${"%.1f".format(wall)}s 平均 ${"%.1f".format(if (wall > 0) mb / wall else 0.0)}MB/s " +
-        "等待数据 ${"%.0f".format(rn / (rn + wn + 1) * 100)}% 写存储 ${"%.0f".format(wn / (rn + wn + 1) * 100)}% 并发 $DOWNLOAD_CONCURRENCY")
+        "等待数据 ${"%.0f".format(rn / (rn + wn + 1) * 100)}% 写存储 ${"%.0f".format(wn / (rn + wn + 1) * 100)}% 并发 $DOWNLOAD_CONCURRENCY host=${activeHostRef.get()}")
     BatchResult(done.get(), failed.get())
 }
 
-/** 下载一首（含歌词）。失败返回 false，并把已经计入进度的字节数扣回去，方便重试。 */
-private fun downloadOne(
+/**
+ * 下载一首（含歌词）：
+ * - 网络读取（256KB）与 MediaStore FUSE 写入（512KB BufferedOutputStream）解耦到双线程队列（8×256KB = 2MB），
+ *   闪存写抖动不再拖慢 TCP 接收窗口；
+ * - 单曲内部支持 HTTP Range 断点续传重试（若中途断连直接从已写字节续下）。
+ */
+private suspend fun downloadOne(
     context: Context,
     client: OkHttpClient,
     host: String,
@@ -1435,16 +1991,13 @@ private fun downloadOne(
     var pendingUri: android.net.Uri? = null
     var gotBytes = 0L
     return try {
-        // 只取文件名部分，防止对方发来带 ../ 的恶意路径
         val filename = java.io.File(item.filename).name
         if (host.isBlank() || filename.isBlank()) {
             Log.e(tag, "下载参数无效: host='$host' filename='$filename'")
             return false
         }
-        // 用 HttpUrl 拼地址：文件名里的空格/#/?/%/中文都会被正确编码
         fun urlFor(name: String) = NsdHelper.peerUrl(host, AuralisServer.PORT, "auralis", "download", name)
 
-        // ── 音频：通过 MediaStore 写入（不需要存储写权限，插入后系统媒体库自动可见）──
         val audioCollection = android.provider.MediaStore.Audio.Media
             .getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val relPath = android.os.Environment.DIRECTORY_MUSIC + "/"
@@ -1474,39 +2027,95 @@ private fun downloadOne(
                 ?: throw java.io.IOException("MediaStore 拒绝创建 $filename")
             pendingUri = uri
 
-            val dlReq = Request.Builder().url(urlFor(filename)).apply {
-                if (downloadToken.isNotBlank()) header(AuralisServer.HEADER_TOKEN, downloadToken)
-            }.build()
-            client.newCall(dlReq).execute().use { resp ->
-                if (!resp.isSuccessful) throw java.io.IOException("对方返回 HTTP ${resp.code}")
-                val body = resp.body ?: throw java.io.IOException("对方返回空内容")
-                val len = body.contentLength()
-                if (len > 0 && totalCounted.compareAndSet(false, true)) onTotal(len)
-
-                val buffer = ByteArray(64 * 1024)
-                val rawOut = resolver.openOutputStream(uri) ?: throw java.io.IOException("无法写入 $uri")
-                // OkHttp 的 read() 每次最多只给 8KB，直接写到 MediaStore/FUSE 就是每 8KB 一次系统调用；
-                // 包一层 256KB 的缓冲，把小块攒成大块再写，写存储这一段会快很多。
-                val output = java.io.BufferedOutputStream(rawOut, 256 * 1024)
-                body.byteStream().use { input ->
-                    output.use { out ->
-                        while (true) {
-                            val r0 = System.nanoTime()
-                            val read = input.read(buffer)
-                            val r1 = System.nanoTime()
-                            if (read == -1) break
-                            out.write(buffer, 0, read)
-                            readNs.addAndGet(r1 - r0)
-                            writeNs.addAndGet(System.nanoTime() - r1)
-                            gotBytes += read
-                            onBytes(read.toLong())
-                        }
-                        val f0 = System.nanoTime()
-                        out.flush()
-                        writeNs.addAndGet(System.nanoTime() - f0)
+            val rawOut = resolver.openOutputStream(uri) ?: throw java.io.IOException("无法写入 $uri")
+            val output = java.io.BufferedOutputStream(rawOut, 512 * 1024)
+            output.use { out ->
+                var expectedTotal = item.size.takeIf { it > 0L } ?: -1L
+                var writtenTotal = 0L
+                var resumeTries = 0
+                while (true) {
+                    val reqBuilder = Request.Builder().url(urlFor(filename)).apply {
+                        if (downloadToken.isNotBlank()) header(AuralisServer.HEADER_TOKEN, downloadToken)
+                        if (writtenTotal > 0L) header("Range", "bytes=$writtenTotal-")
                     }
+                    val needMore = try {
+                        client.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (!resp.isSuccessful) throw java.io.IOException("对方返回 HTTP ${resp.code}")
+                            // 若请求断点续传但旧版对端返回 200，需要抛错走外层干净重建，避免文件拼接错位
+                            if (writtenTotal > 0L && resp.code != 206) {
+                                throw java.io.IOException("对端不支持断点续传 (HTTP ${resp.code})")
+                            }
+                            val body = resp.body ?: throw java.io.IOException("对方返回空内容")
+                            val contentLen = body.contentLength()
+                            if (writtenTotal == 0L && contentLen > 0L) {
+                                if (expectedTotal <= 0L) expectedTotal = contentLen
+                                if (totalCounted.compareAndSet(false, true)) onTotal(contentLen)
+                            }
+
+                            val queue = java.util.concurrent.ArrayBlockingQueue<TransferChunk>(8)
+                            val writeError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+                            coroutineScope {
+                                val writer = launch(Dispatchers.IO) {
+                                    try {
+                                        while (true) {
+                                            val chunk = queue.take()
+                                            if (chunk === CHUNK_EOF) break
+                                            val w0 = System.nanoTime()
+                                            out.write(chunk.data, 0, chunk.length)
+                                            writeNs.addAndGet(System.nanoTime() - w0)
+                                        }
+                                    } catch (t: Throwable) {
+                                        writeError.set(t)
+                                        queue.clear()
+                                    }
+                                }
+                                try {
+                                    body.byteStream().use { input ->
+                                        while (true) {
+                                            writeError.get()?.let { throw it }
+                                            val buf = ByteArray(256 * 1024)
+                                            var filled = 0
+                                            // 尽量填满一个 256KB 块（或读到 EOF），减少跨线程入队频率
+                                            while (filled < buf.size) {
+                                                val r0 = System.nanoTime()
+                                                val n = input.read(buf, filled, buf.size - filled)
+                                                readNs.addAndGet(System.nanoTime() - r0)
+                                                if (n == -1) break
+                                                filled += n
+                                                writtenTotal += n
+                                                gotBytes += n
+                                                onBytes(n.toLong())
+                                                if (filled >= 64 * 1024) break // 64KB+ 立即交给写盘线程，保持低延迟流水线
+                                            }
+                                            if (filled == 0) break
+                                            queue.put(TransferChunk(buf, filled))
+                                        }
+                                    }
+                                } finally {
+                                    queue.put(CHUNK_EOF)
+                                    writer.join()
+                                }
+                            }
+                            writeError.get()?.let { throw it }
+                            expectedTotal > 0L && writtenTotal < expectedTotal
+                        }
+                    } catch (ioe: java.io.IOException) {
+                        if (writtenTotal > 0L && expectedTotal > 0L && writtenTotal < expectedTotal && resumeTries < 2) {
+                            resumeTries++
+                            Log.w(tag, "断点续传 ${item.filename} ($writtenTotal/$expectedTotal) 第 $resumeTries 次")
+                            delay(350)
+                            true
+                        } else {
+                            throw ioe
+                        }
+                    }
+                    if (!needMore) break
                 }
+                val f0 = System.nanoTime()
+                out.flush()
+                writeNs.addAndGet(System.nanoTime() - f0)
             }
+
             resolver.update(uri, android.content.ContentValues().apply {
                 put(android.provider.MediaStore.Audio.Media.IS_PENDING, 0)
             }, null, null)
@@ -1536,7 +2145,7 @@ private fun downloadOne(
     } catch (e: Exception) {
         Log.e(tag, "下载失败 ${item.filename}: ${e.javaClass.simpleName}: ${e.message}")
         pendingUri?.let { try { resolver.delete(it, null, null) } catch (_: Exception) {} }
-        if (gotBytes > 0) onBytes(-gotBytes)   // 把这次尝试已经计入的进度扣掉，重试才不会超过 100%
+        if (gotBytes > 0) onBytes(-gotBytes)
         false
     }
 }
@@ -1544,8 +2153,9 @@ private fun downloadOne(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NearbyShareQuickSheet(
-    song: Song,
-    onDismiss: () -> Unit
+    songs: List<Song>,
+    onDismiss: () -> Unit,
+    onSentSuccess: (() -> Unit)? = null
 ) {
     val sheetGlass = rememberGlassSurfaceStyle(strong = true)
     ModalBottomSheet(
@@ -1563,24 +2173,65 @@ fun NearbyShareQuickSheet(
                 .padding(16.dp)
                 .navigationBarsPadding()
         ) {
-            NearbyShareQuickContent(song = song, onDismiss = onDismiss)
+            NearbyShareQuickContent(
+                songs = songs,
+                onDismiss = onDismiss,
+                onSentSuccess = onSentSuccess
+            )
         }
     }
 }
 
 @Composable
 fun NearbyShareQuickContent(
-    song: Song,
-    onDismiss: () -> Unit
+    song: Song?,
+    onDismiss: () -> Unit,
+    showHeader: Boolean = true,
+    onOpenNearbyManager: (() -> Unit)? = null
+) {
+    NearbyShareQuickContent(
+        songs = listOfNotNull(song),
+        onDismiss = onDismiss,
+        showHeader = showHeader,
+        onOpenNearbyManager = onOpenNearbyManager
+    )
+}
+
+@Composable
+fun NearbyShareQuickContent(
+    songs: List<Song>,
+    onDismiss: () -> Unit,
+    showHeader: Boolean = true,
+    onOpenNearbyManager: (() -> Unit)? = null,
+    onSentSuccess: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val gson = remember { Gson() }
     val discoveredDevices by NsdHelper.discovered.collectAsState()
-    val boundDevices = remember { BoundDeviceStore.getAll(context) }
+    val boundDevices by BoundDeviceStore.observe(context).collectAsState()
     var sendingTo by remember { mutableStateOf<String?>(null) }
     var resultMsg by remember { mutableStateOf<String?>(null) }
     var resultOk by remember { mutableStateOf(false) }
+
+    val localSongs = remember(songs) {
+        songs.filter {
+            !it.data.startsWith("http://", ignoreCase = true) &&
+                !it.data.startsWith("https://", ignoreCase = true)
+        }
+    }
+    val totalBatchBytes = remember(localSongs) {
+        localSongs.sumOf { runCatching { java.io.File(it.data).length() }.getOrDefault(0L) }
+    }
+    val subtitleText = when {
+        localSongs.size > 1 -> stringResource(
+            R.string.nearby_share_batch_subtitle,
+            localSongs.size,
+            formatTransferBytes(totalBatchBytes)
+        )
+        localSongs.size == 1 -> "${localSongs.first().title} · ${localSongs.first().artist}"
+        else -> ""
+    }
 
     // 合并在线设备（绑定的在前）
     val onlineDevices = remember(discoveredDevices, boundDevices) {
@@ -1592,116 +2243,191 @@ fun NearbyShareQuickContent(
     }
 
     val deviceCardGlass = rememberGlassSurfaceStyle(strong = false)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-    ) {
+    val contentModifier = if (showHeader) {
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Column(modifier = contentModifier) {
+        if (showHeader) {
             AuralisSheetHeader(
                 title = stringResource(R.string.share_to_nearby_device),
-                subtitle = "${song.title} · ${song.artist}",
+                subtitle = subtitleText,
                 onClose = onDismiss
             )
             Spacer(Modifier.height(14.dp))
+        }
 
-            if (onlineDevices.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center
+        if (localSongs.isEmpty()) {
+            AuralisModalGroup {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.connect_send_local_only_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                    Text(
+                        text = stringResource(R.string.connect_send_local_only_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.64f)
+                    )
+                }
+            }
+            return@Column
+        }
+
+        if (onlineDevices.isEmpty()) {
+            AuralisModalGroup {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         stringResource(R.string.no_nearby_devices_detail),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodySmall
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AuralisActionButton(
+                            text = stringResource(R.string.dlna_scan_action),
+                            style = AuralisButtonStyle.TONAL,
+                            height = 34.dp,
+                            pill = true,
+                            onClick = {
+                                NsdHelper.startDiscovery(context)
+                                scope.launch(Dispatchers.IO) { NsdHelper.scanSubnet(context) }
+                            }
+                        )
+                        if (onOpenNearbyManager != null) {
+                            AuralisActionButton(
+                                text = stringResource(R.string.connect_manage_nearby_devices),
+                                style = AuralisButtonStyle.PRIMARY,
+                                height = 34.dp,
+                                pill = true,
+                                onClick = {
+                                    onDismiss()
+                                    onOpenNearbyManager()
+                                }
+                            )
+                        }
+                    }
                 }
-            } else {
-                onlineDevices.forEach { device ->
-                    val isBound = boundDevices.any { it.deviceId == device.deviceId }
-                    val isSending = sendingTo == device.deviceId
+            }
+        } else {
+            if (!showHeader && subtitleText.isNotBlank()) {
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.64f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+            onlineDevices.forEach { device ->
+                val isBound = boundDevices.any { it.deviceId == device.deviceId }
+                val isSending = sendingTo == device.deviceId
 
-                    Surface(
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = deviceCardGlass.fill,
+                    border = BorderStroke(0.75.dp, deviceCardGlass.border)
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        color = deviceCardGlass.fill,
-                        border = BorderStroke(0.75.dp, deviceCardGlass.border)
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Filled.PhoneAndroid, null,
-                                modifier = Modifier.size(24.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(device.deviceName, fontWeight = FontWeight.Medium)
-                                    if (isBound) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer
-                                        ) {
-                                            Text(
-                                                stringResource(R.string.bound_label),
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
+                        Icon(
+                            Icons.Filled.PhoneAndroid, null,
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(device.deviceName, fontWeight = FontWeight.Medium)
+                                if (isBound) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            stringResource(R.string.bound_label),
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
                                     }
                                 }
-                                Text(
-                                    device.host,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
-                            if (isSending) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                FilledTonalButton(
-                                    onClick = {
-                                        sendingTo = device.deviceId
-                                        resultMsg = null
-                                        resultOk = false
-                                        scope.launch {
-                                            val ok = pushSong(context, device, song, gson)
+                            Text(
+                                device.host,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (isSending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            FilledTonalButton(
+                                onClick = {
+                                    sendingTo = device.deviceId
+                                    resultMsg = null
+                                    resultOk = false
+                                    AuralisTransferRuntime.scope.launch {
+                                        val ok = pushSongs(context, device, localSongs, gson)
+                                        withContext(Dispatchers.Main) {
                                             sendingTo = null
                                             resultOk = ok
-                                            resultMsg = if (ok) context.getString(R.string.pushed_to_device, device.deviceName)
-                                            else context.getString(R.string.push_failed)
-                                            if (ok) delay(1500)
-                                            if (ok) onDismiss()
+                                            resultMsg = if (ok) {
+                                                if (localSongs.size > 1) context.getString(R.string.nearby_sent_waiting_confirm)
+                                                else context.getString(R.string.pushed_to_device, device.deviceName)
+                                            } else context.getString(R.string.push_failed)
+                                            if (ok) {
+                                                onSentSuccess?.invoke()
+                                                delay(1200)
+                                                onDismiss()
+                                            }
                                         }
-                                    },
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Icon(Icons.Filled.Send, null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(stringResource(R.string.action_send))
-                                }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Filled.Send, null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    if (localSongs.size > 1) stringResource(R.string.send_count_label, localSongs.size)
+                                    else stringResource(R.string.action_send)
+                                )
                             }
                         }
                     }
                 }
             }
+        }
 
-            resultMsg?.let {
-                Spacer(Modifier.height(8.dp))
-                Text(it, color = if (resultOk) Color(0xFF4ADE80) else MaterialTheme.colorScheme.error)
-            }
+        resultMsg?.let {
             Spacer(Modifier.height(8.dp))
+            Text(it, color = if (resultOk) Color(0xFF4ADE80) else MaterialTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(8.dp))
     }
 }

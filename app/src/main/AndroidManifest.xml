@@ -126,6 +126,11 @@
             <intent-filter>
                 <action android:name="android.nfc.action.NDEF_DISCOVERED" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.auralis.pair" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
+                <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="auralis" android:host="share" />
             </intent-filter>
         </activity>
@@ -154,6 +159,11 @@
 
         <service
             android:name=".SyncService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <service
+            android:name=".LanTransferService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 

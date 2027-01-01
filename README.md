@@ -20,9 +20,9 @@ Bit-perfect · DSD (DoP) · 音频链路自检 · 多源歌词 · 局域网互�
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
-[Bit-perfect](#bit-perfect-无损输出) · [截图](#截图) · [特性](#特性) · [v16.0 更新](#更新日志) · [快速开始](#快速开始) · [工作原理](#工作原理) · [构建](#从源码构建) · [常见问题](#常见问题) · [贡献](#参与贡献)
+[Bit-perfect](#bit-perfect-无损输出) · [截图](#截图) · [特性](#特性) · [v16.1 更新](#更新日志) · [快速开始](#快速开始) · [工作原理](#工作原理) · [构建](#从源码构建) · [常见问题](#常见问题) · [贡献](#参与贡献)
 
-<img src="docs/screenshots/land.jpg" width="860" alt="AURALIS">
+<img src="docs/screenshots/new/landscape.jpeg" width="860" alt="AURALIS">
 
 </div>
 
@@ -100,26 +100,31 @@ flowchart LR
 ## 截图
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/fullscreen.jpg" width="250" alt="播放页"><br><sub>播放页</sub></td><td align="center"><img src="docs/screenshots/lyrics.jpg" width="250" alt="歌词页"><br><sub>歌词页</sub></td><td align="center"><img src="docs/screenshots/main.jpg" width="250" alt="曲库"><br><sub>曲库</sub></td></tr>
-<tr><td align="center"><img src="docs/screenshots/audiochain.jpg" width="250" alt="音频链路自检"><br><sub>音频链路自检</sub></td><td align="center"><img src="docs/screenshots/details.jpg" width="250" alt="歌曲详情"><br><sub>歌曲详情</sub></td><td align="center"><img src="docs/screenshots/spek.jpg" width="250" alt="全曲频谱分析"><br><sub>全曲频谱分析</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/potrait.jpeg" width="250" alt="播放页"><br><sub>播放页</sub></td><td align="center"><img src="docs/screenshots/new/lyrics.jpeg" width="250" alt="歌词页"><br><sub>歌词页</sub></td><td align="center"><img src="docs/screenshots/new/main.jpeg" width="250" alt="曲库"><br><sub>曲库</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/songInfo.jpeg" width="250" alt="歌曲详情与信号链路"><br><sub>歌曲详情与信号链路</sub></td><td align="center"><img src="docs/screenshots/new/eq.jpeg" width="250" alt="Audio DSP Console"><br><sub>Audio DSP Console</sub></td><td align="center"><img src="docs/screenshots/new/shareCard.jpeg" width="250" alt="音乐分享卡片"><br><sub>音乐分享卡片</sub></td></tr>
 </table>
 
 <details>
-<summary><b>更多截图（唱片封面、均衡器、Nearby 互传、歌手与统计、横屏多种背景）</b></summary>
+<summary><b>更多截图（全屏 Studio EQ、Crossfeed、唱片封面、歌手与统计、横屏多种背景）</b></summary>
 
 <br>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/vinyl.jpg" width="240" alt="唱片封面"><br><sub>唱片封面</sub></td><td align="center"><img src="docs/screenshots/eq.jpg" width="240" alt="均衡器"><br><sub>均衡器</sub></td><td align="center"><img src="docs/screenshots/nearby.jpg" width="240" alt="Nearby 互传"><br><sub>Nearby 互传</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/vinylPotrait.jpeg" width="240" alt="唱片封面"><br><sub>唱片封面</sub></td><td align="center"><img src="docs/screenshots/new/artist.jpeg" width="240" alt="歌手详情"><br><sub>歌手详情</sub></td><td align="center"><img src="docs/screenshots/new/ListeningHistory.jpeg" width="240" alt="年度听歌统计"><br><sub>年度听歌统计</sub></td></tr>
 </table>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/artist.jpg" width="280" alt="歌手详情"><br><sub>歌手详情</sub></td><td align="center"><img src="docs/screenshots/history.jpg" width="280" alt="年度听歌统计"><br><sub>年度听歌统计</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/dspConsole10band.jpeg" width="400" alt="全屏 Studio EQ（10 段母带台）"><br><sub>全屏 Studio EQ（10 段母带台）</sub></td><td align="center"><img src="docs/screenshots/new/dspConsoleParametric.jpeg" width="400" alt="全屏 Studio EQ（N 段参量）"><br><sub>全屏 Studio EQ（N 段参量）</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/crossfeed.jpeg" width="400" alt="耳机交叉馈电（Crossfeed）"><br><sub>耳机交叉馈电（Crossfeed）</sub></td><td align="center"><img src="docs/screenshots/new/vinylLandscape.jpeg" width="400" alt="横屏唱片封面"><br><sub>横屏唱片封面</sub></td></tr>
 </table>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/horizon_land.jpg" width="400" alt="横屏歌词页（律动地平线）"><br><sub>横屏歌词页（律动地平线）</sub></td><td align="center"><img src="docs/screenshots/stardust_land.jpg" width="400" alt="横屏歌词页（星云微粒）"><br><sub>横屏歌词页（星云微粒）</sub></td></tr>
-<tr><td align="center"><img src="docs/screenshots/vinyl_land.jpg" width="400" alt="横屏唱片封面"><br><sub>横屏唱片封面</sub></td><td align="center"><img src="docs/screenshots/oled_land.jpg" width="400" alt="横屏纯黑 OLED"><br><sub>横屏纯黑 OLED</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/albumMesh.jpeg" width="400" alt="横屏歌词页（专辑流体光晕）"><br><sub>横屏歌词页（专辑流体光晕）</sub></td><td align="center"><img src="docs/screenshots/new/reactiveHorizon.jpeg" width="400" alt="横屏歌词页（律动地平线）"><br><sub>横屏歌词页（律动地平线）</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/stardust.jpeg" width="400" alt="横屏歌词页（星云微粒）"><br><sub>横屏歌词页（星云微粒）</sub></td><td align="center"><img src="docs/screenshots/new/oled.jpeg" width="400" alt="横屏纯黑 OLED"><br><sub>横屏纯黑 OLED</sub></td></tr>
+</table>
+
+<table>
+<tr><td align="center"><img src="docs/screenshots/audiochain.jpg" width="240" alt="音频链路自检"><br><sub>音频链路自检</sub></td><td align="center"><img src="docs/screenshots/spek.jpg" width="240" alt="全曲频谱分析"><br><sub>全曲频谱分析</sub></td><td align="center"><img src="docs/screenshots/nearby.jpg" width="240" alt="Nearby 互传"><br><sub>Nearby 互传</sub></td></tr>
 </table>
 
 </details>
@@ -177,9 +182,11 @@ flowchart LR
 
 ## 更新日志
 
-完整的 `v13.6`、`v14.0`、`v15.0`、`v15.1`、`v15.3` 与 `v16.0` 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**。
+完整的 `v13.6`、`v14.0`、`v15.0`、`v15.1`、`v15.3`、`v16.0` 与 `v16.1` 更新记录见 **[CHANGELOG.md](CHANGELOG.md)**。
 
-> **`v16.0` 核心亮点**：全新 **三层 Liquid Glass 视觉体系与平板/手机横竖屏平滑空间过渡**；发烧 DSP 升级 **真 N 段 PEQ / 精确 AutoEQ、左右声道平衡与单声道混音、140ms 无爆音微淡入淡出、分设备安全音量记忆、变速不变调与 432Hz 调音**；新增 **全曲波形进度条与高潮标记点磁吸微震**、**乐理百科分类墙（曲风/情绪/语种/BPM）与可点击标签直达**、**歌词搜歌与罗马音注音**、**热评/简介与相似歌曲推荐**；上线 **多区域免 Key 国际化元数据与歌词路由（Auto / Global / CN：LRCLIB · Deezer · iTunes · MusicBrainz · Wikipedia）**，并升级 3 页 v16.0 新手引导。
+> **`v16.1` 核心亮点**：专业母带级 **Pro DSP Studio 全屏横屏 EQ**（64-bit Vicanek 匹配 Biquad + 10 段级联去耦、真实双轨 Pre+Post 实时频谱 RTA、统一 ±18 dB 母带纵轴、A/B 盲测、Auto-Gain、窄屏自适应）；**AURALIS Connect v2 三合一互联中心 + AURALIS Cloud Relay 跨公网加密互控**（内置 `cloud-relay/` Cloudflare Workers 一键免费部署、AES-256-GCM 端到端加密、LAN 优先/5G 自动接管、LAN 对端/本机双向曲库 6 维排序与整列无损串流、硬件档位吸附百分比音量条）；**Listen Along v2**（支持 LAN 无损串流 + 异地 Cloud 本机曲库同步、持久化记忆与静默刷新）；**4 路并发高速传歌 + NFC 碰一碰 `IsoDep` 跨品牌直读与 0ms 响应式双向绑定**；**自定义全屏底栏**、**跨设备听歌历史精准累加 + 0ms 实时云恢复**，以及 `%`/`#`/`?` 特殊字符文件名播放修复。
+
+> **`v16.0` 核心亮点**：全新 **三层 Liquid Glass 视觉体系与平板/手机横竖屏平滑空间过渡**；发烧 DSP 2.0（真 N 段设备绑定 PEQ / 精确 AutoEQ、左右声道平衡与单声道混音、140ms 无爆音微淡入淡出、分设备安全音量记忆、变速不变调与 432Hz 调音）；新增 **全曲波形进度条与高潮标记点磁吸微震**、**乐理百科分类墙（曲风/情绪/语种/BPM）与可点击标签直达**、**歌词搜歌与罗马音注音**、**热评/简介与相似歌曲推荐**；上线 **多区域免 Key 国际化元数据与歌词路由（Auto / Global / CN：LRCLIB · Deezer · iTunes · MusicBrainz · Wikipedia）**。
 
 > **`v15.3` 核心亮点**：新增 **NFC 碰一碰音乐名片 & 歌词配方直传**（动态 HCE、全时被动收歌、NTAG 贴纸写入与本地库封面匹配）、**Bit-Perfect `DIRECT` 点亮灯与三段式链路拓扑**、**1080×1440 听音报告长图与歌曲 Bit-Perfect 印章**、独立注册的 **Glance 2.0 `2×2` 海报与横幅小组件**、**Smart Mixes 多列 Bento 网格 & 主页标签排序/显隐**，统一弹窗头部/背景虚化、收敛常驻歌词设置（无歌词可用且自动置灰显示项）、修复全屏频谱图展开与滑动边界，并上线关于页 **权限透明清单**（移除 `RECORD_AUDIO`）。
 

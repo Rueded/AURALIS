@@ -54,6 +54,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // 沉浸状态栏：默认隐藏，需要时从顶部下滑临时唤出（不占布局空间）
+        // 显式声明全屏延伸至挖孔区，防止 OEM ROM（MIUI/HyperOS/OneUI）仅对 Release APK 启用挖孔黑边兼容偏移
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.isAppearanceLightStatusBars = false

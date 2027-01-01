@@ -1,0 +1,12 @@
+name = "auralis-cloud-relay"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[durable_objects]
+bindings = [
+  { name = "RELAY_ROOMS", class_name = "AuralisRelayRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AuralisRelayRoom"]

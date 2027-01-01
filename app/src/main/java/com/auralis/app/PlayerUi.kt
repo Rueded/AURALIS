@@ -1287,6 +1287,7 @@ fun MiniLyricTicker(
     var containerW by remember { mutableIntStateOf(0) }
     var layout by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     var offsetPx by remember(text) { mutableFloatStateOf(0f) }
+    val currentPosProvider by rememberUpdatedState(positionProvider)
 
     LaunchedEffect(text, words, lineStartMs, lineDurationMs, containerW, layout) {
         val l = layout ?: return@LaunchedEffect
@@ -1302,7 +1303,7 @@ fun MiniLyricTicker(
         val d = lineDurationMs.coerceAtLeast(1500L)
         while (isActive) {
             withFrameNanos { }
-            val pos = positionProvider()
+            val pos = currentPosProvider()
             val target: Float = if (words != null && words.isNotEmpty()) {
                 var chars = 0
                 var charPos = 0f
@@ -1436,11 +1437,12 @@ fun WordSyncText(
     fontSizeSp: Float,
     modifier: Modifier = Modifier
 ) {
-    var pos by remember(words) { mutableLongStateOf(positionProvider()) }
+    val currentPosProvider by rememberUpdatedState(positionProvider)
+    var pos by remember(words) { mutableLongStateOf(currentPosProvider()) }
     LaunchedEffect(words) {
         while (isActive) {
             withFrameNanos { }
-            pos = positionProvider()
+            pos = currentPosProvider()
         }
     }
     val text = buildAnnotatedString {
@@ -1748,12 +1750,15 @@ fun ArtistChips(
     onArtistClick: (String) -> Unit,
     compact: Boolean = false,
     maxVisible: Int = 2,
-    maxChipWidth: androidx.compose.ui.unit.Dp = 150.dp
+    maxChipWidth: androidx.compose.ui.unit.Dp = 150.dp,
+    expanded: Boolean? = null,
+    onExpandChange: ((Boolean) -> Unit)? = null
 ) {
     val artists = artist.split("/").map { it.trim() }.filter { it.isNotEmpty() }
     if (artists.isEmpty()) return
-    var expanded by remember(artist) { mutableStateOf(false) }
-    val shown = if (expanded || artists.size <= maxVisible) artists else artists.take(maxVisible)
+    var localExpanded by remember(artist) { mutableStateOf(false) }
+    val isExpanded = expanded ?: localExpanded
+    val shown = if (isExpanded || artists.size <= maxVisible) artists else artists.take(maxVisible)
     val hidden = artists.size - shown.size
     val c = controlColors()
 
@@ -1795,7 +1800,9 @@ fun ArtistChips(
     }
     if (hidden > 0) {
         TextButton(
-            onClick = { expanded = true },
+            onClick = {
+                if (onExpandChange != null) onExpandChange(true) else localExpanded = true
+            },
             modifier = Modifier.height(PLAYER_CHIP_HEIGHT),
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
         ) {
@@ -1823,7 +1830,8 @@ fun ToolIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
-    tint: Color? = null
+    tint: Color? = null,
+    iconRotation: Float = 0f
 ) {
     val c = controlColors()
     val tooltipState = rememberTooltipState()
@@ -1855,7 +1863,9 @@ fun ToolIconButton(
             Icon(
                 icon,
                 contentDescription = description,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = iconRotation },
                 tint = tint ?: if (selected) c.selectedContent else c.content
             )
         }
@@ -2004,24 +2014,32 @@ fun PlayerTitleSection(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     onSpecClick: (() -> Unit)? = null,
-    alignStart: Boolean = false
+    alignStart: Boolean = false,
+    artistsExpanded: Boolean? = null,
+    onArtistsExpandedChange: ((Boolean) -> Unit)? = null
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = if (alignStart) Alignment.Start else Alignment.CenterHorizontally
     ) {
-        Text(
-            title,
-            style = if (compact) MaterialTheme.typography.headlineSmall
-            else MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            textAlign = if (alignStart) TextAlign.Start else TextAlign.Center,
+        // Box 负责满宽居中，Text 本身不加 fillMaxWidth()，彻底规避 Compose basicMarquee + fillMaxWidth 导致短歌名偏左/偏右不居中的 Bug
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (compact) 12.dp else 24.dp)
-                .basicMarquee(velocity = 30.dp, initialDelayMillis = 1500)
-        )
+                .padding(horizontal = if (compact) 12.dp else 24.dp),
+            contentAlignment = if (alignStart) Alignment.CenterStart else Alignment.Center
+        ) {
+            Text(
+                title,
+                style = if (compact) MaterialTheme.typography.headlineSmall
+                else MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = if (alignStart) TextAlign.Start else TextAlign.Center,
+                modifier = Modifier.basicMarquee(velocity = 30.dp, initialDelayMillis = 1500)
+            )
+        }
         Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
         FlowRow(
             modifier = Modifier
@@ -2030,7 +2048,13 @@ fun PlayerTitleSection(
             horizontalArrangement = Arrangement.spacedBy(4.dp, if (alignStart) Alignment.Start else Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
         ) {
-            ArtistChips(artist = artist, onArtistClick = onArtistClick, compact = compact)
+            ArtistChips(
+                artist = artist,
+                onArtistClick = onArtistClick,
+                compact = compact,
+                expanded = artistsExpanded,
+                onExpandChange = onArtistsExpandedChange
+            )
             if (spec != null) {
                 Spacer(Modifier.width(4.dp))
                 AudioSpecBadges(spec, onClick = onSpecClick)
@@ -2222,18 +2246,42 @@ fun Modifier.verticalFadeEdges(fraction: Float = 0.14f): Modifier = this
     }
 
 /** 左右边缘渐隐：胶囊横滚栏边缘自然过渡。 */
-fun Modifier.horizontalFadeEdges(fraction: Float = 0.08f): Modifier = this
-    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        drawRect(
-            brush = Brush.horizontalGradient(
-                0f to Color.Transparent, fraction to Color.Black,
-                1f - fraction to Color.Black, 1f to Color.Transparent
-            ),
-            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
-        )
-    }
+/** 横向边缘柔和渐隐（支持左右独立控制渐隐比例，避免滚动到最左端时首项文字被误淡出砍半）。 */
+fun Modifier.horizontalFadeEdges(
+    startFraction: Float,
+    endFraction: Float
+): Modifier = if (startFraction <= 0f && endFraction <= 0f) {
+    this
+} else {
+    this
+        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val s = startFraction.coerceIn(0f, 0.45f)
+            val e = endFraction.coerceIn(0f, 0.45f)
+            val stops = buildList {
+                if (s > 0f) {
+                    add(0f to Color.Transparent)
+                    add(s to Color.Black)
+                } else {
+                    add(0f to Color.Black)
+                }
+                if (e > 0f) {
+                    add(1f - e to Color.Black)
+                    add(1f to Color.Transparent)
+                } else {
+                    add(1f to Color.Black)
+                }
+            }.toTypedArray()
+            drawRect(
+                brush = Brush.horizontalGradient(*stops),
+                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+            )
+        }
+}
+
+fun Modifier.horizontalFadeEdges(fraction: Float = 0.08f): Modifier =
+    horizontalFadeEdges(startFraction = fraction, endFraction = fraction)
 
 /** 顶栏可自动收起的输出设备胶囊：切换/接入设备时展开 3.5 秒提示，随后平滑收起成小图标，点击打开音频输出设备切换面板。 */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -2246,12 +2294,12 @@ fun CollapsibleOutputDevicePill(
 ) {
     val context = LocalContext.current
     val audioRoute by PlaybackService.audioRouteState.collectAsState()
-    val availableOutputs by PlaybackService.availableOutputsState.collectAsState()
     val bpStatus by PlaybackService.bitPerfectStatus.collectAsState()
-    val showRoute = audioRoute.routeType != AudioRouteType.SPEAKER ||
-        bpStatus.active ||
-        availableOutputs.any { it.routeType != AudioRouteType.SPEAKER }
-    if (!showRoute) return
+    val discoveredPeers by NsdHelper.discovered.collectAsState()
+    val hasConnectPeer = remember(discoveredPeers) {
+        discoveredPeers.any { it.reachable && it.authToken.isNotBlank() }
+    }
+    val isExternalRoute = audioRoute.routeType != AudioRouteType.SPEAKER || bpStatus.active
 
     val autoKey = "${audioRoute.deviceKey}_${bpStatus.active}"
     var lastAutoExpandedKey by remember { mutableStateOf("") }
@@ -2260,15 +2308,21 @@ fun CollapsibleOutputDevicePill(
     LaunchedEffect(autoKey, reExpandTick) {
         if (lastAutoExpandedKey == autoKey && reExpandTick == 0) return@LaunchedEffect
         lastAutoExpandedKey = autoKey
-        expanded = true
-        kotlinx.coroutines.delay(3500)
-        expanded = false
+        if (isExternalRoute) {
+            expanded = true
+            kotlinx.coroutines.delay(3500)
+            expanded = false
+        }
     }
     val showLabel = expanded && !forceCompact
 
     val cc = controlColors()
     val emeraldLive = Color(0xFF4ADE80)
-    val dotColor = if (bpStatus.active) emeraldLive else Color(0xFF81C784)
+    val dotColor = when {
+        bpStatus.active || hasConnectPeer -> emeraldLive
+        isExternalRoute -> Color(0xFF81C784)
+        else -> Color.White.copy(alpha = 0.42f)
+    }
     val routeIcon = when (audioRoute.routeType) {
         AudioRouteType.USB_DAC -> Icons.Filled.Usb
         AudioRouteType.BLUETOOTH -> Icons.Filled.BluetoothAudio
@@ -2392,7 +2446,8 @@ fun CollapsibleOutputDevicePill(
 fun OutputDeviceSheetContent(
     onDismiss: () -> Unit,
     onOpenEq: (() -> Unit)? = null,
-    onOpenAudioSettings: (() -> Unit)? = null
+    onOpenAudioSettings: (() -> Unit)? = null,
+    showConnectSection: Boolean = true
 ) {
     val context = LocalContext.current
     val audioRoute by PlaybackService.audioRouteState.collectAsState()
@@ -2421,13 +2476,11 @@ fun OutputDeviceSheetContent(
     val boundProfiles = remember(availableOutputs, audioRoute.deviceKey) {
         DeviceEqProfileStore.getAllProfiles(context)
     }
-
-    val activeIcon = when (audioRoute.routeType) {
-        AudioRouteType.USB_DAC -> Icons.Filled.Usb
-        AudioRouteType.BLUETOOTH -> Icons.Filled.BluetoothAudio
-        AudioRouteType.WIRED -> Icons.Filled.Headphones
-        AudioRouteType.SPEAKER -> Icons.Filled.Speaker
+    val discoveredPeers by NsdHelper.discovered.collectAsState()
+    val onlinePeerCount = remember(discoveredPeers) {
+        discoveredPeers.count { it.reachable && it.authToken.isNotBlank() }
     }
+    var activeOutputTab by remember { mutableIntStateOf(0) } // 0 = This Device, 1 = Connect & Cast
 
     Column(modifier = Modifier.fillMaxWidth()) {
         AuralisSheetHeader(
@@ -2451,81 +2504,50 @@ fun OutputDeviceSheetContent(
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = stringResource(R.string.output_sheet_subtitle),
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.62f)
+        Spacer(Modifier.height(10.dp))
+
+        val secondTabLabel = if (showConnectSection) {
+            if (onlinePeerCount > 0) {
+                "${stringResource(R.string.output_tab_connect_cast)} · $onlinePeerCount"
+            } else {
+                stringResource(R.string.output_tab_connect_cast)
+            }
+        } else {
+            stringResource(R.string.output_tab_dlna_cast)
+        }
+        AuralisSegmentedTabs(
+            items = listOf(
+                stringResource(R.string.output_tab_this_device),
+                secondTabLabel
+            ),
+            selectedIndex = activeOutputTab,
+            onSelect = { activeOutputTab = it }
         )
+
         Spacer(Modifier.height(12.dp))
 
+        // Unified scrollable body so neither local outputs, AURALIS Connect controls, nor DLNA can ever collide or clip!
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 270.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val isAutoSelected = preferredDeviceId == null
-            AuralisModalGroup(
-                selected = isAutoSelected,
-                onClick = {
-                    PlaybackService.instance?.selectOutputDevice(null)
-                    Toast.makeText(context, context.getString(R.string.output_route_auto_toast), Toast.LENGTH_SHORT).show()
-                }
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = if (isAutoSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f),
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.output_route_auto),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.94f)
-                        )
-                        Text(
-                            text = stringResource(R.string.output_route_auto_desc),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.62f)
-                        )
-                    }
-                    if (isAutoSelected) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            availableOutputs.forEach { endpoint ->
-                val isSelected = preferredDeviceId == endpoint.id
-                val icon = when (endpoint.routeType) {
-                    AudioRouteType.USB_DAC -> Icons.Filled.Usb
-                    AudioRouteType.BLUETOOTH -> Icons.Filled.BluetoothAudio
-                    AudioRouteType.WIRED -> Icons.Filled.Headphones
-                    AudioRouteType.SPEAKER -> Icons.Filled.Speaker
-                }
-                val hasBoundEq = boundProfiles.containsKey(endpoint.deviceKey)
-                val capsParts = listOfNotNull(
-                    endpoint.ratesSummary.takeIf { it.isNotBlank() },
-                    endpoint.bitsSummary.takeIf { it.isNotBlank() },
-                    if (hasBoundEq) stringResource(R.string.output_route_eq_bound) else null
+            if (activeOutputTab == 0) {
+                Text(
+                    text = stringResource(R.string.output_sheet_subtitle),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.62f)
                 )
+
+                val isAutoSelected = preferredDeviceId == null
                 AuralisModalGroup(
-                    selected = isSelected,
-                    onClick = { PlaybackService.instance?.selectOutputDevice(endpoint.id) }
+                    selected = isAutoSelected,
+                    onClick = {
+                        PlaybackService.instance?.selectOutputDevice(null)
+                        Toast.makeText(context, context.getString(R.string.output_route_auto_toast), Toast.LENGTH_SHORT).show()
+                    }
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2533,31 +2555,25 @@ fun OutputDeviceSheetContent(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = icon,
+                            imageVector = Icons.Filled.AutoAwesome,
                             contentDescription = null,
-                            tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f),
+                            tint = if (isAutoSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f),
                             modifier = Modifier.size(19.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = endpoint.displayName,
+                                text = stringResource(R.string.output_route_auto),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White.copy(alpha = 0.94f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = Color.White.copy(alpha = 0.94f)
                             )
-                            if (capsParts.isNotEmpty()) {
-                                Text(
-                                    text = capsParts.joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.62f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = stringResource(R.string.output_route_auto_desc),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.62f)
+                            )
                         }
-                        if (isSelected) {
+                        if (isAutoSelected) {
                             Icon(
                                 imageVector = Icons.Filled.CheckCircle,
                                 contentDescription = null,
@@ -2567,184 +2583,245 @@ fun OutputDeviceSheetContent(
                         }
                     }
                 }
-            }
-        }
 
-        Spacer(Modifier.height(10.dp))
-        // DLNA / UPnP 局域网网络播放器投屏区
-        AuralisModalGroup {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.Cast, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = stringResource(R.string.dlna_section_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                availableOutputs.forEach { endpoint ->
+                    val isSelected = preferredDeviceId == endpoint.id
+                    val icon = when (endpoint.routeType) {
+                        AudioRouteType.USB_DAC -> Icons.Filled.Usb
+                        AudioRouteType.BLUETOOTH -> Icons.Filled.BluetoothAudio
+                        AudioRouteType.WIRED -> Icons.Filled.Headphones
+                        AudioRouteType.SPEAKER -> Icons.Filled.Speaker
                     }
-                    TextButton(
-                        enabled = !dlnaScanning,
-                        onClick = { sheetScope.launch { DlnaCastManager.discoverRenderers(context) } },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = if (dlnaScanning) stringResource(R.string.dlna_scanning) else stringResource(R.string.dlna_scan_action),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1
-                        )
-                    }
-                }
-                if (dlnaActive != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.dlna_casting_to, dlnaActive?.friendlyName.orEmpty(), dlnaTitle.orEmpty()),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                sheetScope.launch {
-                                    if (dlnaPaused) DlnaCastManager.resumeActive() else DlnaCastManager.pauseActive()
-                                    dlnaPaused = !dlnaPaused
-                                }
-                            },
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(if (dlnaPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, modifier = Modifier.size(16.dp))
-                        }
-                        IconButton(
-                            onClick = { sheetScope.launch { DlnaCastManager.stopCast(); dlnaPaused = false } },
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(Icons.Filled.Stop, stringResource(R.string.action_close), modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-                if (dlnaRenderers.isEmpty() && !dlnaScanning) {
-                    Text(
-                        text = stringResource(R.string.dlna_none_found),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    val hasBoundEq = boundProfiles.containsKey(endpoint.deviceKey)
+                    val capsParts = listOfNotNull(
+                        endpoint.ratesSummary.takeIf { it.isNotBlank() },
+                        endpoint.bitsSummary.takeIf { it.isNotBlank() },
+                        if (hasBoundEq) stringResource(R.string.output_route_eq_bound) else null
                     )
-                } else {
-                    dlnaRenderers.forEach { renderer ->
-                        val isCasting = dlnaActive?.udn == renderer.udn
+                    AuralisModalGroup(
+                        selected = isSelected,
+                        onClick = { PlaybackService.instance?.selectOutputDevice(endpoint.id) }
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    val snap = PlaybackService.instance?.currentTrackSnapshot()
-                                    if (snap == null) {
-                                        Toast.makeText(context, context.getString(R.string.dlna_no_active_song), Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        sheetScope.launch {
-                                            DlnaCastManager.castSong(context, renderer, snap)
-                                                .onSuccess {
-                                                    dlnaPaused = false
-                                                    PlaybackService.instance?.pauseForExternalCast()
-                                                    Toast.makeText(context, context.getString(R.string.dlna_cast_success, renderer.friendlyName), Toast.LENGTH_SHORT).show()
-                                                }
-                                                .onFailure { err ->
-                                                    Toast.makeText(context, context.getString(R.string.dlna_cast_failed, err.message ?: ""), Toast.LENGTH_LONG).show()
-                                                }
-                                        }
-                                    }
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Filled.Speaker, null, tint = if (isCasting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(19.dp)
+                            )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(renderer.friendlyName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (renderer.manufacturer.isNotBlank()) {
-                                    Text("${renderer.manufacturer} · ${renderer.host}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(
+                                    text = endpoint.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (capsParts.isNotEmpty()) {
+                                    Text(
+                                        text = capsParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.62f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
-                            if (isCasting) Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
-            }
-        }
 
-        Spacer(Modifier.height(10.dp))
-        AuralisModalGroup(
-            onClick = { PlaybackService.openSystemOutputSwitcher(context) }
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.SpeakerGroup,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.output_route_system_switcher),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White.copy(alpha = 0.94f)
-                    )
-                    Text(
-                        text = stringResource(R.string.output_route_system_switcher_desc),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.62f)
-                    )
+                AuralisModalGroup(
+                    onClick = { PlaybackService.openSystemOutputSwitcher(context) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SpeakerGroup,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.output_route_system_switcher),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.94f)
+                            )
+                            Text(
+                                text = stringResource(R.string.output_route_system_switcher_desc),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.62f)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.45f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
-                Icon(
-                    imageVector = Icons.Filled.ChevronRight,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.45f),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
 
-        if (onOpenEq != null || onOpenAudioSettings != null) {
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (onOpenEq != null) {
-                    AuralisActionButton(
-                        text = stringResource(R.string.output_route_open_eq),
-                        style = AuralisButtonStyle.TONAL,
-                        leadingIcon = { Icon(Icons.Filled.Equalizer, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        onClick = { onDismiss(); onOpenEq() },
-                        modifier = Modifier.weight(1f)
-                    )
+                if (onOpenEq != null || onOpenAudioSettings != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onOpenEq != null) {
+                            AuralisActionButton(
+                                text = stringResource(R.string.output_route_open_eq),
+                                style = AuralisButtonStyle.TONAL,
+                                leadingIcon = { Icon(Icons.Filled.Equalizer, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = { onDismiss(); onOpenEq() },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (onOpenAudioSettings != null) {
+                            AuralisActionButton(
+                                text = stringResource(R.string.output_route_open_settings),
+                                style = AuralisButtonStyle.TONAL,
+                                leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = { onDismiss(); onOpenAudioSettings() },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
-                if (onOpenAudioSettings != null) {
-                    AuralisActionButton(
-                        text = stringResource(R.string.output_route_open_settings),
-                        style = AuralisButtonStyle.TONAL,
-                        leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        onClick = { onDismiss(); onOpenAudioSettings() },
-                        modifier = Modifier.weight(1f)
-                    )
+            } else {
+                // Tab 1: Home includes AURALIS Connect + DLNA; FullScreenPlayer keeps pure DLNA (Connect lives in the dedicated bottom Hub)
+                if (showConnectSection) {
+                    AuralisConnectSection()
+                }
+
+                AuralisModalGroup {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Filled.Cast, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = stringResource(R.string.dlna_section_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            TextButton(
+                                enabled = !dlnaScanning,
+                                onClick = { sheetScope.launch { DlnaCastManager.discoverRenderers(context) } },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (dlnaScanning) stringResource(R.string.dlna_scanning) else stringResource(R.string.dlna_scan_action),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (dlnaActive != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.dlna_casting_to, dlnaActive?.friendlyName.orEmpty(), dlnaTitle.orEmpty()),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        sheetScope.launch {
+                                            if (dlnaPaused) DlnaCastManager.resumeActive() else DlnaCastManager.pauseActive()
+                                            dlnaPaused = !dlnaPaused
+                                        }
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(if (dlnaPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    onClick = { sheetScope.launch { DlnaCastManager.stopCast(); dlnaPaused = false } },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Filled.Stop, stringResource(R.string.action_close), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                        if (dlnaRenderers.isEmpty() && !dlnaScanning) {
+                            Text(
+                                text = stringResource(R.string.dlna_none_found),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            dlnaRenderers.forEach { renderer ->
+                                val isCasting = dlnaActive?.udn == renderer.udn
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            val snap = PlaybackService.instance?.currentTrackSnapshot()
+                                            if (snap == null) {
+                                                Toast.makeText(context, context.getString(R.string.dlna_no_active_song), Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                sheetScope.launch {
+                                                    DlnaCastManager.castSong(context, renderer, snap)
+                                                        .onSuccess {
+                                                            dlnaPaused = false
+                                                            PlaybackService.instance?.pauseForExternalCast()
+                                                            Toast.makeText(context, context.getString(R.string.dlna_cast_success, renderer.friendlyName), Toast.LENGTH_SHORT).show()
+                                                        }
+                                                        .onFailure { err ->
+                                                            Toast.makeText(context, context.getString(R.string.dlna_cast_failed, err.message ?: ""), Toast.LENGTH_LONG).show()
+                                                        }
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Filled.Speaker, null, tint = if (isCasting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(renderer.friendlyName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (renderer.manufacturer.isNotBlank()) {
+                                            Text(renderer.manufacturer, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        }
+                                    }
+                                    if (isCasting) Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

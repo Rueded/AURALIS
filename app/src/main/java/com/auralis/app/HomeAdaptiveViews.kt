@@ -74,6 +74,11 @@ object HomeTabPrefs {
         return _state as StateFlow<HomeTabConfig>
     }
 
+    /** 云端恢复后强制从 SharedPreferences 重新加载并推送给所有订阅界面。 */
+    fun reload(context: Context) {
+        _state.value = load(context)
+    }
+
     fun load(context: Context): HomeTabConfig {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val rawOrder = prefs.getString(KEY_ORDER, null).orEmpty()
@@ -124,6 +129,123 @@ object HomeTabPrefs {
 
     fun resetDefault(context: Context) {
         save(context, HomeTabConfig(order = HomeTabId.entries.toList(), hidden = emptySet()))
+    }
+}
+
+/** 全屏播放器底部快捷工具栏项（支持自定义排序、显示/隐藏与收起态常驻数量）。 */
+enum class PlayerToolId(
+    val titleRes: Int,
+    val icon: ImageVector
+) {
+    FAVORITE(R.string.player_tool_favorite, Icons.Filled.Favorite),
+    EQ(R.string.player_tool_eq, Icons.Filled.Equalizer),
+    CONNECT(R.string.player_tool_connect, Icons.Filled.Devices),
+    SPEED(R.string.player_tool_speed, Icons.Filled.Speed),
+    AB_LOOP(R.string.player_tool_ab_loop, Icons.Filled.Repeat),
+    REVIEWS_SIMILAR(R.string.reviews_similar_title, Icons.Filled.Forum),
+    SLEEP_TIMER(R.string.action_timer, Icons.Filled.NightsStay)
+}
+
+data class PlayerToolsConfig(
+    val order: List<PlayerToolId>,
+    val hidden: Set<PlayerToolId>,
+    val pinnedCount: Int = 3
+) {
+    val visible: List<PlayerToolId>
+        get() = order.filter { it !in hidden }.ifEmpty { listOf(PlayerToolId.FAVORITE) }
+
+    val safePinnedCount: Int
+        get() = pinnedCount.coerceIn(2, 4)
+
+    val pinned: List<PlayerToolId>
+        get() = visible.take(safePinnedCount)
+
+    val extra: List<PlayerToolId>
+        get() = visible.drop(safePinnedCount)
+}
+
+object PlayerToolsPrefs {
+    private const val PREFS = "MusicSyncPrefs"
+    private const val KEY_ORDER = "player_tools_order_v1"
+    private const val KEY_HIDDEN = "player_tools_hidden_v1"
+    private const val KEY_PINNED = "player_tools_pinned_count_v1"
+
+    private val _state = MutableStateFlow<PlayerToolsConfig?>(null)
+
+    fun observe(context: Context): StateFlow<PlayerToolsConfig> {
+        if (_state.value == null) {
+            _state.value = load(context)
+        }
+        @Suppress("UNCHECKED_CAST")
+        return _state as StateFlow<PlayerToolsConfig>
+    }
+
+    /** 云端恢复后强制从 SharedPreferences 重新加载并推送给全屏播放器与设置页。 */
+    fun reload(context: Context) {
+        _state.value = load(context)
+    }
+
+    internal fun parseOrder(rawOrder: String): List<PlayerToolId> {
+        val parsed = rawOrder.split(',').mapNotNull { token ->
+            PlayerToolId.entries.firstOrNull { it.name == token.trim() }
+        }.distinct()
+        val missing = PlayerToolId.entries.filter { it !in parsed }
+        return parsed + missing
+    }
+
+    internal fun parseHidden(rawHidden: String): Set<PlayerToolId> {
+        return rawHidden.split(',').mapNotNull { token ->
+            PlayerToolId.entries.firstOrNull { it.name == token.trim() }
+        }.toSet()
+    }
+
+    fun load(context: Context): PlayerToolsConfig {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val order = parseOrder(prefs.getString(KEY_ORDER, null).orEmpty())
+        val hidden = parseHidden(prefs.getString(KEY_HIDDEN, null).orEmpty())
+        val pinnedCount = prefs.getInt(KEY_PINNED, 3).coerceIn(2, 4)
+        return PlayerToolsConfig(order = order, hidden = hidden, pinnedCount = pinnedCount)
+    }
+
+    private fun save(context: Context, cfg: PlayerToolsConfig) {
+        val safe = cfg.copy(
+            order = (cfg.order.distinct() + PlayerToolId.entries.filter { it !in cfg.order }),
+            pinnedCount = cfg.pinnedCount.coerceIn(2, 4)
+        )
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_ORDER, safe.order.joinToString(",") { it.name })
+            .putString(KEY_HIDDEN, safe.hidden.joinToString(",") { it.name })
+            .putInt(KEY_PINNED, safe.pinnedCount)
+            .apply()
+        _state.value = safe
+    }
+
+    fun saveOrder(context: Context, order: List<PlayerToolId>) {
+        val cur = load(context)
+        save(context, cur.copy(order = order))
+    }
+
+    fun setHidden(context: Context, id: PlayerToolId, hidden: Boolean) {
+        val cur = load(context)
+        if (hidden && cur.visible.size <= 1 && id in cur.visible) return
+        val nextHidden = if (hidden) cur.hidden + id else cur.hidden - id
+        save(context, cur.copy(hidden = nextHidden))
+    }
+
+    fun setPinnedCount(context: Context, count: Int) {
+        val cur = load(context)
+        save(context, cur.copy(pinnedCount = count.coerceIn(2, 4)))
+    }
+
+    fun resetDefault(context: Context) {
+        save(
+            context,
+            PlayerToolsConfig(
+                order = PlayerToolId.entries.toList(),
+                hidden = emptySet(),
+                pinnedCount = 3
+            )
+        )
     }
 }
 

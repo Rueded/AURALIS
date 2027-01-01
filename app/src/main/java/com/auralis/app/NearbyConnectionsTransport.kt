@@ -245,8 +245,13 @@ object NearbyConnectionsTransport {
     }
 
     private fun onConnected(endpointId: String) {
-        TransferLocks.acquire(appContext, 30 * 60 * 1000L)
-        lockHeld = true
+        if (!lockHeld) {
+            AuralisTransferRuntime.beginSession(
+                appContext,
+                appContext.getString(R.string.lan_transfer_notif_active)
+            )
+            lockHeld = true
+        }
         transferStartNs = System.nanoTime()
         _state.update { it.copy(phase = Phase.CONNECTED) }
         if (_state.value.role == Role.SENDER) {
@@ -493,7 +498,13 @@ object NearbyConnectionsTransport {
         val elapsed = (now - transferStartNs) / 1e9
         val speed = if (elapsed > 0.5) (bytes / elapsed).toLong() else 0L
         _state.update { s ->
-            s.copy(progress = s.progress.copy(bytes = bytes, totalBytes = totalBytes, speedBps = speed))
+            val p = s.progress.copy(bytes = bytes, totalBytes = totalBytes, speedBps = speed)
+            AuralisTransferRuntime.updateProgress(
+                label = s.currentTitle ?: appContext.getString(R.string.lan_transfer_notif_active),
+                fraction = if (p.determinate) p.fraction else -1f,
+                speedBps = speed
+            )
+            s.copy(progress = p)
         }
     }
 
@@ -541,7 +552,10 @@ object NearbyConnectionsTransport {
     }
 
     private fun releaseLock() {
-        if (lockHeld) { lockHeld = false; TransferLocks.release() }
+        if (lockHeld) {
+            lockHeld = false
+            AuralisTransferRuntime.endSession(appContext)
+        }
     }
 
     private fun resetInternal() {

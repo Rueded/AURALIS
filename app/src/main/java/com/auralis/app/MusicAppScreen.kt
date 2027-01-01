@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -74,6 +75,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -312,7 +314,7 @@ fun MusicAppScreen(
     var selectedFolderPath by rememberSaveable { mutableStateOf<String?>(null) }
     var folderTreeMode by rememberSaveable { mutableStateOf(prefs.getBoolean("folder_tree_mode", true)) }
     var treeBrowsePath by rememberSaveable { mutableStateOf<String?>(null) }
-    var songToShareToNearby by remember { mutableStateOf<Song?>(null) }
+    var songsToShareToNearby by remember { mutableStateOf<List<Song>>(emptyList()) }
     var songToShareCard by remember { mutableStateOf<Song?>(null) }
     var activeQualityFilter by rememberSaveable { mutableStateOf("") }
     var isMultiSelectMode by remember { mutableStateOf(false) }
@@ -479,7 +481,7 @@ fun MusicAppScreen(
             .build()
         val builder = androidx.media3.common.MediaItem.Builder()
             .setMediaId(s.data)
-            .setUri(physicalPath)
+            .setUri(PlaybackService.toSafePlaybackUri(physicalPath))
             .setMediaMetadata(metadata)
         if (s.cuePath.isNotEmpty() || s.endMs > s.startMs || s.startMs > 0L) {
             val clip = androidx.media3.common.MediaItem.ClippingConfiguration.Builder()
@@ -761,7 +763,7 @@ fun MusicAppScreen(
         }
     }
 
-    // ── 一起听：房主广播（仅在开启 Hosting 时才运行协程轮询） ─────────────────────────────────────
+    // ── 一起听：房主广播（仅在开启 Hosting 时才运行协程轮询，附带不可变 streamKey 支持访客跨曲库无损串流） ──
     val isHostingRoom by RoomManager.isHosting.collectAsState()
     LaunchedEffect(mediaController, currentAudioPath, isPlaying, isHostingRoom) {
         if (!isHostingRoom) return@LaunchedEffect
@@ -769,17 +771,36 @@ fun MusicAppScreen(
             val controller = mediaController
             if (controller != null && currentAudioPath.isNotEmpty()) {
                 val song = allSongs.find { it.data == currentAudioPath }
-                if (song != null) {
+                val isLocalFile = !currentAudioPath.startsWith("http://") && !currentAudioPath.startsWith("https://")
+                val pinnedKey = if (isLocalFile) {
+                    withContext(Dispatchers.IO) { AuralisServer.pinRemoteTrack(context, currentAudioPath) }
+                } else ""
+                val quick = song?.let { AudioCache.quickSpec(it) }
+                val memSpec = AudioCache.getFromMemory(currentAudioPath)?.spec
+                val remoteMeta = AuralisRemoteStreamRegistry.get(currentAudioPath)
+                val titleNow = song?.title ?: currentTitle ?: remoteMeta?.title.orEmpty()
+                val artistNow = song?.artist ?: currentArtist ?: remoteMeta?.artist.orEmpty()
+                val fileNameNow = song?.let { File(it.data).name }
+                    ?: remoteMeta?.fileName?.ifBlank { null }
+                    ?: DriveSyncManager.LocalSongResolver.extractFileName(currentAudioPath)
+                if (titleNow.isNotBlank() || fileNameNow.isNotBlank()) {
                     RoomManager.updateHostState(
                         RoomManager.RoomState(
                             hostDeviceId = AuralisDeviceId.getId(context),
                             hostDeviceName = AuralisDeviceId.getName(context),
-                            filename = File(song.data).name,
-                            title = song.title,
-                            artist = song.artist,
-                            positionMs = controller.currentPosition,
+                            filename = fileNameNow,
+                            title = titleNow,
+                            artist = artistNow,
+                            positionMs = controller.currentPosition.coerceAtLeast(0L),
                             durationMs = controller.duration.coerceAtLeast(0L),
-                            isPlaying = controller.isPlaying
+                            isPlaying = controller.isPlaying,
+                            streamKey = pinnedKey,
+                            album = song?.album ?: remoteMeta?.album.orEmpty(),
+                            format = if (isLocalFile) File(currentAudioPath).extension.lowercase() else remoteMeta?.format.orEmpty(),
+                            sampleRate = memSpec?.sampleRate ?: song?.samplingRate?.takeIf { it > 0 } ?: quick?.sampleRate ?: remoteMeta?.sampleRate ?: 0,
+                            bitDepth = memSpec?.bitDepth ?: song?.bitDepth?.takeIf { it > 0 } ?: quick?.bitDepth ?: remoteMeta?.bitDepth ?: 0,
+                            bitRate = memSpec?.bitRate ?: quick?.bitRate ?: remoteMeta?.bitRate ?: 0L,
+                            channels = memSpec?.channels ?: quick?.channels ?: remoteMeta?.channels ?: 2
                         )
                     )
                 }
@@ -788,12 +809,12 @@ fun MusicAppScreen(
         }
     }
 
-    // ── 一起听：访客端跟播（仅在加入房间后才启动轮询） ──
+    // ── 一起听：访客端跟播（优先本地无损匹配，本地没有时自动局域网无损串流房主音轨！） ──
     val joinedRoomHost by RoomManager.joinedHost.collectAsState()
     LaunchedEffect(mediaController, joinedRoomHost) {
         val joined = joinedRoomHost ?: return@LaunchedEffect
-        var lastSyncedFilename = ""
-        var missingFilename = ""
+        var lastSyncedKey = ""
+        var missingKey = ""
         var lastSeekAt = 0L
         var missCount = 0
         while (isActive) {
@@ -802,14 +823,23 @@ fun MusicAppScreen(
                 val fetched = withContext(Dispatchers.IO) { fetchRoomState(context, joined) }
                 if (fetched == null) {
                     missCount++
-                    if (missCount >= 3) RoomManager.setRemoteState(null)
+                    if (missCount >= 4) {
+                        RoomManager.leave()
+                        Toast.makeText(context, context.getString(R.string.room_host_closed), Toast.LENGTH_SHORT).show()
+                        break
+                    }
                 } else {
                     missCount = 0
                     val (state, rttMs) = fetched
                     RoomManager.setRemoteState(state)
-                    if (state.filename == missingFilename) {
-                        // 已知这首歌本机没有，不对本机播放器做任何播放/暂停/进度控制
-                    } else if (state.filename != lastSyncedFilename) {
+                    val trackKey = (state.streamKey as String?).orEmpty().ifBlank { state.filename }
+                    val estimatedRemotePos = if (state.isPlaying) {
+                        (state.positionMs + state.stateAgeMs + (rttMs / 2L)).coerceAtLeast(0L)
+                    } else state.positionMs.coerceAtLeast(0L)
+
+                    if (trackKey == missingKey && trackKey.isNotBlank()) {
+                        // 无法本地匹配且旧版房主未提供串流 Key
+                    } else if (trackKey != lastSyncedKey) {
                         val localSong = allSongs.find { File(CueSheetParser.sourcePath(it.data)).name.equals(state.filename, ignoreCase = true) }
                             ?: allSongs.find {
                                 it.title.equals(state.title, ignoreCase = true) &&
@@ -818,23 +848,71 @@ fun MusicAppScreen(
                         if (localSong != null) {
                             val index = allSongs.indexOf(localSong)
                             onSongClickAction(localSong, index, allSongs)
-                            lastSyncedFilename = state.filename
-                            missingFilename = ""
+                            if (estimatedRemotePos > 1500L) {
+                                delay(250)
+                                controller.seekTo(estimatedRemotePos)
+                            }
+                            lastSyncedKey = trackKey
+                            missingKey = ""
                             lastSeekAt = android.os.SystemClock.elapsedRealtime()
                         } else {
-                            Toast.makeText(context, context.getString(R.string.room_song_missing, state.title), Toast.LENGTH_SHORT).show()
-                            missingFilename = state.filename
-                            lastSyncedFilename = ""
+                            // 本机曲库没有该曲 → 自动通过房主 streamKey 局域网无损串流跟播！
+                            val liveHost = NsdHelper.currentDevice(joined.deviceId) ?: joined
+                            val bestHost = resolveTransferHosts("", liveHost.host, liveHost.altHosts).firstOrNull().orEmpty()
+                            val sKey = (state.streamKey as String?).orEmpty()
+                            if (sKey.isNotBlank() && bestHost.isNotBlank() && liveHost.authToken.isNotBlank()) {
+                                val streamUrl = NsdHelper.peerUrl(bestHost, liveHost.port, "auralis", "remote", "stream", sKey)
+                                    .newBuilder().addQueryParameter("token", liveHost.authToken).build().toString()
+                                val coverUrl = NsdHelper.peerUrl(bestHost, liveHost.port, "auralis", "remote", "cover", sKey)
+                                    .newBuilder().addQueryParameter("token", liveHost.authToken).build().toString()
+                                val okStream = withContext(Dispatchers.IO) {
+                                    PlaybackService.instance?.executeRemoteCommand(
+                                        RemoteCommandRequest(
+                                            action = "handoff",
+                                            positionMs = estimatedRemotePos,
+                                            fileName = state.filename,
+                                            title = state.title,
+                                            artist = state.artist,
+                                            album = (state.album as String?).orEmpty(),
+                                            durationMs = state.durationMs,
+                                            streamUrl = streamUrl,
+                                            coverUrl = coverUrl,
+                                            format = (state.format as String?).orEmpty(),
+                                            sampleRate = state.sampleRate,
+                                            bitDepth = state.bitDepth,
+                                            bitRate = state.bitRate,
+                                            channels = state.channels.coerceAtLeast(1)
+                                        )
+                                    ) == true
+                                }
+                                if (okStream) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.room_streaming_from_host, liveHost.deviceName),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    lastSyncedKey = trackKey
+                                    missingKey = ""
+                                    lastSeekAt = android.os.SystemClock.elapsedRealtime()
+                                } else {
+                                    if (controller.isPlaying) controller.pause()
+                                    Toast.makeText(context, context.getString(R.string.room_song_missing, state.title), Toast.LENGTH_SHORT).show()
+                                    missingKey = trackKey
+                                    lastSyncedKey = ""
+                                }
+                            } else {
+                                // Cloud 版一起听或房主无串流：本机曲库没有该曲时自动暂停等待，房主切到本机有的下一首时自动续播
+                                if (controller.isPlaying) controller.pause()
+                                Toast.makeText(context, context.getString(R.string.room_song_missing, state.title), Toast.LENGTH_SHORT).show()
+                                missingKey = trackKey
+                                lastSyncedKey = ""
+                            }
                         }
                     } else {
-                        // 用房主计算的 stateAgeMs + 半程 RTT 推算远端当前毫秒位置，零跨机时钟偏差
-                        val estimatedRemotePos = if (state.isPlaying) {
-                            state.positionMs + state.stateAgeMs + (rttMs / 2L)
-                        } else state.positionMs
                         val drift = kotlin.math.abs(controller.currentPosition - estimatedRemotePos)
                         val nowElapsed = android.os.SystemClock.elapsedRealtime()
-                        if (drift > 1400L && nowElapsed - lastSeekAt > 2500L) {
-                            controller.seekTo(estimatedRemotePos.coerceAtLeast(0L))
+                        if (drift > 1500L && nowElapsed - lastSeekAt > 2500L) {
+                            controller.seekTo(estimatedRemotePos)
                             lastSeekAt = nowElapsed
                         }
                         if (state.isPlaying && !controller.isPlaying) controller.play()
@@ -842,7 +920,7 @@ fun MusicAppScreen(
                     }
                 }
             }
-            delay(800)
+            delay(900)
         }
     }
 
@@ -870,8 +948,11 @@ fun MusicAppScreen(
         val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val controllerFuture = MediaController.Builder(context, sessionToken).buildAsync()
 
-        // 启动 Auralis 局域网服务
+        // 启动 Auralis 局域网服务（先恢复 Listen Along 持久化开关，确保 AuralisServer 立刻上报正确状态）
         withContext(Dispatchers.IO) {
+            try { RoomManager.init(context) } catch (e: Exception) {
+                android.util.Log.e("MusicApp", "RoomManager 初始化失败: ${e.message}")
+            }
             // 三件事分开 try：服务器绑定失败不能连带让"注册 / 扫描"也被跳过
             try { AuralisServer.ensureStarted(context) } catch (e: Exception) {
                 android.util.Log.e("MusicApp", "AuralisServer 启动失败: ${e.message}")
@@ -882,6 +963,9 @@ fun MusicAppScreen(
             // 应用启动就开始扫描，而不是等打开 NearbyScreen 才扫
             try { NsdHelper.startDiscovery(context) } catch (e: Exception) {
                 android.util.Log.e("MusicApp", "NSD 扫描启动失败: ${e.message}")
+            }
+            try { AuralisCloudRelay.refreshConfig(context) } catch (e: Exception) {
+                android.util.Log.e("MusicApp", "CloudRelay 初始化失败: ${e.message}")
             }
         }
 
@@ -1064,7 +1148,8 @@ fun MusicAppScreen(
     }
 
     LaunchedEffect(currentAudioPath, isPlaying) {
-        if (isPlaying && currentAudioPath.isNotEmpty() && !isCurrentSongCounted) {
+        val isHttpStream = currentAudioPath.startsWith("http://") || currentAudioPath.startsWith("https://")
+        if (isPlaying && currentAudioPath.isNotEmpty() && !isHttpStream && !isCurrentSongCounted) {
             while(isActive) {
                 val pos = mediaController?.currentPosition ?: 0L
                 if (pos >= 30_000L) {
@@ -1123,7 +1208,7 @@ fun MusicAppScreen(
             showSleepTimerDialog ||
             showHomeEqDialog ||
             songToShareCard != null ||
-            songToShareToNearby != null
+            songsToShareToNearby.isNotEmpty()
         )
     val dialogBlurRadius by animateFloatAsState(
         targetValue = if (hasRootDialog) 26f else 0f,
@@ -1195,14 +1280,16 @@ fun MusicAppScreen(
                         selectedSongPaths = emptySet()
                     },
                     onShareNearby = {
-                        val firstSong = allSongs.firstOrNull { it.data in selectedSongPaths }
-                        if (firstSong != null) {
+                        val orderedSource = if (currentVisibleSelectionList.isNotEmpty()) currentVisibleSelectionList else allSongs
+                        val picked = orderedSource.filter { it.data in selectedSongPaths }
+                            .ifEmpty { allSongs.filter { it.data in selectedSongPaths } }
+                        if (picked.isNotEmpty()) {
                             scope.launch {
                                 val liveDevices = NsdHelper.discovered.value
                                 if (liveDevices.isEmpty()) {
                                     Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                                 } else {
-                                    songToShareToNearby = firstSong
+                                    songsToShareToNearby = picked
                                 }
                             }
                         }
@@ -1329,6 +1416,25 @@ fun MusicAppScreen(
                             )
                         }
 
+                        val expandFullScreenPlayer: () -> Unit = {
+                            haptics.tap()
+                            if (isMiniBarDragging) {
+                                // Re-attach sharedElement/sharedBounds while MiniPlayer is still mounted,
+                                // wait 2 frames so SharedTransitionScope measures & commits live source bounds,
+                                // THEN flip showFullScreenPlayer = true so swipe-up gets the exact same cover morph as tap!
+                                isMiniBarDragging = false
+                                scope.launch {
+                                    androidx.compose.runtime.withFrameNanos { }
+                                    androidx.compose.runtime.withFrameNanos { }
+                                    showFullScreenPlayer = true
+                                    miniDragUpFraction = 0f
+                                }
+                            } else {
+                                showFullScreenPlayer = true
+                                miniDragUpFraction = 0f
+                            }
+                        }
+
                         PremiumMiniPlayerBar(
                             title = currentTitle ?: lastShownTitle,
                             artist = currentArtist ?: stringResource(R.string.unknown_artist),
@@ -1346,7 +1452,7 @@ fun MusicAppScreen(
                             },
                             onPlayPauseClick = { haptics.tap(); if (isPlaying) mediaController?.pause() else mediaController?.play() },
                             onNextClick = { haptics.tap(); mediaController?.seekToNext() },
-                            onBarClick = { haptics.tap(); isMiniBarDragging = false; showFullScreenPlayer = true },
+                            onBarClick = expandFullScreenPlayer,
                             onDragUpProgress = { miniDragUpFraction = it },
                             onDraggingChange = { isMiniBarDragging = it },
                             compact = isCompactPhoneLandscape,
@@ -1375,16 +1481,37 @@ fun MusicAppScreen(
                 .onGloballyPositioned { rootCoords = it }
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
+                        var downPos: androidx.compose.ui.geometry.Offset? = null
+                        var pendingOutsideClear = false
+                        var clearedOnDrag = false
                         while (true) {
-                            // Use Final pass so header buttons (Close X / Sort / Settings) receive clicks cleanly BEFORE focus clears!
+                            // Never clear focus on DOWN: dismissing IME mid-tap shifts layout before UP and breaks button hitboxes!
+                            // Only clear focus on drag beyond touchSlop (scrolling list) OR on UP in Final pass (after clickable onClick already fired).
                             val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
-                            val down = event.changes.firstOrNull { it.changedToDown() }
+                            val down = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
                             if (down != null) {
+                                downPos = down.position
                                 val rootPos = rootCoords?.localToRoot(down.position)
                                 val rect = searchFieldBounds
-                                if (rootPos != null && (rect == null || !rect.contains(rootPos))) {
+                                pendingOutsideClear = rootPos != null && (rect == null || !rect.contains(rootPos))
+                                clearedOnDrag = false
+                            }
+                            if (pendingOutsideClear && !clearedOnDrag && downPos != null) {
+                                val moved = event.changes.any {
+                                    it.pressed && (it.position - downPos!!).getDistance() > viewConfiguration.touchSlop
+                                }
+                                if (moved) {
+                                    clearedOnDrag = true
                                     focusManager.clearFocus()
                                 }
+                            }
+                            if (event.changes.any { it.changedToUpIgnoreConsumed() } && event.changes.none { it.pressed }) {
+                                if (pendingOutsideClear && !clearedOnDrag) {
+                                    focusManager.clearFocus()
+                                }
+                                downPos = null
+                                pendingOutsideClear = false
+                                clearedOnDrag = false
                             }
                         }
                     }
@@ -1968,7 +2095,7 @@ fun MusicAppScreen(
                                                                     if (liveDevices.isEmpty()) {
                                                                         Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                                                                     } else {
-                                                                        songToShareToNearby = song
+                                                                        songsToShareToNearby = listOf(song)
                                                                     }
                                                                 }
                                                             },
@@ -2278,7 +2405,7 @@ fun MusicAppScreen(
                                                 if (liveDevices.isEmpty()) {
                                                     Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    songToShareToNearby = song
+                                                    songsToShareToNearby = listOf(song)
                                                 }
                                             }
                                         },
@@ -2504,7 +2631,7 @@ fun MusicAppScreen(
                                                 if (liveDevices.isEmpty()) {
                                                     Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    songToShareToNearby = song
+                                                    songsToShareToNearby = listOf(song)
                                                 }
                                             }
                                         },
@@ -2708,7 +2835,7 @@ fun MusicAppScreen(
                                                 if (liveDevices.isEmpty()) {
                                                     Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    songToShareToNearby = song
+                                                    songsToShareToNearby = listOf(song)
                                                 }
                                             }
                                         },
@@ -2768,7 +2895,7 @@ fun MusicAppScreen(
                                                         if (liveDevices.isEmpty()) {
                                                             Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                                                         } else {
-                                                            songToShareToNearby = song
+                                                            songsToShareToNearby = listOf(song)
                                                         }
                                                     }
                                                 },
@@ -3307,7 +3434,7 @@ fun MusicAppScreen(
                                                 if (liveDevices.isEmpty()) {
                                                     Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    songToShareToNearby = song
+                                                    songsToShareToNearby = listOf(song)
                                                 }
                                             }
                                         },
@@ -3432,7 +3559,7 @@ fun MusicAppScreen(
                                                 if (liveDevices.isEmpty()) {
                                                     Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    songToShareToNearby = song
+                                                    songsToShareToNearby = listOf(song)
                                                 }
                                             }
                                         },
@@ -3553,7 +3680,7 @@ fun MusicAppScreen(
                                                 if (liveDevices.isEmpty()) {
                                                     Toast.makeText(context, context.getString(R.string.no_nearby_devices), Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    songToShareToNearby = song
+                                                    songsToShareToNearby = listOf(song)
                                                 }
                                             }
                                         },
@@ -3799,6 +3926,10 @@ fun MusicAppScreen(
                         selectedSmartRuleName = null
                         selectedWikiTag = tag
                         navigateToTabId(HomeTabId.PLAYLISTS)
+                    },
+                    onOpenNearbyDevices = {
+                        showFullScreenPlayer = false
+                        showNearbyScreen = true
                     }
                 )
             }
@@ -4051,7 +4182,7 @@ fun MusicAppScreen(
                     request  = push,
                     onAccept = {
                         isDownloading = true
-                        scope.launch(Dispatchers.IO) {
+                        AuralisTransferRuntime.scope.launch {
                             val folder = android.os.Environment
                                 .getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MUSIC)
                                 .absolutePath
@@ -4067,7 +4198,7 @@ fun MusicAppScreen(
                                     else -> context.getString(R.string.received_song, push.songTitle)
                                 }
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                if (ok) scope.launch {
+                                if (ok) AuralisTransferRuntime.scope.launch {
                                     MusicUtils.syncLocalMusicToDatabase(context, dao, allowedFolders)
                                 }
                             }
@@ -4079,6 +4210,115 @@ fun MusicAppScreen(
         } else {
             AuralisPushManager.consume()
         }
+    }
+
+    // ── 全局一键配对确认弹窗（收到局域网设备请求配对时随时弹出）──
+    val incomingPair by AuralisPairRequestManager.pendingDialog.collectAsState()
+    incomingPair?.let { req ->
+        AlertDialog(
+            onDismissRequest = { AuralisPairRequestManager.reject(req.requestId) },
+            modifier = Modifier.auralisGlassDialogBorder(),
+            shape = RoundedCornerShape(24.dp),
+            containerColor = dialogGlassFill,
+            tonalElevation = 0.dp,
+            icon = { Icon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text(stringResource(R.string.pair_incoming_title), fontWeight = FontWeight.Bold) },
+            text = {
+                val codeDigits = req.verifyCode.toCharArray().joinToString("  ")
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        stringResource(R.string.pair_incoming_body, req.requesterName),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.36f))
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.pair_verify_code_label),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f),
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.4.sp
+                            )
+                            Text(
+                                text = codeDigits,
+                                style = MaterialTheme.typography.displaySmall,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                ApplyDialogBlur()
+                AuralisActionButton(
+                    text = stringResource(R.string.pair_incoming_allow),
+                    style = AuralisButtonStyle.PRIMARY,
+                    onClick = { AuralisPairRequestManager.approve(context, req.requestId) }
+                )
+            },
+            dismissButton = {
+                AuralisActionButton(
+                    text = stringResource(R.string.pair_incoming_reject),
+                    style = AuralisButtonStyle.GHOST,
+                    onClick = { AuralisPairRequestManager.reject(req.requestId) }
+                )
+            }
+        )
+    }
+
+    // ── 全局 NFC 碰一碰局域网设备配对接收 ──
+    val pendingNfcPair by NfcSongShareManager.pendingReceivedPair.collectAsState()
+    LaunchedEffect(pendingNfcPair) {
+        val pair = pendingNfcPair ?: return@LaunchedEffect
+        NfcSongShareManager.consumeReceivedPair()
+        val effectiveIp = NsdHelper.normalizeLanHost(pair.ip)
+            .ifBlank { NsdHelper.currentDevice(pair.deviceId)?.host.orEmpty() }
+        val resolvedPair = if (effectiveIp != pair.ip) pair.copy(ip = effectiveIp) else pair
+        BoundDeviceStore.bind(
+            context,
+            BoundDevice(
+                deviceId = resolvedPair.deviceId,
+                displayName = resolvedPair.deviceName,
+                lastSeenMs = System.currentTimeMillis(),
+                authToken = resolvedPair.token,
+                lastIp = effectiveIp
+            )
+        )
+        if (effectiveIp.isNotBlank()) {
+            NsdHelper.registerDirectPeer(
+                context,
+                DiscoveredDevice(
+                    deviceId = resolvedPair.deviceId,
+                    deviceName = resolvedPair.deviceName,
+                    host = effectiveIp,
+                    port = resolvedPair.port,
+                    reachable = true,
+                    everReachable = true,
+                    viaNsd = false,
+                    authToken = resolvedPair.token
+                )
+            )
+        } else {
+            NsdHelper.updateAuthToken(resolvedPair.deviceId, resolvedPair.token)
+        }
+        AuralisTransferRuntime.scope.launch {
+            completeNfcPairReciprocal(context, resolvedPair)
+        }
+        Toast.makeText(context, context.getString(R.string.pair_nfc_success, resolvedPair.deviceName), Toast.LENGTH_SHORT).show()
     }
     HomeDuplicateFinderDialog(
         visible = showDuplicateDialog,
@@ -4134,10 +4374,16 @@ fun MusicAppScreen(
         AboutScreen(onBack = { showAboutScreen = false })
         BackHandler { showAboutScreen = false }
     }
-    songToShareToNearby?.let { song ->
+    if (songsToShareToNearby.isNotEmpty()) {
         NearbyShareQuickSheet(
-            song = song,
-            onDismiss = { songToShareToNearby = null }
+            songs = songsToShareToNearby,
+            onDismiss = { songsToShareToNearby = emptyList() },
+            onSentSuccess = {
+                if (isMultiSelectMode) {
+                    isMultiSelectMode = false
+                    selectedSongPaths = emptySet()
+                }
+            }
         )
     }
 
@@ -4383,8 +4629,10 @@ fun MusicAppScreen(
             confirmButton = {
                 TextButton(onClick = {
                     val delId = target.id
+                    val delName = target.name
                     if (selectedPlaylist?.id == delId) selectedPlaylist = null
                     playlistToDelete = null
+                    DriveSyncManager.recordPlaylistDeleted(context, delName)
                     scope.launch(Dispatchers.IO) { dao.deletePlaylist(delId) }
                 }) { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) }
             },

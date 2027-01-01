@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,8 +37,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -71,13 +78,16 @@ private data class HistoryPageState(
         get() = if (sortByRecent) topByRecent else topByCount
 }
 
-// 模块级缓存：跟 HistoryScreen() Composable 生命周期脱钩，切页再回来零转圈
+// 模块级缓存：跟 HistoryScreen() Composable 生命周期脱钩，切页再回来零转圈；
+// _historyRefreshEpoch 让已挂载在主页里的 HistoryScreen 在云端恢复或播完新歌后 0ms 实时刷新！
 private var cachedHistoryState: HistoryPageState? = null
 private var prefetchStarted = false
+private val _historyRefreshEpoch = MutableStateFlow(0L)
 
 fun invalidateHistoryCache() {
     cachedHistoryState = null
     prefetchStarted = false
+    _historyRefreshEpoch.value += 1L
 }
 
 fun prefetchHistoryIfNeeded(context: Context) {
@@ -106,11 +116,23 @@ fun HistoryScreen(
     val context = LocalContext.current
     var state by remember { mutableStateOf(cachedHistoryState ?: HistoryPageState()) }
     var firstLoadHandled by remember { mutableStateOf(false) }
+    val historyRefreshEpoch by _historyRefreshEpoch.collectAsState()
+    val syncRestoreEpoch by DriveSyncManager.restoreEpoch.collectAsState()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(historyRefreshEpoch, syncRestoreEpoch) {
         val currentCache = cachedHistoryState
-        if (currentCache == null || currentCache.availableYears.isEmpty()) {
-            state = loadYears(context, state)
+        if (currentCache == null || currentCache.availableYears.isEmpty() || historyRefreshEpoch > 0L || syncRestoreEpoch > 0L) {
+            val refreshedYears = loadYears(context, state)
+            if (refreshedYears.selectedYear.isNotEmpty()) {
+                val loaded = loadPeriodData(context, refreshedYears).copy(isLoading = false)
+                state = loaded
+                cachedHistoryState = loaded
+                firstLoadHandled = true
+            } else {
+                val empty = refreshedYears.copy(isLoading = false)
+                state = empty
+                cachedHistoryState = empty
+            }
         }
     }
 
@@ -118,7 +140,17 @@ fun HistoryScreen(
         if (state.selectedYear.isNotEmpty()) {
             val silentRefresh = !firstLoadHandled && cachedHistoryState?.availableYears?.isNotEmpty() == true
             firstLoadHandled = true
-            if (!silentRefresh) state = state.copy(isLoading = true)
+            if (!silentRefresh && state.availableYears.isNotEmpty()) {
+                val cachedMatch = cachedHistoryState
+                if (cachedMatch != null &&
+                    cachedMatch.selectedYear == state.selectedYear &&
+                    cachedMatch.selectedMonth == state.selectedMonth &&
+                    !cachedMatch.isLoading
+                ) {
+                    return@LaunchedEffect
+                }
+                state = state.copy(isLoading = true)
+            }
             state = loadPeriodData(context, state).copy(isLoading = false)
             cachedHistoryState = state
         } else if (state.availableYears.isEmpty() && !state.isLoading) {
@@ -432,10 +464,32 @@ private fun YearMonthSelector(
             }
         }
 
+        val monthRowState = rememberLazyListState()
+        val canScrollLeft by remember { derivedStateOf { monthRowState.canScrollBackward } }
+        val canScrollRight by remember { derivedStateOf { monthRowState.canScrollForward } }
+        // 拦截横向剩余滑动与惯性，避免在月份栏上左/右拖时把整个主页 HorizontalPager 拖走切到歌单页
+        val blockPagerSwipe = remember {
+            object : NestedScrollConnection {
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource
+                ): Offset = Offset(x = available.x, y = 0f)
+
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                    Velocity(x = available.x, y = 0f)
+            }
+        }
         LazyRow(
+            state = monthRowState,
             modifier = Modifier
                 .weight(1f)
-                .horizontalFadeEdges(0.08f),
+                .nestedScroll(blockPagerSwipe)
+                .horizontalFadeEdges(
+                    startFraction = if (canScrollLeft) 0.06f else 0f,
+                    endFraction = if (canScrollRight) 0.06f else 0f
+                ),
+            contentPadding = PaddingValues(end = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(13) { index ->

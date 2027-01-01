@@ -1,5 +1,6 @@
 package com.auralis.app
 
+import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,30 +25,61 @@ object RoomManager {
     data class RoomState(
         val hostDeviceId: String,
         val hostDeviceName: String,
-        val filename: String,      // 不传完整路径（跨设备路径没意义），访客按文件名去本地库里找同名歌曲
+        val filename: String,      // 访客优先按文件名匹配本地无损，本地没有时用 streamKey 无缝局域网串流
         val title: String,
         val artist: String,
         val positionMs: Long,
         val durationMs: Long,
         val isPlaying: Boolean,
         val updatedAtMs: Long = System.currentTimeMillis(),
-        val stateAgeMs: Long = 0L
+        val stateAgeMs: Long = 0L,
+        val streamKey: String = "",
+        val album: String = "",
+        val format: String = "",
+        val sampleRate: Int = 0,
+        val bitDepth: Int = 0,
+        val bitRate: Long = 0L,
+        val channels: Int = 2
     )
 
     // ── 房主侧 ──────────────────────────────────────────────
+    private const val PREFS_NAME = "MusicSyncPrefs"
+    private const val KEY_HOSTING_ENABLED = "listen_along_hosting_enabled"
+
     private val _isHosting = MutableStateFlow(false)
     val isHosting: StateFlow<Boolean> = _isHosting.asStateFlow()
 
     private val _hostState = MutableStateFlow<RoomState?>(null)
     val hostState: StateFlow<RoomState?> = _hostState.asStateFlow()
 
-    fun startHosting() {
-        _isHosting.value = true
+    /** 启动时从本地配置恢复上次「允许一起听」房主开关，重启 App 不再丢失状态。 */
+    fun init(context: Context) {
+        val saved = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HOSTING_ENABLED, false)
+        _isHosting.value = saved
+        if (!saved) _hostState.value = null
+        AuralisCloudRelay.setListenAlongActive(context, saved || _joinedHost.value != null)
     }
 
-    fun stopHosting() {
+    fun startHosting(context: Context? = null) {
+        _isHosting.value = true
+        context?.applicationContext?.let { appCtx ->
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_HOSTING_ENABLED, true).apply()
+            runCatching { AuralisServer.ensureStarted(appCtx) }
+        }
+        AuralisCloudRelay.setListenAlongActive(context, true)
+    }
+
+    fun stopHosting(context: Context? = null) {
         _isHosting.value = false
         _hostState.value = null
+        context?.applicationContext?.let { appCtx ->
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_HOSTING_ENABLED, false).apply()
+        }
+        AuralisCloudRelay.setListenAlongActive(context, _joinedHost.value != null)
     }
 
     /** 房主这边每次播放状态变化（切歌/暂停/播放/大幅度跳转）时调用。 */
@@ -71,12 +103,14 @@ object RoomManager {
         _joinedHost.value = device
         _remoteState.value = null
         _lastAppliedUpdatedAtMs.value = 0L
+        AuralisCloudRelay.setListenAlongActive(null, true)
     }
 
     fun leave() {
         _joinedHost.value = null
         _remoteState.value = null
         _lastAppliedUpdatedAtMs.value = 0L
+        AuralisCloudRelay.setListenAlongActive(null, _isHosting.value)
     }
 
     fun setRemoteState(state: RoomState?) {

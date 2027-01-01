@@ -17,3 +17,8 @@ local.properties
 /app/debug
 /app/release
 /.kotlin
+/cloud-relay/node_modules
+/cloud-relay/.wrangler
+/desktop/node_modules
+/desktop/dist
+/desktop/src-tauri/target

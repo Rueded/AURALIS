@@ -1,0 +1,66 @@
+[package]
+name = "auralis-desktop"
+version = "1.0.0"
+description = "AURALIS Desktop — Flagship Audiophile Music Player"
+authors = ["AURALIS"]
+edition = "2021"
+
+[lib]
+name = "auralis_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset", "macos-private-api"] }
+tauri-plugin-dialog = "2"
+window-vibrancy = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+parking_lot = "0.12"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Audiophile Decoding, DSP & Real-Time FFT
+symphonia = { version = "0.5", features = ["all"] }
+cpal = "0.15"
+rustfft = "6"
+lofty = "0.22"
+rubato = "0.16"
+encoding_rs = "0.8"
+
+# Library Scanner & Artwork
+walkdir = "2"
+rayon = "1"
+notify = "7"
+dirs = "5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# AURALIS Connect (LAN HTTP + mDNS + Cloud Relay E2E WebSocket)
+axum = "0.7"
+mdns-sd = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+aes-gcm = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+uuid = { version = "1", features = ["v4"] }
+hex = "0.4"
+hostname = "0.4"
+local-ip-address = "0.6"
+percent-encoding = "2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wasapi = "0.16"
+windows = { version = "0.58", features = ["Win32_System_Com", "Win32_System_Registry"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

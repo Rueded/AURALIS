@@ -35,7 +35,8 @@ data class BoundDeviceEqProfile(
     val displayName: String,
     val enabled: Boolean,
     val preampDb: Float,
-    val bandGainsDb: List<Float>
+    val bandGainsDb: List<Float>,
+    val exactFilters: List<ParametricEqEngine.ParametricFilterBand> = emptyList()
 )
 
 /**
@@ -369,12 +370,33 @@ object DeviceEqProfileStore {
                 val gains = (0 until ParametricEqEngine.BAND_FREQS_HZ.size).map { idx ->
                     gainsArr.optDouble(idx, 0.0).toFloat().coerceIn(-15f, 15f)
                 }
+                val exactArr = item.optJSONArray("exactFilters")
+                val exactList = if (exactArr != null) {
+                    buildList {
+                        for (i in 0 until exactArr.length()) {
+                            val f = exactArr.optJSONObject(i) ?: continue
+                            val fc = f.optDouble("fc", 0.0).toFloat()
+                            val q = f.optDouble("q", 0.707).toFloat()
+                            if (fc >= 20f && q > 0.05f) {
+                                add(
+                                    ParametricEqEngine.ParametricFilterBand(
+                                        type = f.optString("type", "PK").uppercase(),
+                                        freqHz = fc.coerceIn(20f, 20000f),
+                                        gainDb = f.optDouble("gain", 0.0).toFloat().coerceIn(-15f, 15f),
+                                        q = q.coerceIn(0.2f, 12f)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else emptyList()
                 result[key] = BoundDeviceEqProfile(
                     deviceKey = key,
                     displayName = item.optString("name", key),
                     enabled = item.optBoolean("enabled", true),
-                    preampDb = item.optDouble("preamp", 0.0).toFloat().coerceIn(-12f, 6f),
-                    bandGainsDb = gains
+                    preampDb = item.optDouble("preamp", 0.0).toFloat().coerceIn(-20f, 6f),
+                    bandGainsDb = gains,
+                    exactFilters = exactList
                 )
             }
         } catch (_: Exception) {}
@@ -389,17 +411,19 @@ object DeviceEqProfileStore {
         route: AudioRouteInfo,
         enabled: Boolean,
         preampDb: Float,
-        gainsDb: List<Float>
+        gainsDb: List<Float>,
+        exactFilters: List<ParametricEqEngine.ParametricFilterBand> = emptyList()
     ) {
         val all = getAllProfiles(context).toMutableMap()
         all[route.deviceKey] = BoundDeviceEqProfile(
             deviceKey = route.deviceKey,
             displayName = route.displayName,
             enabled = enabled,
-            preampDb = preampDb.coerceIn(-12f, 6f),
+            preampDb = preampDb.coerceIn(-20f, 6f),
             bandGainsDb = ParametricEqEngine.BAND_FREQS_HZ.indices.map { i ->
                 (gainsDb.getOrNull(i) ?: 0f).coerceIn(-15f, 15f)
-            }
+            },
+            exactFilters = exactFilters
         )
         saveAll(context, all)
     }
@@ -426,6 +450,18 @@ object DeviceEqProfileStore {
                 put("enabled", profile.enabled)
                 put("preamp", profile.preampDb.toDouble())
                 put("gains", JSONArray().apply { profile.bandGainsDb.forEach { put(it.toDouble()) } })
+                if (profile.exactFilters.isNotEmpty()) {
+                    put("exactFilters", JSONArray().apply {
+                        profile.exactFilters.forEach { f ->
+                            put(JSONObject().apply {
+                                put("type", f.type)
+                                put("fc", f.freqHz.toDouble())
+                                put("gain", f.gainDb.toDouble())
+                                put("q", f.q.toDouble())
+                            })
+                        }
+                    })
+                }
             }
             root.put(key, obj)
         }

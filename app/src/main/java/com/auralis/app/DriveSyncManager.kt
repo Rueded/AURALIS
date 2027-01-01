@@ -103,7 +103,9 @@ object DriveSyncManager {
         @SerializedName("settings") val settings: SettingsBackup?,
         // v13.0+ 新增：非设备硬件绑定的应用偏好（主题、播放外观、歌词、EQ 状态、排序、多歌手拆分、黑名单等）；
         // 可空设计完全向下兼容 v12 及更早版本云端备份文件
-        @SerializedName("appPrefs") val appPrefs: AppPreferencesBackup? = null
+        @SerializedName("appPrefs") val appPrefs: AppPreferencesBackup? = null,
+        // v16.0+ 新增：歌单删除墓碑（歌单名 -> 删除时间戳），跨设备删除不再复活
+        @SerializedName("deletedPlaylists") val deletedPlaylists: Map<String, Long>? = null
     )
 
     data class AppPreferencesBackup(
@@ -186,7 +188,17 @@ object DriveSyncManager {
         @SerializedName("enableGapless") val enableGapless: Boolean? = null,
         @SerializedName("autoSwitchEqByDevice") val autoSwitchEqByDevice: Boolean? = null,
         @SerializedName("deviceEqProfilesJson") val deviceEqProfilesJson: String? = null,
-        @SerializedName("bluetoothLyricsEnabled") val bluetoothLyricsEnabled: Boolean? = null
+        @SerializedName("bluetoothLyricsEnabled") val bluetoothLyricsEnabled: Boolean? = null,
+        @SerializedName("peqExactFiltersJson") val peqExactFiltersJson: String? = null,
+        @SerializedName("metadataRegionMode") val metadataRegionMode: String? = null,
+        @SerializedName("homeTabsOrder") val homeTabsOrder: String? = null,
+        @SerializedName("homeTabsHidden") val homeTabsHidden: String? = null,
+        @SerializedName("playerToolsOrder") val playerToolsOrder: String? = null,
+        @SerializedName("playerToolsHidden") val playerToolsHidden: String? = null,
+        @SerializedName("playerToolsPinnedCount") val playerToolsPinnedCount: Int? = null,
+        @SerializedName("cloudRelayEnabled") val cloudRelayEnabled: Boolean? = null,
+        @SerializedName("cloudRelayUrl") val cloudRelayUrl: String? = null,
+        @SerializedName("cloudRelaySecretEnc") val cloudRelaySecretEnc: String? = null
     )
 
     // 敏感设置：cookie 这个字段在 JSON 里存的已经是加密后的密文，不是明文。
@@ -207,18 +219,125 @@ object DriveSyncManager {
         @SerializedName("settingsUpdatedAt") val settingsUpdatedAt: Long = 0L
     )
 
+    data class TrackFingerprint(
+        @SerializedName("path") val path: String,
+        @SerializedName("fileName") val fileName: String = "",
+        @SerializedName("title") val title: String = "",
+        @SerializedName("artist") val artist: String = "",
+        @SerializedName("durationMs") val durationMs: Long = 0L
+    )
+
     data class FavoriteEntry(
         @SerializedName("path") val path: String,
         @SerializedName("isFavorite") val isFavorite: Boolean,
         @SerializedName("playCount") val playCount: Int,
-        @SerializedName("lastPlayed") val lastPlayed: Long
+        @SerializedName("lastPlayed") val lastPlayed: Long,
+        @SerializedName("fileName") val fileName: String = "",
+        @SerializedName("title") val title: String = "",
+        @SerializedName("artist") val artist: String = "",
+        @SerializedName("durationMs") val durationMs: Long = 0L
     )
 
     data class PlaylistBackup(
         @SerializedName("name") val name: String,
         @SerializedName("createdAt") val createdAt: Long,
-        @SerializedName("songPaths") val songPaths: List<String>
+        @SerializedName("songPaths") val songPaths: List<String>,
+        @SerializedName("tracks") val tracks: List<TrackFingerprint>? = null
     )
+
+    private const val KEY_DELETED_PLAYLISTS_JSON = "drive_deleted_playlists_json"
+
+    fun recordPlaylistDeleted(context: Context, playlistName: String) {
+        val trimmed = playlistName.trim()
+        if (trimmed.isEmpty()) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val map = readDeletedPlaylists(context).toMutableMap()
+        map[trimmed] = System.currentTimeMillis()
+        val obj = org.json.JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(KEY_DELETED_PLAYLISTS_JSON, obj.toString()).apply()
+    }
+
+    internal fun readDeletedPlaylists(context: Context): Map<String, Long> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_DELETED_PLAYLISTS_JSON, null) ?: return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            val out = LinkedHashMap<String, Long>()
+            obj.keys().forEach { k ->
+                val ts = obj.optLong(k, 0L)
+                if (ts > 0L) out[k] = ts
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveDeletedPlaylists(context: Context, map: Map<String, Long>) {
+        val obj = org.json.JSONObject()
+        map.forEach { (k, v) -> if (v > 0L) obj.put(k, v) }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_DELETED_PLAYLISTS_JSON, obj.toString()).apply()
+    }
+
+    /** 3-tier cross-device track matcher: Exact Path -> Exact FileName -> Normalized Title+Artist (+ duration ±3.5s). */
+    internal class LocalSongResolver(songs: List<Song>) {
+        private val byPath = HashMap<String, Song>(songs.size)
+        private val byFileName = HashMap<String, MutableList<Song>>(songs.size)
+        private val byTitleArtist = HashMap<Pair<String, String>, MutableList<Song>>(songs.size)
+
+        init {
+            for (s in songs) {
+                byPath[s.data] = s
+                val fn = extractFileName(s.data).lowercase(java.util.Locale.ROOT)
+                if (fn.isNotEmpty()) byFileName.getOrPut(fn) { ArrayList(2) }.add(s)
+                val key = normMeta(s.title) to normMeta(ArtistSplitter.split(s.artist).firstOrNull() ?: s.artist)
+                if (key.first.isNotEmpty()) byTitleArtist.getOrPut(key) { ArrayList(2) }.add(s)
+            }
+        }
+
+        fun resolve(
+            path: String,
+            fileName: String = "",
+            title: String = "",
+            artist: String = "",
+            durationMs: Long = 0L
+        ): Song? {
+            // Tier 1: exact absolute path
+            byPath[path]?.let { return it }
+
+            // Tier 2: exact filename (crosses SD card /storage/XXXX-XXXX/ <-> /storage/emulated/0/ seamlessly)
+            val targetFn = fileName.ifBlank { extractFileName(path) }.lowercase(java.util.Locale.ROOT)
+            if (targetFn.isNotEmpty()) {
+                val cands = byFileName[targetFn]
+                if (!cands.isNullOrEmpty()) {
+                    if (cands.size == 1 || durationMs <= 0L) return cands[0]
+                    return cands.minByOrNull { kotlin.math.abs(it.duration - durationMs) } ?: cands[0]
+                }
+            }
+
+            // Tier 3: normalized title + primary artist (+ duration sanity check)
+            val normT = normMeta(title)
+            if (normT.isNotEmpty()) {
+                val normA = normMeta(ArtistSplitter.split(artist).firstOrNull() ?: artist)
+                val cands = byTitleArtist[normT to normA]
+                if (!cands.isNullOrEmpty()) {
+                    if (durationMs <= 0L) return cands[0]
+                    cands.firstOrNull { kotlin.math.abs(it.duration - durationMs) <= 3500L }?.let { return it }
+                    return cands[0]
+                }
+            }
+            return null
+        }
+
+        companion object {
+            fun extractFileName(path: String): String =
+                path.substringAfterLast('/').substringAfterLast('\\').trim()
+
+            private fun normMeta(s: String): String =
+                s.trim().lowercase(java.util.Locale.ROOT)
+                    .replace(Regex("[\\s\\-_()（）【】「」\\[\\].,'\"!！?？]+"), "")
+        }
+    }
 
     // ── 登录状态 ──────────────────────────────────────────────
     private fun signInClient(context: Context): GoogleSignInClient {
@@ -290,11 +409,106 @@ object DriveSyncManager {
         gson.toJson(payload)
     }
 
+    /**
+     * Gson 反序列化走 Unsafe.allocateInstance()，会彻底绕过 Kotlin 默认值（例如 `= ""`）：
+     * 导致 v15 及更早的云端备份（2026-12-22 等旧文件）在读入 v16 新增的 FavoriteEntry.fileName /
+     * title / artist 等非空字段时被写入 null，从而在 mergeFavorites / applyPayloadToLocal 触发
+     * `NullPointerException: Parameter specified as non-null is null`。
+     * 在解析任意云端/本地 JSON 后立刻走一遍全量空值清洗，100% 消除新旧版本互转闪退。
+     */
+    @Suppress("USELESS_ELVIS", "UNNECESSARY_SAFE_CALL", "CAST_NEVER_SUCCEEDS")
+    internal fun sanitizePayloadFromGson(raw: BackupPayload?): BackupPayload? {
+        if (raw == null) return null
+        val safeFavorites = ((raw.favorites as? List<*>) ?: emptyList<Any>()).mapNotNull { item ->
+            val f = item as? FavoriteEntry ?: return@mapNotNull null
+            val p = (f.path as String?).orEmpty()
+            if (p.isBlank()) return@mapNotNull null
+            FavoriteEntry(
+                path = p,
+                isFavorite = f.isFavorite,
+                playCount = f.playCount.coerceAtLeast(0),
+                lastPlayed = f.lastPlayed.coerceAtLeast(0L),
+                fileName = (f.fileName as String?).orEmpty().ifBlank { LocalSongResolver.extractFileName(p) },
+                title = (f.title as String?).orEmpty(),
+                artist = (f.artist as String?).orEmpty(),
+                durationMs = f.durationMs.coerceAtLeast(0L)
+            )
+        }
+        val safeHistory = ((raw.playHistory as? List<*>) ?: emptyList<Any>()).mapNotNull { item ->
+            val h = item as? PlayHistory ?: return@mapNotNull null
+            val p = (h.songPath as String?).orEmpty()
+            if (p.isBlank()) return@mapNotNull null
+            PlayHistory(id = h.id, songPath = p, timestamp = h.timestamp, durationListened = h.durationListened)
+        }
+        val safePlaylists = ((raw.playlists as? List<*>) ?: emptyList<Any>()).mapNotNull { item ->
+            val pl = item as? PlaylistBackup ?: return@mapNotNull null
+            val name = (pl.name as String?).orEmpty().trim()
+            if (name.isBlank()) return@mapNotNull null
+            val paths = ((pl.songPaths as? List<*>) ?: emptyList<Any>())
+                .mapNotNull { (it as? String)?.takeIf { s -> s.isNotBlank() } }
+            val tracks = ((pl.tracks as? List<*>) ?: emptyList<Any>()).mapNotNull { tItem ->
+                val t = tItem as? TrackFingerprint ?: return@mapNotNull null
+                val tp = (t.path as String?).orEmpty()
+                val fn = (t.fileName as String?).orEmpty().ifBlank { LocalSongResolver.extractFileName(tp) }
+                if (tp.isBlank() && fn.isBlank()) return@mapNotNull null
+                TrackFingerprint(
+                    path = tp,
+                    fileName = fn,
+                    title = (t.title as String?).orEmpty(),
+                    artist = (t.artist as String?).orEmpty(),
+                    durationMs = t.durationMs.coerceAtLeast(0L)
+                )
+            }
+            PlaylistBackup(
+                name = name,
+                createdAt = pl.createdAt,
+                songPaths = paths,
+                tracks = tracks.takeIf { it.isNotEmpty() }
+            )
+        }
+        val safeEqPresets = ((raw.eqPresets as? List<*>) ?: emptyList<Any>()).mapNotNull { item ->
+            val eq = item as? EqPreset ?: return@mapNotNull null
+            val name = (eq.name as String?).orEmpty().trim()
+            val bands = (eq.bandLevels as String?).orEmpty()
+            if (name.isBlank() || bands.isBlank()) return@mapNotNull null
+            EqPreset(id = eq.id, name = name, bandLevels = bands)
+        }
+        val safeSettings = raw.settings?.let { st ->
+            SettingsBackup(
+                neteaseCookieEnc = (st.neteaseCookieEnc as String?).orEmpty(),
+                lanComputerIpEnc = (st.lanComputerIpEnc as String?).orEmpty(),
+                settingsUpdatedAt = st.settingsUpdatedAt
+            )
+        }
+        val safeDeleted = raw.deletedPlaylists
+            ?.entries
+            ?.mapNotNull { (k, v) ->
+                val key = (k as String?).orEmpty().trim()
+                if (key.isNotBlank() && v > 0L) key to v else null
+            }
+            ?.toMap()
+            ?.takeIf { it.isNotEmpty() }
+
+        return BackupPayload(
+            backedUpAt = raw.backedUpAt,
+            favorites = safeFavorites,
+            playHistory = safeHistory,
+            playlists = safePlaylists,
+            eqPresets = safeEqPresets,
+            settings = safeSettings,
+            appPrefs = raw.appPrefs,
+            deletedPlaylists = safeDeleted
+        )
+    }
+
+    internal fun parsePayloadJson(rawJson: String): BackupPayload? =
+        runCatching { sanitizePayloadFromGson(gson.fromJson(rawJson, BackupPayload::class.java)) }.getOrNull()
+
     /** 离线本地备份导入恢复：将 JSON 解析并按只增不丢 + 设置覆盖恢复到本地。 */
     @androidx.media3.common.util.UnstableApi
     suspend fun importBackupJson(context: Context, rawJson: String): String? = withContext(Dispatchers.IO) {
         try {
-            val remotePayload = gson.fromJson(rawJson, BackupPayload::class.java)
+            val remotePayload = parsePayloadJson(rawJson)
                 ?: return@withContext context.getString(R.string.drive_no_backup_found)
             val accountEmail = getSignedInAccount(context)?.email ?: "auralis_local"
             val localPayload = buildLocalPayload(context, accountEmail)
@@ -324,7 +538,7 @@ object DriveSyncManager {
 
                 val remotePayload = existingFileId?.let { fileId ->
                     downloadBackup(token, fileId)?.let { json ->
-                        runCatching { gson.fromJson(json, BackupPayload::class.java) }.getOrNull()
+                        parsePayloadJson(json)
                     }
                 }
 
@@ -353,13 +567,37 @@ object DriveSyncManager {
     private suspend fun buildLocalPayload(context: Context, accountEmail: String): BackupPayload {
         val dao = AppDatabase.getDatabase(context).songDao()
         val allSongs = dao.getAllSongs().first()
+        val songByPath = allSongs.associateBy { it.data }
         val favorites = allSongs
             .filter { it.isFavorite || it.playCount > 0 }
-            .map { FavoriteEntry(it.data, it.isFavorite, it.playCount, it.lastPlayed) }
+            .map {
+                FavoriteEntry(
+                    path = it.data,
+                    isFavorite = it.isFavorite,
+                    playCount = it.playCount,
+                    lastPlayed = it.lastPlayed,
+                    fileName = LocalSongResolver.extractFileName(it.data),
+                    title = it.title,
+                    artist = it.artist,
+                    durationMs = it.duration
+                )
+            }
         val history = dao.getAllHistorySync()
         val playlists = dao.getAllPlaylistsSync().map { pl ->
-            PlaylistBackup(pl.name, pl.createdAt, dao.getPlaylistSongPaths(pl.id))
+            val paths = dao.getPlaylistSongPaths(pl.id)
+            val fingerprints = paths.map { p ->
+                val s = songByPath[p]
+                TrackFingerprint(
+                    path = p,
+                    fileName = LocalSongResolver.extractFileName(p),
+                    title = s?.title.orEmpty(),
+                    artist = s?.artist.orEmpty(),
+                    durationMs = s?.duration ?: 0L
+                )
+            }
+            PlaylistBackup(pl.name, pl.createdAt, paths, tracks = fingerprints)
         }
+        val deletedPlaylists = readDeletedPlaylists(context)
         val eqPresets = AppDatabase.getDatabase(context).eqPresetDao().getAllPresets().first()
 
         // 敏感设置：先从 SharedPreferences 读出明文，加密之后才放进备份包，
@@ -387,11 +625,12 @@ object DriveSyncManager {
             playlists = playlists,
             eqPresets = eqPresets,
             settings = settingsBackup,
-            appPrefs = readLocalAppPrefs(context)
+            appPrefs = readLocalAppPrefs(context, accountEmail),
+            deletedPlaylists = deletedPlaylists.takeIf { it.isNotEmpty() }
         )
     }
 
-    private fun readLocalAppPrefs(context: Context): AppPreferencesBackup {
+    private fun readLocalAppPrefs(context: Context, accountEmail: String = "auralis_local"): AppPreferencesBackup {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val bannedSet = context.getSharedPreferences(LYRICS_BLACKLIST_PREFS, Context.MODE_PRIVATE)
             .getStringSet(KEY_BANNED_LYRICS, emptySet())
@@ -410,6 +649,7 @@ object DriveSyncManager {
             reactiveSensitivity = if (prefs.contains("reactive_sensitivity")) prefs.getFloat("reactive_sensitivity", 1.5f) else null,
             controlStyle = prefs.getString("control_style", null),
             coverStyle = prefs.getString("cover_style", null),
+            progressStyle = prefs.getString("progress_style", null),
             tabletSidePanel = prefs.getString("tablet_side_panel", null),
             rhythmBarEnabled = if (prefs.contains("rhythm_bar_enabled")) prefs.getBoolean("rhythm_bar_enabled", true) else null,
             enableReplayGain = if (prefs.contains("enable_replay_gain")) prefs.getBoolean("enable_replay_gain", false) else null,
@@ -476,7 +716,21 @@ object DriveSyncManager {
             enableGapless = if (prefs.contains("enable_gapless")) prefs.getBoolean("enable_gapless", false) else null,
             autoSwitchEqByDevice = if (prefs.contains(DeviceEqProfileStore.KEY_AUTO_SWITCH_EQ)) prefs.getBoolean(DeviceEqProfileStore.KEY_AUTO_SWITCH_EQ, true) else null,
             deviceEqProfilesJson = DeviceEqProfileStore.exportJson(context).ifBlank { null },
-            bluetoothLyricsEnabled = if (prefs.contains("bluetooth_lyrics_enabled")) prefs.getBoolean("bluetooth_lyrics_enabled", false) else null
+            bluetoothLyricsEnabled = if (prefs.contains("bluetooth_lyrics_enabled")) prefs.getBoolean("bluetooth_lyrics_enabled", false) else null,
+            peqExactFiltersJson = prefs.getString(ParametricEqEngine.KEY_CUSTOM_PEQ_FILTERS, null)?.takeIf { it.isNotBlank() },
+            metadataRegionMode = prefs.getString(NeteaseMetadataRepository.PREF_METADATA_REGION_MODE, null),
+            homeTabsOrder = prefs.getString("home_tabs_order_v1", null),
+            homeTabsHidden = prefs.getString("home_tabs_hidden_v1", null),
+            playerToolsOrder = prefs.getString("player_tools_order_v1", null),
+            playerToolsHidden = prefs.getString("player_tools_hidden_v1", null),
+            playerToolsPinnedCount = if (prefs.contains("player_tools_pinned_count_v1")) prefs.getInt("player_tools_pinned_count_v1", 3) else null,
+            cloudRelayEnabled = if (prefs.contains(AuralisCloudRelay.KEY_ENABLED)) prefs.getBoolean(AuralisCloudRelay.KEY_ENABLED, false) else null,
+            cloudRelayUrl = prefs.getString(AuralisCloudRelay.KEY_URL, null)?.takeIf { it.isNotBlank() },
+            cloudRelaySecretEnc = prefs.getString(AuralisCloudRelay.KEY_SECRET, null)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw ->
+                    SettingsEncryptionHelper.encrypt(raw, accountEmail, BackupPassphraseStore.get(context))
+                }
         )
     }
 
@@ -521,14 +775,23 @@ object DriveSyncManager {
             }
             SyncMode.AUTO_SYNC -> pickSettings(local.settings, remote.settings)
         }
+        val mergedDeleted = LinkedHashMap<String, Long>()
+        local.deletedPlaylists?.forEach { (k, v) -> mergedDeleted[k] = v }
+        remote.deletedPlaylists?.forEach { (k, v) ->
+            val prev = mergedDeleted[k] ?: 0L
+            if (v > prev) mergedDeleted[k] = v
+        }
+        val mergedPlaylists = mergePlaylists(local.playlists, remote.playlists, mergedDeleted)
+        val mergedHistory = mergeHistory(local.playHistory, remote.playHistory)
         return BackupPayload(
             backedUpAt = System.currentTimeMillis(),
-            favorites = mergeFavorites(local.favorites, remote.favorites),
-            playHistory = mergeHistory(local.playHistory, remote.playHistory),
-            playlists = mergePlaylists(local.playlists, remote.playlists),
+            favorites = mergeFavorites(local.favorites, remote.favorites, mergedHistory),
+            playHistory = mergedHistory,
+            playlists = mergedPlaylists,
             eqPresets = mergeEqPresets(local.eqPresets, remote.eqPresets),
             settings = resolvedSettings,
-            appPrefs = resolvedAppPrefs
+            appPrefs = resolvedAppPrefs,
+            deletedPlaylists = mergedDeleted.takeIf { it.isNotEmpty() }
         )
     }
 
@@ -568,29 +831,69 @@ object DriveSyncManager {
         }
     }
 
+    private fun historyTrackKey(songPath: String): String =
+        LocalSongResolver.extractFileName(songPath).lowercase(java.util.Locale.ROOT)
+            .ifEmpty { songPath.lowercase(java.util.Locale.ROOT) }
+
     private fun mergeFavorites(
         local: List<FavoriteEntry>,
-        remote: List<FavoriteEntry>
+        remote: List<FavoriteEntry>,
+        mergedHistory: List<PlayHistory> = emptyList()
     ): List<FavoriteEntry> {
+        fun keyOf(e: FavoriteEntry): String =
+            e.fileName.ifBlank { LocalSongResolver.extractFileName(e.path) }.lowercase(java.util.Locale.ROOT)
+                .ifEmpty { e.path.lowercase(java.util.Locale.ROOT) }
+
+        // 按全部设备的合并播放流水统计每首歌的真实总次数与最近播放时间（不重复计数、跨设备真正累加）
+        val historyCountByKey = HashMap<String, Int>()
+        val historyLastByKey = HashMap<String, Long>()
+        mergedHistory.forEach { h ->
+            val k = historyTrackKey(h.songPath)
+            historyCountByKey[k] = (historyCountByKey[k] ?: 0) + 1
+            val prevTs = historyLastByKey[k] ?: 0L
+            if (h.timestamp > prevTs) historyLastByKey[k] = h.timestamp
+        }
+
         val merged = LinkedHashMap<String, FavoriteEntry>()
-        local.forEach { merged[it.path] = it }
+        local.forEach { merged[keyOf(it)] = it }
         remote.forEach { r ->
-            val l = merged[r.path]
-            merged[r.path] = if (l == null) r else FavoriteEntry(
-                path = r.path,
-                isFavorite = l.isFavorite || r.isFavorite, // OR 合并，见文件顶部说明的取舍
-                playCount = maxOf(l.playCount, r.playCount), // 只增不减，取大值绝对安全
-                lastPlayed = maxOf(l.lastPlayed, r.lastPlayed)
+            val k = keyOf(r)
+            val l = merged[k]
+            merged[k] = if (l == null) r else FavoriteEntry(
+                path = l.path,
+                isFavorite = l.isFavorite || r.isFavorite,
+                playCount = maxOf(l.playCount, r.playCount),
+                lastPlayed = maxOf(l.lastPlayed, r.lastPlayed),
+                fileName = l.fileName.ifBlank { r.fileName },
+                title = l.title.ifBlank { r.title },
+                artist = l.artist.ifBlank { r.artist },
+                durationMs = if (l.durationMs > 0L) l.durationMs else r.durationMs
             )
+        }
+        // 将跨设备合并后的总播放流水次数同步回 FavoriteEntry（例如手机听 10 次 + 平板听 6 次 = 16 次）
+        historyCountByKey.forEach { (k, count) ->
+            val lastTs = historyLastByKey[k] ?: 0L
+            val cur = merged[k]
+            if (cur != null) {
+                merged[k] = cur.copy(
+                    playCount = maxOf(cur.playCount, count),
+                    lastPlayed = maxOf(cur.lastPlayed, lastTs)
+                )
+            }
         }
         return merged.values.toList()
     }
 
+    /**
+     * 合并多设备播放历史流水：
+     * - 按 `(归一化文件名, 播放时间戳)` 去重，保留所有设备的不同次播放记录（总时长与总次数自动累加全部设备）；
+     * - 即使手机与平板文件路径不同（内置存储 vs SD 卡），来回多次同步也绝不重复计算同一条记录。
+     */
     private fun mergeHistory(local: List<PlayHistory>, remote: List<PlayHistory>): List<PlayHistory> {
         val seen = HashSet<Pair<String, Long>>()
         val merged = mutableListOf<PlayHistory>()
         (local + remote).forEach {
-            val key = it.songPath to it.timestamp
+            val key = historyTrackKey(it.songPath) to it.timestamp
             if (seen.add(key)) merged.add(it)
         }
         return merged
@@ -598,19 +901,50 @@ object DriveSyncManager {
 
     private fun mergePlaylists(
         local: List<PlaylistBackup>,
-        remote: List<PlaylistBackup>
+        remote: List<PlaylistBackup>,
+        deletedTombstones: Map<String, Long> = emptyMap()
     ): List<PlaylistBackup> {
+        fun fpKey(fp: TrackFingerprint): String =
+            fp.fileName.ifBlank { LocalSongResolver.extractFileName(fp.path) }.lowercase(java.util.Locale.ROOT)
+                .ifEmpty { fp.path }
+
+        fun toFingerprints(pl: PlaylistBackup): List<TrackFingerprint> {
+            val fromTracks = pl.tracks.orEmpty()
+            if (fromTracks.isNotEmpty()) return fromTracks
+            return pl.songPaths.map { p -> TrackFingerprint(path = p, fileName = LocalSongResolver.extractFileName(p)) }
+        }
+
         val merged = LinkedHashMap<String, PlaylistBackup>()
         local.forEach { merged[it.name] = it }
         remote.forEach { r ->
             val l = merged[r.name]
-            merged[r.name] = if (l == null) r else PlaylistBackup(
-                name = r.name,
-                createdAt = minOf(l.createdAt, r.createdAt), // 以先创建的那次为准
-                songPaths = (l.songPaths + r.songPaths).distinct() // 并集，不会丢歌
-            )
+            merged[r.name] = if (l == null) r else {
+                val trackMap = LinkedHashMap<String, TrackFingerprint>()
+                toFingerprints(l).forEach { trackMap[fpKey(it)] = it }
+                toFingerprints(r).forEach { fp ->
+                    val k = fpKey(fp)
+                    val prev = trackMap[k]
+                    trackMap[k] = if (prev == null) fp else prev.copy(
+                        fileName = prev.fileName.ifBlank { fp.fileName },
+                        title = prev.title.ifBlank { fp.title },
+                        artist = prev.artist.ifBlank { fp.artist },
+                        durationMs = if (prev.durationMs > 0L) prev.durationMs else fp.durationMs
+                    )
+                }
+                val combinedTracks = trackMap.values.toList()
+                PlaylistBackup(
+                    name = r.name,
+                    createdAt = maxOf(l.createdAt, r.createdAt),
+                    songPaths = combinedTracks.map { it.path }.distinct(),
+                    tracks = combinedTracks
+                )
+            }
         }
-        return merged.values.toList()
+        // Respect deletion tombstones: if deletedAt > createdAt, omit the deleted playlist
+        return merged.values.filter { pl ->
+            val delAt = deletedTombstones[pl.name] ?: 0L
+            delAt <= 0L || pl.createdAt > delAt
+        }
     }
 
     private fun mergeEqPresets(local: List<EqPreset>, remote: List<EqPreset>): List<EqPreset> {
@@ -633,37 +967,60 @@ object DriveSyncManager {
         val dao = db.songDao()
         val eqDao = db.eqPresetDao()
 
-        // 收藏与统计：按文件路径匹配已扫描到的本地歌曲，对不上（比如那首歌文件已经不在了）就跳过
+        val allLocalSongs = dao.getAllSongs().first()
+        val resolver = LocalSongResolver(allLocalSongs)
+
+        // 收藏与统计：3-tier 跨设备路径匹配（精确路径 -> 同文件名 -> 归一化歌名+歌手+时长）
         merged.favorites.forEach { fav ->
-            if (dao.getSongByPath(fav.path) != null) {
-                dao.restoreFavoriteAndStats(fav.path, fav.isFavorite, fav.playCount, fav.lastPlayed)
+            val localSong = resolver.resolve(fav.path, fav.fileName, fav.title, fav.artist, fav.durationMs)
+            if (localSong != null) {
+                dao.restoreFavoriteAndStats(localSong.data, fav.isFavorite, fav.playCount, fav.lastPlayed)
             }
         }
 
-        // 播放历史：按 (歌曲路径, 时间戳) 去重，只插入本地真的没有的那些，
-        // 并把 id 重置成 0 让 Room 用本机自增 id 生成——不能直接沿用云端 JSON 里的 id，
-        // 那个 id 是"另一台设备自己数据库里的自增 id"，两台设备各自独立递增，
-        // 完全有可能撞号但其实是两条不相关的记录，用它做去重反而不准。
-        val existingHistoryKeys = dao.getAllHistorySync().map { it.songPath to it.timestamp }.toHashSet()
+        // 播放历史：按 (归一化文件名, 时间戳) 跨设备去重，累加全部设备的不同次播放时长与次数，绝不因路径不同而重复落库
+        val existingHistoryKeys = dao.getAllHistorySync()
+            .map { historyTrackKey(it.songPath) to it.timestamp }
+            .toHashSet()
         val newHistory = merged.playHistory
-            .filter { (it.songPath to it.timestamp) !in existingHistoryKeys }
-            .map { it.copy(id = 0) }
+            .mapNotNull { h ->
+                val dedupKey = historyTrackKey(h.songPath) to h.timestamp
+                if (!existingHistoryKeys.add(dedupKey)) null
+                else {
+                    val resolvedPath = resolver.resolve(h.songPath)?.data ?: h.songPath
+                    h.copy(id = 0, songPath = resolvedPath)
+                }
+            }
         if (newHistory.isNotEmpty()) {
             dao.insertHistoryList(newHistory)
             invalidateHistoryCache()
         }
 
-        // 歌单：先按名字找本地是否已有同名歌单，有就复用它的 id，
-        // 没有才新建——避免旧版本"每次都新建一个同名歌单"的重复问题。
-        // 歌曲关联只补本地缺的那些。
+        // 歌单删除墓碑同步：若另一台设备删除了该歌单且删除时间晚于本机创建时间，则同步移除
+        val deletedMap = merged.deletedPlaylists.orEmpty()
+        if (deletedMap.isNotEmpty()) {
+            saveDeletedPlaylists(context, deletedMap)
+            dao.getAllPlaylistsSync().forEach { localPl ->
+                val delAt = deletedMap[localPl.name] ?: 0L
+                if (delAt > localPl.createdAt) {
+                    dao.deletePlaylist(localPl.id)
+                }
+            }
+        }
+
+        // 歌单：按名字复用或新建 + 3-tier 跨设备曲目指纹解析（彻底解决 SD 卡 vs 内置存储空歌单！）
         val existingPlaylists = dao.getAllPlaylistsSync().associateBy { it.name }
         merged.playlists.forEach { plBackup ->
             val playlistId = existingPlaylists[plBackup.name]?.id
                 ?: dao.createPlaylist(Playlist(name = plBackup.name, createdAt = plBackup.createdAt))
             val existingPaths = dao.getPlaylistSongPaths(playlistId).toHashSet()
-            plBackup.songPaths.forEach { path ->
-                if (path !in existingPaths && dao.getSongByPath(path) != null) {
-                    dao.addSongToPlaylist(PlaylistSong(playlistId = playlistId, songPath = path))
+            val trackRefs = plBackup.tracks?.takeIf { it.isNotEmpty() }
+                ?: plBackup.songPaths.map { p -> TrackFingerprint(path = p, fileName = LocalSongResolver.extractFileName(p)) }
+            trackRefs.forEach { ref ->
+                val localSong = resolver.resolve(ref.path, ref.fileName, ref.title, ref.artist, ref.durationMs)
+                if (localSong != null && localSong.data !in existingPaths) {
+                    dao.addSongToPlaylist(PlaylistSong(playlistId = playlistId, songPath = localSong.data))
+                    existingPaths.add(localSong.data)
                 }
             }
         }
@@ -714,14 +1071,15 @@ object DriveSyncManager {
             }
         }
 
-        merged.appPrefs?.let { applyAppPrefsToLocal(context, it) }
+        merged.appPrefs?.let { applyAppPrefsToLocal(context, it, accountEmail) }
+        invalidateHistoryCache()
         if (notifyUi) {
             _restoreEpoch.value = System.currentTimeMillis()
         }
     }
 
     @androidx.media3.common.util.UnstableApi
-    private fun applyAppPrefsToLocal(context: Context, ap: AppPreferencesBackup) {
+    private fun applyAppPrefsToLocal(context: Context, ap: AppPreferencesBackup, accountEmail: String = "auralis_local") {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         isRestoringSettings = true
         prefs.edit().apply {
@@ -732,6 +1090,7 @@ object DriveSyncManager {
             ap.reactiveSensitivity?.let { putFloat("reactive_sensitivity", it) }
             ap.controlStyle?.let { putString("control_style", it) }
             ap.coverStyle?.let { putString("cover_style", it) }
+            ap.progressStyle?.let { putString("progress_style", it) }
             ap.tabletSidePanel?.let { putString("tablet_side_panel", it) }
             ap.rhythmBarEnabled?.let { putBoolean("rhythm_bar_enabled", it) }
             ap.enableReplayGain?.let { putBoolean("enable_replay_gain", it) }
@@ -799,8 +1158,30 @@ object DriveSyncManager {
             ap.enableGapless?.let { putBoolean("enable_gapless", it) }
             ap.autoSwitchEqByDevice?.let { putBoolean(DeviceEqProfileStore.KEY_AUTO_SWITCH_EQ, it) }
             ap.bluetoothLyricsEnabled?.let { putBoolean("bluetooth_lyrics_enabled", it) }
+            ap.peqExactFiltersJson?.let { putString(ParametricEqEngine.KEY_CUSTOM_PEQ_FILTERS, it) }
+            ap.metadataRegionMode?.let { putString(NeteaseMetadataRepository.PREF_METADATA_REGION_MODE, it) }
+            ap.homeTabsOrder?.let { putString("home_tabs_order_v1", it) }
+            ap.homeTabsHidden?.let { putString("home_tabs_hidden_v1", it) }
+            ap.playerToolsOrder?.let { putString("player_tools_order_v1", it) }
+            ap.playerToolsHidden?.let { putString("player_tools_hidden_v1", it) }
+            ap.playerToolsPinnedCount?.let { putInt("player_tools_pinned_count_v1", it.coerceIn(2, 4)) }
+            ap.cloudRelayEnabled?.let { putBoolean(AuralisCloudRelay.KEY_ENABLED, it) }
+            ap.cloudRelayUrl?.let { putString(AuralisCloudRelay.KEY_URL, it) }
+            ap.cloudRelaySecretEnc?.takeIf { it.isNotBlank() }?.let { enc ->
+                val pass = BackupPassphraseStore.get(context)
+                val dec = SettingsEncryptionHelper.decrypt(enc, accountEmail, pass).ifEmpty {
+                    if (accountEmail != "auralis_local") {
+                        SettingsEncryptionHelper.decrypt(enc, "auralis_local", pass)
+                    } else ""
+                }
+                if (dec.isNotBlank()) putString(AuralisCloudRelay.KEY_SECRET, dec)
+            }
             apply()
         }
+        HomeTabPrefs.reload(context)
+        PlayerToolsPrefs.reload(context)
+        AuralisCloudRelay.refreshConfig(context)
+        ParametricEqEngine.loadFromPrefs(context)
         DeviceEqProfileStore.importJsonIfNonEmpty(context, ap.deviceEqProfilesJson)
         ap.bannedLyrics?.let { list ->
             context.getSharedPreferences(LYRICS_BLACKLIST_PREFS, Context.MODE_PRIVATE)
@@ -812,6 +1193,7 @@ object DriveSyncManager {
             ParametricEqEngine.applyFromPrefs(context)
             ap.dsdOutputMode?.let { PlaybackService.instance?.applyDsdOutputMode(it) }
             ap.pcmOutputPrecision?.let { PlaybackService.instance?.applyPcmOutputPrecision(it) }
+            PlaybackService.instance?.reapplyReplayGain()
             isRestoringSettings = false
         }
     }
@@ -887,7 +1269,7 @@ object DriveSyncManager {
     private val WATCHED_COOKIE_KEYS = setOf(KEY_NETEASE_COOKIE)
     private val WATCHED_APP_PREF_KEYS = setOf(
         "theme_preset", "custom_hue", "bg_mode", "reactive_sensitivity",
-        "control_style", "cover_style", "tablet_side_panel", "rhythm_bar_enabled",
+        "control_style", "cover_style", "progress_style", "tablet_side_panel", "rhythm_bar_enabled",
         "enable_replay_gain", "dsd_output_mode", "pcm_output_precision", "crossfade_duration",
         "smart_cut_enabled", "smart_cut_threshold_db", "smart_cut_min_silence_ms",
         "eq_enabled", "eq_bands", "bass_boost_enabled", "bass_boost_strength",
@@ -909,9 +1291,10 @@ object DriveSyncManager {
         "share_qr_enabled", "share_qr_platform",
         "show_home_pc_sync_button", "auralis_receive_enabled", "skip_delete_lyrics_confirm",
         "lyrics_blur_mode", "replay_gain_mode",
-        ParametricEqEngine.KEY_PEQ_BANDS, ParametricEqEngine.KEY_PEQ_PREAMP,
+        ParametricEqEngine.KEY_PEQ_BANDS, ParametricEqEngine.KEY_PEQ_PREAMP, ParametricEqEngine.KEY_CUSTOM_PEQ_FILTERS,
         ScrobbleManager.KEY_ENABLED, ScrobbleManager.KEY_TOKEN,
-        "app_language", "sleep_finish_song", "enable_gapless", DeviceEqProfileStore.KEY_AUTO_SWITCH_EQ, "bluetooth_lyrics_enabled"
+        "app_language", "sleep_finish_song", "enable_gapless", DeviceEqProfileStore.KEY_AUTO_SWITCH_EQ, "bluetooth_lyrics_enabled",
+        AuralisCloudRelay.KEY_ENABLED, AuralisCloudRelay.KEY_URL, AuralisCloudRelay.KEY_SECRET
     )
     private var prefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var blacklistPrefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
@@ -1028,6 +1411,28 @@ object DriveSyncManager {
                 request
             )
         }
+    }
+
+    /**
+     * App 启动 / 回到前台时的静默双向拉取（带 5 分钟节流）：
+     * 即使本机没有任何改动，也会自动把另一台设备新建的歌单、红心与 EQ 预设拉取下来。
+     */
+    fun syncOnAppLaunchIfEnabled(context: Context, minIntervalMs: Long = 5L * 60 * 1000L) {
+        val appContext = context.applicationContext
+        if (!isAutoBackupEnabled(appContext) || getSignedInAccount(appContext) == null) return
+        val elapsed = System.currentTimeMillis() - lastBackupAt(appContext)
+        if (elapsed < minIntervalMs) return
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<DriveBackupWorker>()
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(appContext).enqueueUniqueWork(
+            AUTO_BACKUP_WORK_NAME,
+            ExistingWorkPolicy.KEEP,
+            request
+        )
     }
 
     /**

@@ -765,9 +765,11 @@ private fun NfcShareStudioDialog(
     var writeStickerMode by remember { mutableStateOf(false) }
     var nfcEnabled by remember { mutableStateOf(NfcSongShareManager.isNfcEnabled(context)) }
     var resumeTick by remember { mutableIntStateOf(0) }
-    var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var statusBanner by remember(title, artist, writeStickerMode) { mutableStateOf<Pair<Boolean, String>?>(null) }
     val lastTapAt by NfcSongShareManager.lastTapEventAtMs.collectAsState()
-    var peerDelivered by remember { mutableStateOf(false) }
+    // 记录本次打开分享面板 / 切歌时的历史触碰时间戳基准，避免沿用上一首歌的旧打勾状态！
+    val sessionTapBaseline = remember(title, artist, writeStickerMode) { NfcSongShareManager.lastTapEventAtMs.value }
+    var peerDelivered by remember(title, artist, writeStickerMode) { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, context) {
@@ -836,8 +838,8 @@ private fun NfcShareStudioDialog(
         )
     }
 
-    LaunchedEffect(lastTapAt) {
-        if (lastTapAt > 0L && !writeStickerMode) {
+    LaunchedEffect(lastTapAt, sessionTapBaseline, writeStickerMode) {
+        if (lastTapAt > sessionTapBaseline && !writeStickerMode) {
             peerDelivered = true
             haptics.confirm()
             statusBanner = true to context.getString(R.string.nfc_peer_read_success)

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -68,12 +69,12 @@ fun AudioOutputStatusPill(
     val context = LocalContext.current
     val primary = MaterialTheme.colorScheme.primary
     val audioRoute by PlaybackService.audioRouteState.collectAsState()
-    val availableOutputs by PlaybackService.availableOutputsState.collectAsState()
     val bitPerfectActive by PlaybackService.bitPerfectState.collectAsState()
-    val shouldShow = audioRoute.routeType != AudioRouteType.SPEAKER ||
-        bitPerfectActive ||
-        availableOutputs.any { it.routeType != AudioRouteType.SPEAKER }
-    if (!shouldShow) return
+    val discoveredPeers by NsdHelper.discovered.collectAsState()
+    val hasConnectPeer = remember(discoveredPeers) {
+        discoveredPeers.any { it.reachable && it.authToken.isNotBlank() }
+    }
+    val isExternalRoute = audioRoute.routeType != AudioRouteType.SPEAKER || bitPerfectActive
 
     Box(
         modifier = modifier
@@ -98,13 +99,23 @@ fun AudioOutputStatusPill(
                 modifier = Modifier
                     .size(5.5.dp)
                     .clip(CircleShape)
-                    .background(if (bitPerfectActive) Color(0xFF4ADE80) else primary)
+                    .background(
+                        when {
+                            bitPerfectActive || hasConnectPeer -> Color(0xFF4ADE80)
+                            isExternalRoute -> primary
+                            else -> Color.White.copy(alpha = 0.45f)
+                        }
+                    )
             )
             Text(
                 text = audioRoute.shortLabel(context),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (bitPerfectActive) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.90f),
+                color = when {
+                    bitPerfectActive -> Color(0xFF4ADE80)
+                    isExternalRoute || hasConnectPeer -> Color.White.copy(alpha = 0.90f)
+                    else -> Color.White.copy(alpha = 0.70f)
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -246,80 +257,283 @@ fun HomeHeader(
     }
     val showExpandedSearch = showSearchBar && (searchExpanded || searchQuery.isNotEmpty() || activeQualityFilter.isNotEmpty())
     val searchFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val closeSearch: () -> Unit = {
+        searchExpanded = false
+        onSearchChange("")
+        onQualityFilterChange?.invoke("")
+        focusManager.clearFocus()
+    }
+    androidx.activity.compose.BackHandler(enabled = showExpandedSearch) {
+        closeSearch()
+    }
     LaunchedEffect(searchExpanded) {
         if (searchExpanded) {
-            delay(80)
+            delay(140)
             runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+    LaunchedEffect(showExpandedSearch) {
+        if (!showExpandedSearch) {
+            onSearchFieldBounds?.invoke(androidx.compose.ui.geometry.Rect.Zero)
         }
     }
     LaunchedEffect(showSearchBar) {
         if (!showSearchBar) searchExpanded = false
     }
 
-    // 智能单层顶部安全间距：取状态栏与摄像头挖孔的最大值（绝不双重叠加），状态栏隐藏时仅紧凑避让挖孔
-    val statusTop = WindowInsets.statusBars.getTop(density)
+    // 沉浸模式下状态栏默认隐藏，以静态物理挖孔 displayCutout 为顶部基准（无挖孔时保留 12dp 避让系统顶缘手势区）
     val cutoutTop = WindowInsets.displayCutout.getTop(density)
-    val smartTopPadding = with(density) { maxOf(statusTop, cutoutTop).toDp().coerceAtLeast(8.dp) }
+    val smartTopPadding = with(density) { cutoutTop.toDp().coerceAtLeast(12.dp) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(top = smartTopPadding)
     ) {
-        AnimatedVisibility(
-            visible = !compactSidebarLayout,
-            enter = fadeIn(tween(200)) + expandVertically(tween(240, easing = FastOutSlowInEasing)),
-            exit = fadeOut(tween(140)) + shrinkVertically(tween(180, easing = FastOutSlowInEasing))
-        ) {
-            // ── 第一行：精工 AURALIS 眉标 + 动态输出徽章 + 右侧无框极简线性图标（零笨重圆泡、零重复大标题）──
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 46.dp)
-                    .padding(start = 18.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        // ── 单行恒定高度（54dp）原地形态切换顶栏：展开搜索时原地切为「← + 液态玻璃搜索框 + 排序」，
+        // 彻底取消二次纵向 expandVertically 挤位，根治任意 Release/OEM 机型上的顶栏按钮判定偏移！──
+        AnimatedContent(
+            targetState = showExpandedSearch,
+            transitionSpec = {
+                fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(130, easing = FastOutSlowInEasing))
+            },
+            label = "homeHeaderSearchMorph"
+        ) { inSearchMode ->
+            if (inSearchMode) {
+                val searchGlass = rememberLiquidGlassTokens(tier = AuralisGlassTier.CLEAR)
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(start = 6.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AuralisMinimalIconButton(
+                        onClick = closeSearch,
+                        contentDescription = stringResource(R.string.action_close)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_close),
+                            modifier = Modifier.size(21.dp),
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(searchGlass.fill)
+                            .border(0.75.dp, searchGlass.borderBrush, RoundedCornerShape(20.dp))
+                            .then(
+                                if (onSearchFieldBounds != null) {
+                                    Modifier.onGloballyPositioned { coords ->
+                                        onSearchFieldBounds(coords.boundsInRoot())
+                                    }
+                                } else Modifier
+                            )
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = stringResource(R.string.action_search),
+                            modifier = Modifier.size(18.dp),
+                            tint = primary.copy(alpha = 0.92f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.search_song_format_placeholder),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchChange,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        if (searchQuery.trim().length >= 2) {
+                                            recentSearches = RecentSearchStore.add(context, searchQuery)
+                                        }
+                                        focusManager.clearFocus()
+                                    },
+                                    onDone = { focusManager.clearFocus() }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                                    .onFocusChanged { searchFocused = it.isFocused }
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            AuralisMinimalIconButton(
+                                onClick = { onSearchChange("") },
+                                contentDescription = stringResource(R.string.action_clear),
+                                touchSize = 36.dp
+                            ) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.action_clear),
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                                )
+                            }
+                        }
+                    }
+
+                    if (showSortButton) {
+                        SortDropdownButton(
+                            sortType = sortType,
+                            isAscending = isAscending,
+                            sortOptions = sortOptions,
+                            onSortChange = onSortChange,
+                            useGlassCircle = false
+                        )
+                    }
+                }
+            } else if (!compactSidebarLayout) {
+                // ── 手机竖屏主顶栏：精工 AURALIS 眉标 + 动态输出徽章 + 右侧极简线性图标 ──
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(start = 18.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "AURALIS",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.92f),
+                            letterSpacing = 3.4.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        AudioOutputStatusPill(onClick = onDeviceClick)
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        if (showSearchBar) {
+                            AuralisMinimalIconButton(
+                                onClick = { searchExpanded = true },
+                                contentDescription = stringResource(R.string.action_search)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = stringResource(R.string.action_search),
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                        if (showSortButton) {
+                            SortDropdownButton(
+                                sortType = sortType,
+                                isAscending = isAscending,
+                                sortOptions = sortOptions,
+                                onSortChange = onSortChange,
+                                useGlassCircle = false
+                            )
+                        }
+                        if (showSyncButton) {
+                            AuralisMinimalIconButton(
+                                onClick = onSyncClick,
+                                contentDescription = stringResource(R.string.action_sync)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Sync,
+                                    stringResource(R.string.action_sync),
+                                    modifier = Modifier.size(20.dp),
+                                    tint = primary
+                                )
+                            }
+                        }
+                        AuralisMinimalIconButton(
+                            onClick = onSettingsClick,
+                            contentDescription = stringResource(R.string.action_settings)
+                        ) {
+                            Icon(
+                                Icons.Filled.Settings,
+                                stringResource(R.string.action_settings),
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
+                            )
+                        }
+                    }
+                }
+            } else {
+                // ── 平板/横屏紧凑同行顶栏（左：大标题+计数，右：无框搜索/排序/同步/设置）──
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(start = 18.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        "AURALIS",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.92f),
-                        letterSpacing = 3.4.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    AudioOutputStatusPill(onClick = onDeviceClick)
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(0.dp)
-                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = resolvedTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = resolvedCountText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = primary.copy(alpha = 0.88f),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        )
+                    }
+                    if (showCompactDevicePill) {
+                        AudioOutputStatusPill(onClick = onDeviceClick)
+                    }
                     if (showSearchBar) {
                         AuralisMinimalIconButton(
-                            onClick = {
-                                if (showExpandedSearch) {
-                                    searchExpanded = false
-                                    onSearchChange("")
-                                    onQualityFilterChange?.invoke("")
-                                    focusManager.clearFocus()
-                                } else {
-                                    searchExpanded = true
-                                }
-                            },
+                            onClick = { searchExpanded = true },
                             contentDescription = stringResource(R.string.action_search)
                         ) {
                             Icon(
-                                imageVector = if (showExpandedSearch) Icons.Filled.Close else Icons.Filled.Search,
-                                contentDescription = stringResource(R.string.action_search),
+                                Icons.Filled.Search,
+                                stringResource(R.string.action_search),
                                 modifier = Modifier.size(20.dp),
-                                tint = if (showExpandedSearch) primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
                             )
                         }
                     }
@@ -357,182 +571,6 @@ fun HomeHeader(
                         )
                     }
                 }
-            }
-        }
-
-        // ── 平板/横屏紧凑同行顶栏（左：大标题+计数，右：无框搜索/排序/同步/设置）──
-        AnimatedVisibility(
-            visible = compactSidebarLayout,
-            enter = fadeIn(tween(200)) + expandVertically(tween(220)),
-            exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = resolvedTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = resolvedCountText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = primary.copy(alpha = 0.88f),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(bottom = 2.dp)
-                    )
-                }
-                if (showCompactDevicePill) {
-                    AudioOutputStatusPill(onClick = onDeviceClick)
-                }
-                if (showSearchBar) {
-                    AuralisMinimalIconButton(
-                        onClick = {
-                            if (showExpandedSearch) {
-                                searchExpanded = false
-                                onSearchChange("")
-                                onQualityFilterChange?.invoke("")
-                                focusManager.clearFocus()
-                            } else {
-                                searchExpanded = true
-                            }
-                        },
-                        contentDescription = stringResource(R.string.action_search)
-                    ) {
-                        Icon(
-                            if (showExpandedSearch) Icons.Filled.Close else Icons.Filled.Search,
-                            stringResource(R.string.action_search),
-                            modifier = Modifier.size(20.dp),
-                            tint = if (showExpandedSearch) primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
-                        )
-                    }
-                }
-                if (showSortButton) {
-                    SortDropdownButton(
-                        sortType = sortType,
-                        isAscending = isAscending,
-                        sortOptions = sortOptions,
-                        onSortChange = onSortChange,
-                        useGlassCircle = false
-                    )
-                }
-                if (showSyncButton) {
-                    AuralisMinimalIconButton(
-                        onClick = onSyncClick,
-                        contentDescription = stringResource(R.string.action_sync)
-                    ) {
-                        Icon(
-                            Icons.Filled.Sync,
-                            stringResource(R.string.action_sync),
-                            modifier = Modifier.size(20.dp),
-                            tint = primary
-                        )
-                    }
-                }
-                AuralisMinimalIconButton(
-                    onClick = onSettingsClick,
-                    contentDescription = stringResource(R.string.action_settings)
-                ) {
-                    Icon(
-                        Icons.Filled.Settings,
-                        stringResource(R.string.action_settings),
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
-                    )
-                }
-            }
-        }
-
-        // ── 按需展开的清透晶白玻璃搜索栏（默认收起释放 ~68dp 首屏空间）──
-        AnimatedVisibility(
-            visible = showExpandedSearch,
-            enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),
-            exit = shrinkVertically(tween(190, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
-        ) {
-            val searchGlass = rememberLiquidGlassTokens(tier = AuralisGlassTier.CLEAR)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextField(
-                    value = searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = {
-                        Text(
-                            stringResource(R.string.search_song_format_placeholder),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.Search, stringResource(R.string.action_search),
-                            modifier = Modifier.size(19.dp),
-                            tint = primary.copy(alpha = 0.92f)
-                        )
-                    },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        {
-                            AuralisMinimalIconButton(
-                                onClick = {
-                                    onSearchChange("")
-                                    focusManager.clearFocus()
-                                },
-                                contentDescription = stringResource(R.string.action_clear),
-                                touchSize = 40.dp
-                            ) {
-                                Icon(Icons.Filled.Close, stringResource(R.string.action_clear), modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    } else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(searchFocusRequester)
-                        .onFocusChanged { searchFocused = it.isFocused }
-                        .then(
-                            if (onSearchFieldBounds != null) {
-                                Modifier.onGloballyPositioned { coords ->
-                                    onSearchFieldBounds(coords.boundsInRoot())
-                                }
-                            } else Modifier
-                        )
-                        .border(0.75.dp, searchGlass.borderBrush, RoundedCornerShape(18.dp)),
-                    shape = RoundedCornerShape(18.dp),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            if (searchQuery.trim().length >= 2) {
-                                recentSearches = RecentSearchStore.add(context, searchQuery)
-                            }
-                            focusManager.clearFocus()
-                        },
-                        onDone = { focusManager.clearFocus() }
-                    ),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = searchGlass.fill,
-                        unfocusedContainerColor = searchGlass.fill,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent
-                    )
-                )
             }
         }
 

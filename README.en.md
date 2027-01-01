@@ -20,9 +20,9 @@ Bit-perfect · DSD (DoP) · Audio chain self-check · Multi-source lyrics · LAN
 
 [简体中文](README.md) &nbsp;|&nbsp; [English](README.en.md)
 
-[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [v16.0 Changelog](#changelog) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
+[Bit-perfect](#bit-perfect-output) · [Screenshots](#screenshots) · [Features](#features) · [v16.1 Changelog](#changelog) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Build](#build-from-source) · [FAQ](#faq) · [Contributing](#contributing)
 
-<img src="docs/screenshots/land.jpg" width="860" alt="AURALIS">
+<img src="docs/screenshots/new/landscape.jpeg" width="860" alt="AURALIS">
 
 </div>
 
@@ -100,26 +100,31 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 ## Screenshots
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/fullscreen.jpg" width="250" alt="Player"><br><sub>Player</sub></td><td align="center"><img src="docs/screenshots/lyrics.jpg" width="250" alt="Lyrics"><br><sub>Lyrics</sub></td><td align="center"><img src="docs/screenshots/main.jpg" width="250" alt="Library"><br><sub>Library</sub></td></tr>
-<tr><td align="center"><img src="docs/screenshots/audiochain.jpg" width="250" alt="Audio chain self-check"><br><sub>Audio chain self-check</sub></td><td align="center"><img src="docs/screenshots/details.jpg" width="250" alt="Song details"><br><sub>Song details</sub></td><td align="center"><img src="docs/screenshots/spek.jpg" width="250" alt="Full-track spectrogram"><br><sub>Full-track spectrogram</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/potrait.jpeg" width="250" alt="Player"><br><sub>Player</sub></td><td align="center"><img src="docs/screenshots/new/lyrics.jpeg" width="250" alt="Lyrics"><br><sub>Lyrics</sub></td><td align="center"><img src="docs/screenshots/new/main.jpeg" width="250" alt="Library"><br><sub>Library</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/songInfo.jpeg" width="250" alt="Song details & signal path"><br><sub>Song details & signal path</sub></td><td align="center"><img src="docs/screenshots/new/eq.jpeg" width="250" alt="Audio DSP Console"><br><sub>Audio DSP Console</sub></td><td align="center"><img src="docs/screenshots/new/shareCard.jpeg" width="250" alt="Share card"><br><sub>Share card</sub></td></tr>
 </table>
 
 <details>
-<summary><b>More screenshots (vinyl cover, equalizer, Nearby transfer, artist & history, landscape modes)</b></summary>
+<summary><b>More screenshots (Fullscreen Studio EQ, Crossfeed, vinyl cover, artist & history, landscape themes)</b></summary>
 
 <br>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/vinyl.jpg" width="240" alt="Vinyl cover"><br><sub>Vinyl cover</sub></td><td align="center"><img src="docs/screenshots/eq.jpg" width="240" alt="Equalizer"><br><sub>Equalizer</sub></td><td align="center"><img src="docs/screenshots/nearby.jpg" width="240" alt="Nearby transfer"><br><sub>Nearby transfer</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/vinylPotrait.jpeg" width="240" alt="Vinyl cover"><br><sub>Vinyl cover</sub></td><td align="center"><img src="docs/screenshots/new/artist.jpeg" width="240" alt="Artist view"><br><sub>Artist view</sub></td><td align="center"><img src="docs/screenshots/new/ListeningHistory.jpeg" width="240" alt="Listening history"><br><sub>Listening history</sub></td></tr>
 </table>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/artist.jpg" width="280" alt="Artist view"><br><sub>Artist view</sub></td><td align="center"><img src="docs/screenshots/history.jpg" width="280" alt="Listening history"><br><sub>Listening history</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/dspConsole10band.jpeg" width="400" alt="Fullscreen Studio EQ (10-Band)"><br><sub>Fullscreen Studio EQ (10-Band)</sub></td><td align="center"><img src="docs/screenshots/new/dspConsoleParametric.jpeg" width="400" alt="Fullscreen Studio EQ (Parametric)"><br><sub>Fullscreen Studio EQ (Parametric)</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/crossfeed.jpeg" width="400" alt="Headphone Crossfeed"><br><sub>Headphone Crossfeed</sub></td><td align="center"><img src="docs/screenshots/new/vinylLandscape.jpeg" width="400" alt="Landscape vinyl"><br><sub>Landscape vinyl</sub></td></tr>
 </table>
 
 <table>
-<tr><td align="center"><img src="docs/screenshots/horizon_land.jpg" width="400" alt="Landscape lyrics (Horizon)"><br><sub>Landscape lyrics (Horizon)</sub></td><td align="center"><img src="docs/screenshots/stardust_land.jpg" width="400" alt="Landscape lyrics (Stardust)"><br><sub>Landscape lyrics (Stardust)</sub></td></tr>
-<tr><td align="center"><img src="docs/screenshots/vinyl_land.jpg" width="400" alt="Landscape vinyl"><br><sub>Landscape vinyl</sub></td><td align="center"><img src="docs/screenshots/oled_land.jpg" width="400" alt="Landscape pure OLED"><br><sub>Landscape pure OLED</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/albumMesh.jpeg" width="400" alt="Landscape lyrics (Album Mesh)"><br><sub>Landscape lyrics (Album Mesh)</sub></td><td align="center"><img src="docs/screenshots/new/reactiveHorizon.jpeg" width="400" alt="Landscape lyrics (Reactive Horizon)"><br><sub>Landscape lyrics (Reactive Horizon)</sub></td></tr>
+<tr><td align="center"><img src="docs/screenshots/new/stardust.jpeg" width="400" alt="Landscape lyrics (Stardust)"><br><sub>Landscape lyrics (Stardust)</sub></td><td align="center"><img src="docs/screenshots/new/oled.jpeg" width="400" alt="Landscape pure OLED"><br><sub>Landscape pure OLED</sub></td></tr>
+</table>
+
+<table>
+<tr><td align="center"><img src="docs/screenshots/audiochain.jpg" width="240" alt="Audio chain self-check"><br><sub>Audio chain self-check</sub></td><td align="center"><img src="docs/screenshots/spek.jpg" width="240" alt="Full-track spectrogram"><br><sub>Full-track spectrogram</sub></td><td align="center"><img src="docs/screenshots/nearby.jpg" width="240" alt="Nearby transfer"><br><sub>Nearby transfer</sub></td></tr>
 </table>
 
 </details>
@@ -177,9 +182,11 @@ Uncompressed DSF and DFF (DSDIFF) from DSD64 to DSD512 are handled by a built-in
 
 ## Changelog
 
-See **[CHANGELOG.md](CHANGELOG.md)** for full release notes across `v13.6`, `v14.0`, `v15.0`, `v15.1`, `v15.3`, and `v16.0`.
+See **[CHANGELOG.md](CHANGELOG.md)** for full release notes across `v13.6`, `v14.0`, `v15.0`, `v15.1`, `v15.3`, `v16.0`, and `v16.1`.
 
-> **`v16.0` Highlights**: **3-Layer Liquid Glass Design System & Smooth Tablet/Phone Orientation Transitions**, **Audiophile DSP 2.0** (True N-Band PEQ / exact AutoEQ, L/R Balance & Mono Mix, Click-Free 140ms Micro-Fades, Per-Device Safe Volume Memory, Auto-Resume on Connect, Pitch-Lock & 432 Hz Tuning), **Full-Track Waveform Seekbar with Magnetic Chorus Snap & Haptics**, **Browse by Wiki Category Wall (Genre/Mood/Language/BPM) & Clickable Wiki Tags**, **Lyrics Snippet Search & Romanization**, **Hot Reviews / Artist Bio & Similar Songs**, plus **Zero-Key International Multi-Region Metadata & Lyrics Routing (`Auto` / `Global` / `CN`: LRCLIB · Deezer · iTunes · MusicBrainz · Wikipedia)** and an upgraded 3-page v16.0 onboarding guide.
+> **`v16.1` Highlights**: **Pro DSP Studio & Landscape Full-Screen EQ** (64-bit Vicanek Matched Biquads + 10-Band Cascade Decoupling, True **Dual-Trace Pre + Post-EQ Real-Time FFT RTA** locked `20 Hz–20 kHz` across 44.1k–384kHz, unified `±18 dB` mastering grid, A/B blind compare, Auto-Gain, narrow-screen adaptation); **AURALIS Connect v2 3-in-1 Hub & AURALIS Cloud Relay** (bundled `cloud-relay/` 1-click Cloudflare Worker, AES-256-GCM E2E encryption, LAN-first / 5G Cloud auto-failover, LAN dual peer/local library 6-way sort & full-queue lossless streaming, hardware-step percentage volume bar); **Listen Along v2** (LAN lossless streaming + cross-network Cloud local-library sync, persistent host state & silent auto-refresh); **4-Way Concurrent High-Speed LAN Transfer**, **NFC Tap-to-Pair (`IsoDep` cross-brand reader) & 0ms Reactive Bidirectional Binding**, **Customizable Full-Screen Bottom Bar**, **Cross-Device History Summation + Live Cloud Restore**, and `%`/`#`/`?` filename playback fix.
+
+> **`v16.0` Highlights**: **3-Layer Liquid Glass Design System & Smooth Tablet/Phone Orientation Transitions**, **Audiophile DSP 2.0** (Editable N-Band Parametric PEQ & Per-Device Auto-Switch, L/R Balance & Mono Mix, Click-Free 140ms Micro-Fades, Per-Device Safe Volume Memory, Pitch-Lock & 432 Hz Tuning), **Full-Track Waveform Seekbar with Magnetic Chorus Snap**, **Browse by Wiki Category Wall & Clickable Wiki Tags**, **Lyrics Snippet Search & Romanization**, **Hot Reviews / Artist Bio & Similar Songs**, plus **Zero-Key International Multi-Region Metadata & Lyrics Routing (`Auto` / `Global` / `CN`: LRCLIB · Deezer · iTunes · MusicBrainz · Wikipedia)**.
 
 > **`v15.3` Highlights**: **NFC Tap-to-Share Song Cards & Card Recipes** (dynamic HCE, always-on passive reader, NTAG sticker writer, smart local library artwork match), **3-Stage Signal Path Topology & Illuminated Bit-Perfect `DIRECT` Badges**, **1080×1440 Listening Digest Posters & Bit-Perfect Seals**, **Glance Widget 2.0** (dedicated 2×2 square poster & adaptive banner widgets), **2/3-Column Bento Smart Mixes Grid & Customizable Home Tab Order/Visibility**, unified `AuralisSheetHeader` / decluttered Settings / always-accessible Lyric Settings with smart empty-state dimming, fixed **Fullscreen Spectrogram** track unfolding & pan bounds, and an inspectable **Permissions & Privacy Transparency** card in About (`RECORD_AUDIO` removed).
 

@@ -84,15 +84,23 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
         onDispose { view.keepScreenOn = false }
     }
 
-    // 面板被关掉 = 取消本次传输
-    val close = {
+    // 传输进行中时关闭面板 = 退到后台继续高速传输（不再误杀连接）；搜索/等待/完成态才取消重置
+    val dismissOrMinimize = {
+        if (state.phase == Phase.CONNECTED) {
+            onDismiss()
+        } else {
+            NearbyConnectionsTransport.cancel()
+            onDismiss()
+        }
+    }
+    val cancelAndClose = {
         NearbyConnectionsTransport.cancel()
         onDismiss()
     }
 
     val sheetGlass = rememberGlassSurfaceStyle(strong = true)
     ModalBottomSheet(
-        onDismissRequest = close,
+        onDismissRequest = dismissOrMinimize,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = sheetGlass.fill,
@@ -222,13 +230,31 @@ fun NearbyConnectionsSheet(onDismiss: () -> Unit) {
                 AuralisActionButton(
                     text = stringResource(R.string.nc_close),
                     style = AuralisButtonStyle.PRIMARY,
-                    onClick = close
+                    onClick = cancelAndClose
                 )
+            } else if (state.phase == Phase.CONNECTED) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AuralisActionButton(
+                        text = stringResource(R.string.nc_cancel_transfer),
+                        style = AuralisButtonStyle.GHOST,
+                        modifier = Modifier.weight(1f),
+                        onClick = cancelAndClose
+                    )
+                    AuralisActionButton(
+                        text = stringResource(R.string.nc_continue_in_background),
+                        style = AuralisButtonStyle.PRIMARY,
+                        modifier = Modifier.weight(1.3f),
+                        onClick = dismissOrMinimize
+                    )
+                }
             } else {
                 AuralisActionButton(
                     text = stringResource(android.R.string.cancel),
                     style = AuralisButtonStyle.GHOST,
-                    onClick = close
+                    onClick = cancelAndClose
                 )
             }
         }

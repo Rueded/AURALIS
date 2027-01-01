@@ -85,4 +85,25 @@ object LanNet {
         } catch (_: Exception) {}
         return result.distinctBy { it.ip }
     }
+
+    /** 优先挑出与 [peerHost] 处于同一子网的本机局域网 IPv4，找不到再回退到首个局域网 IPv4。 */
+    fun bestLocalIpv4For(peerHost: String): String? {
+        val addrs = localIpv4()
+        if (addrs.isEmpty()) return null
+        val cleanPeer = peerHost.substringBefore('%').trim()
+        val peerInet = runCatching {
+            if (cleanPeer.isNotBlank() && cleanPeer.all { it.isDigit() || it == '.' }) {
+                java.net.InetAddress.getByName(cleanPeer)
+            } else null
+        }.getOrNull()
+        if (peerInet != null) {
+            val matched = addrs.firstOrNull { la ->
+                runCatching {
+                    sameSubnet(java.net.InetAddress.getByName(la.ip), la.prefix, peerInet)
+                }.getOrDefault(false)
+            }
+            if (matched != null) return matched.ip
+        }
+        return addrs.first().ip
+    }
 }
